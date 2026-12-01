@@ -2676,6 +2676,11 @@ function dprDateKey(value) {
   return "";
 }
 
+function dprStatusLabel(status) {
+  if (status === "DONE" || status === "On Leave") return status;
+  return "PEND";
+}
+
 async function resolveDprFallbackRoster(sites) {
   const results = await Promise.all([
     fromMaybe("site_user_details", (q) =>
@@ -2782,7 +2787,7 @@ async function resolveDprFallbackRoster(sites) {
 }
 
 // DPR sheet: submitted reports plus pending rows for sites with no submissions.
-// Each day carries { morning, evening } status: "DONE" | "PEND".
+// Each day carries { morning, evening } status: "DONE" | "PEND" | "On Leave".
 async function fetchDprSheet(sites, from, to) {
   if (!from || !to) return { rows: [], dates: [] };
 
@@ -2798,7 +2803,10 @@ async function fetchDprSheet(sites, from, to) {
   const knownKeys = new Set(uniqueSites.map(normKey));
   const dates = dateRange(from, to);
   const periodDates = new Set(dates);
-  const { rosterBySite: fallbackRoster, clientKeys } = await resolveDprFallbackRoster(uniqueSites);
+  const [{ rosterBySite: fallbackRoster, clientKeys }, leaveDays] = await Promise.all([
+    resolveDprFallbackRoster(uniqueSites),
+    fetchApprovedLeaveDays(from, to),
+  ]);
 
   // Fetch the date range (not only exact site strings) so "Proposed Cafe" and
   // "PROPOSED CAFE" submissions fold into the same site.
@@ -2853,13 +2861,17 @@ async function fetchDprSheet(sites, from, to) {
     const sk = normKey(site);
     const submittedEngs = submittedBySite.get(sk);
     if (!submittedEngs?.size) return;
-    const people = [...submittedEngs.values()].map((entry) => ({
+    const people = [...submittedEngs.entries()].map(([engineerKey, entry]) => ({
       engineer: entry.display,
       days: dates.map((day) => {
         const bucket = entry.days.get(day);
         return {
-          morning: bucket?.morning ? "DONE" : "PEND",
-          evening: bucket?.evening ? "DONE" : "PEND",
+          morning: bucket?.morning
+            ? "DONE"
+            : leaveDays.has(`${engineerKey}__${day}`) ? "On Leave" : "PEND",
+          evening: bucket?.evening
+            ? "DONE"
+            : leaveDays.has(`${engineerKey}__${day}`) ? "On Leave" : "PEND",
         };
       }),
     }));
@@ -2877,7 +2889,14 @@ async function fetchDprSheet(sites, from, to) {
         site,
         engineer: person.name,
         noSubmission: true,
-        days: dates.map(() => ({ morning: "PEND", evening: "PEND" })),
+        days: dates.map((day) => {
+          const onLeave = leaveDays.has(`${person.key}__${day}`)
+            || leaveDays.has(`${normKey(person.name)}__${day}`);
+          return {
+            morning: onLeave ? "On Leave" : "PEND",
+            evening: onLeave ? "On Leave" : "PEND",
+          };
+        }),
       });
     });
   });
@@ -3025,8 +3044,8 @@ function downloadDprPdf(rows, dates, from, to) {
     r.engineer,
     r.site.toUpperCase(),
     ...r.days.flatMap((day) => [
-      day?.morning === "DONE" ? "DONE" : "PEND",
-      day?.evening === "DONE" ? "DONE" : "PEND",
+      dprStatusLabel(day?.morning),
+      dprStatusLabel(day?.evening),
     ]),
   ]);
 
@@ -3066,13 +3085,19 @@ function downloadDprPdf(rows, dates, from, to) {
     },
 
     willDrawCell: (data) => {
-      if (useIcons && data.section === "body" && data.column.index >= 3) {
+      if (
+        useIcons &&
+        data.section === "body" &&
+        data.column.index >= 3 &&
+        ["DONE", "PEND"].includes(data.cell.raw)
+      ) {
         data.cell.text = [];
       }
     },
 
     didDrawCell: (data) => {
       if (useIcons && data.section === "body" && data.column.index >= 3) {
+        if (!["DONE", "PEND"].includes(data.cell.raw)) return;
         const isDone = data.cell.raw === "DONE";
         const size = 2.4;
         const cx = data.cell.x + data.cell.width / 2 - size / 2;
@@ -3083,13 +3108,17 @@ function downloadDprPdf(rows, dates, from, to) {
     },
 
     didParseCell: (data) => {
-      if (!useIcons && data.section === "body" && data.column.index >= 3) {
+      if (data.section === "body" && data.column.index >= 3) {
         if (data.cell.raw === "DONE") {
           data.cell.styles.textColor = [22, 163, 74];
           data.cell.styles.fontStyle = "bold";
         }
         if (data.cell.raw === "PEND") {
           data.cell.styles.textColor = [220, 38, 38];
+          data.cell.styles.fontStyle = "bold";
+        }
+        if (data.cell.raw === "On Leave") {
+          data.cell.styles.textColor = [124, 58, 237];
           data.cell.styles.fontStyle = "bold";
         }
       }
@@ -4397,8 +4426,8 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
                       <td style={{ padding: "8px 10px" }}>{r.engineer}</td>
                       <td style={{ padding: "8px 10px", fontWeight: 600 }}>{r.site}</td>
                       {r.days.map((day, i) => {
-                        const morning = day?.morning === "DONE" ? "DONE" : "PEND";
-                        const evening = day?.evening === "DONE" ? "DONE" : "PEND";
+                        const morning = dprStatusLabel(day?.morning);
+                        const evening = dprStatusLabel(day?.evening);
                         return (
                           <Fragment key={i}>
                             <td
@@ -4410,7 +4439,9 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
                                 color:
                                   morning === "DONE"
                                     ? "var(--green)"
-                                    : "var(--amber2, #d97706)",
+                                    : morning === "On Leave"
+                                      ? "#7c3aed"
+                                      : "var(--amber2, #d97706)",
                               }}
                             >
                               {morning}
@@ -4424,7 +4455,9 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
                                 color:
                                   evening === "DONE"
                                     ? "var(--green)"
-                                    : "var(--amber2, #d97706)",
+                                    : evening === "On Leave"
+                                      ? "#7c3aed"
+                                      : "var(--amber2, #d97706)",
                               }}
                             >
                               {evening}
