@@ -1,4 +1,0 @@
-{
-  "installCommand": "npm install",
-  "buildCommand": "echo 'Use repo-root vercel.json — set Vercel Root Directory to . (empty)'"
-}
