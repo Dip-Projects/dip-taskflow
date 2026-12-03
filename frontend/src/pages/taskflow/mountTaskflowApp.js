@@ -374,7 +374,16 @@ import { supabase } from '../../lib/supabase';
           localStorage.setItem('tf_token', newToken);
         }
       }
-      const data = await res.json().catch(() => ({}));
+      const raw = await res.text();
+      let data = {};
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') data = parsed;
+        } catch {
+          if (!raw.trim().startsWith('<')) data = { message: raw.trim().slice(0, 180) };
+        }
+      }
       if (res.status === 401) {
         // Login attempt ke liye backend ka asli message dikhao (e.g. "Invalid
         // username or password"), do not auto-logout — login has not succeeded yet.
@@ -394,7 +403,7 @@ import { supabase } from '../../lib/supabase';
         throw new Error(data.error || data.message || 'Request failed (401)');
       }
       if (!res.ok) {
-        const err = new Error(data.message || data.error || 'Something went wrong');
+        const err = new Error(data.message || data.error || `Request failed (${res.status}) for ${path}`);
         err.status = res.status;
         err.data = data;
         throw err;
@@ -602,7 +611,7 @@ import { supabase } from '../../lib/supabase';
       const st = String(t?.status || '').trim().toLowerCase();
       const vs = String(t?.verification_status || '').trim().toLowerCase();
       if (st === 'completed' || st === 'rejected') return true;
-      if (vs === 'verified' || vs === 'verification rejected') return true;
+      if (vs === 'verified') return true;
       return false;
     }
 
@@ -1449,7 +1458,9 @@ import { supabase } from '../../lib/supabase';
       if (visOk('verifications') && (isAdmin || state.user.can_verify || isMis || isMdoHead)) {
         appendCollapsibleNav(
           'Verification',
-          [makeNavButton('verifications', 'Verification requests')],
+          [
+            makeNavButton('verifications', 'Verification requests'),
+          ],
           { collapsed: true, sectionId: 'verification' }
         );
       }
@@ -3727,6 +3738,7 @@ import { supabase } from '../../lib/supabase';
           });
           actionsEl.appendChild(startBtn);
           appendForwardVerificationBtn(actionsEl, task);
+          appendUpdationVerificationBtn(actionsEl, task);
         }
         return card;
       }
@@ -4225,6 +4237,13 @@ import { supabase } from '../../lib/supabase';
       if (btn) actionsEl.appendChild(btn);
     }
 
+    function appendUpdationVerificationBtn(actionsEl, task) {
+      const icon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4zM13.5 6.5l4 4M12 20h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      const btn = makeIconActionBtn('action-updation', 'Updation', icon, () => openUpdationModal(task));
+      btn.title = 'Request task updation';
+      actionsEl.appendChild(btn);
+    }
+
     function buildVerificationActionMenu(task) {
       const wrap = document.createElement('div');
       wrap.className = 'card-menu verification-action-menu';
@@ -4262,12 +4281,6 @@ import { supabase } from '../../lib/supabase';
           className: 'verification-menu-correction',
           icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
           onClick: () => openCorrectionModal(task),
-        },
-        {
-          label: 'Updation',
-          className: 'verification-menu-updation',
-          icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4zM13.5 6.5l4 4M12 20h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-          onClick: () => openUpdationModal(task),
         },
       ];
       items.forEach(({ label, className, icon, onClick }) => {
@@ -4373,6 +4386,7 @@ import { supabase } from '../../lib/supabase';
       actionsEl.innerHTML = '';
       actionsEl.appendChild(buildVerificationActionMenu(task));
       appendForwardVerificationBtn(actionsEl, task);
+      appendUpdationVerificationBtn(actionsEl, task);
     }
 
     async function verifyApprove(taskId, review) {
@@ -5279,6 +5293,7 @@ import { supabase } from '../../lib/supabase';
           tdActions.innerHTML = '';
           tdActions.appendChild(buildVerificationActionMenu(task));
           appendForwardVerificationBtn(tdActions, task);
+          appendUpdationVerificationBtn(tdActions, task);
         }
 
         // Actions — "Start Verification" → then Verify or Send for Correction
@@ -5291,6 +5306,7 @@ import { supabase } from '../../lib/supabase';
           });
           tdActions.appendChild(startBtn);
           appendForwardVerificationBtn(tdActions, task);
+          appendUpdationVerificationBtn(tdActions, task);
         }
         tr.append(tdSr, tdProject, tdTaskType, tdDesc, tdSubmittedBy, tdPendingWith, tdTimer, tdAttach, tdDate, tdActions);
         tbody.appendChild(tr);
@@ -5492,6 +5508,12 @@ import { supabase } from '../../lib/supabase';
       try {
         const p = await api(`/tasks/${task.id}/updation-preview?extra_hours=${encodeURIComponent(hours)}`);
         if (seq !== _updationPreviewSeq) return;
+        const currentDue = document.getElementById('updationCurrentDue');
+        if (currentDue) {
+          currentDue.innerHTML = p.target_date
+            ? `This was your target date: <strong>${escapeHtml(fmtDate(p.target_date))}</strong>`
+            : 'This task has no target date yet.';
+        }
         finalEl.textContent = p.final_target ? `Final target: ${fmtDate(p.final_target)}` : 'Final target: —';
         finalEl.style.color = p.exceeds ? '#dc2626' : '';
         finalEl.style.fontWeight = p.exceeds ? '700' : '';
@@ -5503,6 +5525,10 @@ import { supabase } from '../../lib/supabase';
         if (warnEl) warnEl.hidden = !p.exceeds;
       } catch (err) {
         if (seq !== _updationPreviewSeq) return;
+        const currentDue = document.getElementById('updationCurrentDue');
+        if (currentDue?.textContent === 'Loading current target date…') {
+          currentDue.textContent = 'Could not load the current target date.';
+        }
         finalEl.textContent = `Final target unavailable (${err.status ? `HTTP ${err.status}` : err.message || 'error'})`;
         finalEl.style.color = '';
         finalEl.style.fontWeight = '';
@@ -5520,6 +5546,8 @@ import { supabase } from '../../lib/supabase';
       if (note) note.value = '';
       if (msg) msg.hidden = true;
       fillDuePrompt('updation', task);
+      const currentDue = document.getElementById('updationCurrentDue');
+      if (currentDue) currentDue.textContent = 'Loading current target date…';
       // Empty = keep the current target date
       const newDue = document.getElementById('updation-new-due');
       if (newDue) newDue.value = '';
@@ -8540,8 +8568,9 @@ import { supabase } from '../../lib/supabase';
       }
       if (statusSel) {
         const prev = statusSel.value;
-        const statuses = [...new Set((sites || []).map((s) => s.status).filter(Boolean))]
-          .sort((a, b) => a.localeCompare(b));
+        const statuses = [...new Set((sites || []).map((s) => s.status).filter(Boolean))];
+        if (!statuses.some((status) => status.toLowerCase() === 'planning')) statuses.push('Planning');
+        statuses.sort((a, b) => a.localeCompare(b));
         statusSel.innerHTML = '<option value="">All statuses</option>';
         statuses.forEach((st) => {
           const opt = document.createElement('option');
@@ -8549,7 +8578,8 @@ import { supabase } from '../../lib/supabase';
           opt.textContent = st;
           statusSel.appendChild(opt);
         });
-        if (prev && statuses.includes(prev)) statusSel.value = prev;
+        const matchingStatus = statuses.find((status) => status.toLowerCase() === prev.toLowerCase());
+        if (matchingStatus) statusSel.value = matchingStatus;
       }
     }
 
@@ -8588,7 +8618,11 @@ import { supabase } from '../../lib/supabase';
     function clearSitesFilter() {
       if (els.siteFilterQ) els.siteFilterQ.value = '';
       if (els.siteFilterType) els.siteFilterType.value = '';
-      if (els.siteFilterStatus) els.siteFilterStatus.value = '';
+      if (els.siteFilterStatus) {
+        const planning = [...els.siteFilterStatus.options]
+          .find((option) => option.value.toLowerCase() === 'planning');
+        els.siteFilterStatus.value = planning?.value || '';
+      }
       applySitesFilter();
     }
 
@@ -8852,7 +8886,7 @@ import { supabase } from '../../lib/supabase';
     function clearClientsFilter() {
       if (els.clientFilterQ) els.clientFilterQ.value = '';
       if (els.clientFilterSite) els.clientFilterSite.value = '';
-      if (els.clientFilterStatus) els.clientFilterStatus.value = '';
+      if (els.clientFilterStatus) els.clientFilterStatus.value = 'active';
       applyClientsFilter();
     }
 

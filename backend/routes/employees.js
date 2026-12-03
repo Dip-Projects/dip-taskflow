@@ -334,7 +334,7 @@ router.post('/:id/reset-password', async (req, res) => {
 
 // ─── Employee availability / free status ──────────────────────────────────────
 // GET /api/employees/free-status
-// Returns active employees from Engg. Division and MDO Office with their current
+// Returns active employees from Engg. Division with their current
 // task load and when they will be free. Used by the dashboard availability card.
 router.get('/free-status', async (req, res) => {
   try {
@@ -347,11 +347,10 @@ router.get('/free-status', async (req, res) => {
       .eq('is_active', true);
     if (empErr) throw empErr;
 
-    const availabilityDepartments = new Set(['engg. division', 'mdo office']);
     const teamEmps = (employees || []).filter((employee) => {
       const role = String(employee.role || '').trim().toLowerCase();
       const department = String(employee.department || '').trim().toLowerCase();
-      return role !== 'client' && availabilityDepartments.has(department);
+      return role !== 'client' && department === 'engg. division';
     });
 
     if (!teamEmps.length) return res.json([]);

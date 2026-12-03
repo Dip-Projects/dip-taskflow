@@ -1826,7 +1826,8 @@ body.sidebar-open {
 }
 
 #view-verifications .action-start,
-#view-verifications .action-forward {
+#view-verifications .action-forward,
+#view-verifications .action-updation {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1857,6 +1858,17 @@ body.sidebar-open {
 #view-verifications .action-forward:hover {
   background: #F8E4D1;
   color: var(--primary-dk, var(--dv-maroon-dark, #561501));
+}
+
+#view-verifications .action-updation {
+  background: #E8F7EF;
+  border: 1px solid #A7E0C0;
+  color: #167447;
+}
+
+#view-verifications .action-updation:hover {
+  background: #D7F0E2;
+  color: #125D3A;
 }
 
 #view-verifications .verification-action-menu {

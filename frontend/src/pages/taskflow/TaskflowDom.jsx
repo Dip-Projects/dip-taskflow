@@ -185,7 +185,7 @@ export default function TaskflowDom() {
                   <section className="tf-dash-card tf-dash-avail" id="dbAvailCard" hidden={true}>
                     <div className="tf-dash-card-head">
                       <h3>Team availability</h3>
-                      <span className="tf-dash-chip" id="dbAvailMeta">Engg. Division &amp; MDO Office</span>
+                      <span className="tf-dash-chip" id="dbAvailMeta">Engg. Division</span>
                     </div>
                     <div id="dbAvailTabs" className="tf-dash-avail-tabs"></div>
                     <div id="dbAvailGrid" className="tf-dash-avail-grid">
@@ -1238,7 +1238,10 @@ export default function TaskflowDom() {
                   </div>
                   <div className="filter-field">
                     <label className="filter-label" htmlFor="site-filter-status">Status</label>
-                    <select id="site-filter-status"><option value="">All statuses</option></select>
+                    <select id="site-filter-status" defaultValue="Planning">
+                      <option value="">All statuses</option>
+                      <option value="Planning">Planning</option>
+                    </select>
                   </div>
                   <button type="button" id="clearSiteFilters" className="clear-btn">✕ Clear</button>
                 </div>
@@ -1282,7 +1285,7 @@ export default function TaskflowDom() {
                   </div>
                   <div className="filter-field">
                     <label className="filter-label" htmlFor="client-filter-status">Status</label>
-                    <select id="client-filter-status">
+                    <select id="client-filter-status" defaultValue="active">
                       <option value="">All statuses</option>
                       <option value="active">Active</option>
                       <option value="inactive">Inactive</option>
@@ -1492,7 +1495,6 @@ export default function TaskflowDom() {
               </div>
               <div id="verificationsList" className="task-list view-mobile-only"></div>
             </section>
-
             {/* RESCHEDULE REQUESTS — admin inbox + history (Pending / Approved / Rejected);
              employees do not use this screen for actions. */}
             <section id="view-reschedule-requests" className="view" hidden={true}>

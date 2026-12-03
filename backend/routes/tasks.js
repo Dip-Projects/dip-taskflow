@@ -1795,7 +1795,13 @@ router.patch(
         extra_days,
         correction_extensions: extensions,
         verification_decided_at: nowIso(),
-        task_events: withTaskEvent(existing, 'correction', req.user.id),
+        task_events: withTaskEvent(existing, 'correction', req.user.id, {
+          note: note.trim().slice(0, 500),
+          from_target_date: existing.target_date || null,
+          to_target_date: target_date || null,
+          extra_hours: Math.max(0, Number(extra_hours || 0) - Number(existing.extra_hours || 0)),
+          extra_days: Math.max(0, Number(extra_days || 0) - Number(existing.extra_days || 0)),
+        }),
       };
 
       const data = await updateTaskTolerant(id, updates, TASK_SELECT);
@@ -1863,7 +1869,14 @@ router.patch('/:id/send-updation', async (req, res) => {
       extra_days: extra.extra_days,
       correction_extensions: extra.extensions,
       verification_decided_at: nowIso(),
-      task_events: withTaskEvent(existing, 'updation', req.user.id),
+      task_events: withTaskEvent(existing, 'updation', req.user.id, {
+        note: note.trim().slice(0, 500),
+        from_target_date: existing.target_date || null,
+        to_target_date: extra.target_date || null,
+        extra_work_hours: workHours || null,
+        extra_hours: Math.max(0, Number(extra.extra_hours || 0) - Number(existing.extra_hours || 0)),
+        extra_days: Math.max(0, Number(extra.extra_days || 0) - Number(existing.extra_days || 0)),
+      }),
       ...workPatch,
     };
 
@@ -1988,7 +2001,7 @@ router.post('/:id/reschedule-request', async (req, res) => {
 
     const { data: existing, error: fetchErr } = await supabase
       .from('tasks')
-      .select('id, assigned_to, rescheduling_possible, reschedule_status, reschedule_requested_at, status, verification_status')
+      .select('id, assigned_to, rescheduling_possible, reschedule_status, reschedule_requested_at, status, verification_status, target_date')
       .eq('id', id).maybeSingle();
     if (fetchErr) throw fetchErr;
     if (!existing) return res.status(404).json({ error: 'Task not found' });
@@ -2016,6 +2029,9 @@ router.post('/:id/reschedule-request', async (req, res) => {
       return res.status(400).json({ error: 'A reschedule request has already been sent for this task' });
     }
 
+    const taskForEvents = await loadTaskForStamp(id);
+    if (!taskForEvents) return res.status(404).json({ error: 'Task not found' });
+    const requestedAt = nowIso();
     const { data, error } = await supabase
       .from('tasks')
       .update({
@@ -2023,9 +2039,15 @@ router.post('/:id/reschedule-request', async (req, res) => {
         reschedule_requested_date: requested_date,
         reschedule_requested_additional_hours: additionalHours,
         reschedule_reason: reason && reason.trim() ? reason.trim() : null,
-        reschedule_requested_at: new Date().toISOString(),
+        reschedule_requested_at: requestedAt,
         reschedule_decided_by: null,
-        reschedule_decided_at: null
+        reschedule_decided_at: null,
+        task_events: withTaskEvent(taskForEvents, 'reschedule_requested', req.user.id, {
+          from_target_date: existing.target_date || null,
+          requested_target_date: requested_date,
+          reason: reason && reason.trim() ? reason.trim().slice(0, 500) : null,
+          additional_hours: additionalHours,
+        }),
       })
       .eq('id', id)
       .select(TASK_SELECT)
@@ -2334,13 +2356,19 @@ router.patch('/:id/reschedule-request/reject', requireAdmin, async (req, res) =>
       return res.status(400).json({ error: 'This request has already been decided' });
     }
 
+    const decidedAt = nowIso();
     const { data, error } = await supabase
       .from('tasks')
       .update({
         reschedule_status: 'Rejected',
         reschedule_reason: reason && reason.trim() ? reason.trim() : null,
         reschedule_decided_by: req.user.id,
-        reschedule_decided_at: new Date().toISOString()
+        reschedule_decided_at: decidedAt,
+        task_events: withTaskEvent(existing, 'reschedule_rejected', req.user.id, {
+          from_target_date: existing.target_date || null,
+          requested_target_date: existing.reschedule_requested_date || null,
+          reason: reason && reason.trim() ? reason.trim().slice(0, 500) : null,
+        }),
       })
       .eq('id', id)
       .select(TASK_SELECT)
