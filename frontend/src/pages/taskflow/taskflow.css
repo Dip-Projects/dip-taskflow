@@ -10442,3 +10442,34 @@ body.org-print-mode .org-tree-svg .org-line {
 @media (max-width:480px) {
   #view-dashboard .tf-dash-avail-pill { flex: 1 1 100%; }
 }
+
+#view-verification-history td:last-child {
+  min-width: 260px;
+}
+
+#view-verification-history details > summary {
+  color: var(--primary);
+  cursor: pointer;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#view-verification-history .verification-history-overview,
+#view-verification-history .verification-history-event {
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 0;
+}
+
+#view-verification-history .verification-history-timeline {
+  max-height: 420px;
+  overflow: auto;
+  padding-top: 6px;
+}
+
+#view-verification-history .verification-history-event strong {
+  display: block;
+  margin-bottom: 2px;
+}

@@ -130,6 +130,9 @@ import { supabase } from '../../lib/supabase';
       addTaskTypeMsg: document.getElementById('addTaskTypeMsg'),
       verificationsList: document.getElementById('verificationsList'),
       verificationsTableBody: document.getElementById('verificationsTableBody'),
+      verificationHistorySearch: document.getElementById('verification-history-search'),
+      verificationHistoryTableBody: document.getElementById('verificationHistoryTableBody'),
+      verificationHistoryCount: document.getElementById('verificationHistoryCount'),
       verifyModal: document.getElementById('verifyModal'),
       verifyForm: document.getElementById('verifyForm'),
       verifyFormMsg: document.getElementById('verifyFormMsg'),
@@ -1460,6 +1463,7 @@ import { supabase } from '../../lib/supabase';
           'Verification',
           [
             makeNavButton('verifications', 'Verification requests'),
+            makeNavButton('verification-history', 'Verification history'),
           ],
           { collapsed: true, sectionId: 'verification' }
         );
@@ -1917,6 +1921,7 @@ import { supabase } from '../../lib/supabase';
       if (viewKey === 'permissions') loadPermissions();
       if (viewKey === 'visibility') { loadVisibility(); loadReminderSettings(); }
       if (viewKey === 'verifications') loadVerifications();
+      if (viewKey === 'verification-history') loadVerificationHistory();
       if (viewKey === 'reschedule-requests') loadRescheduleRequests();
       if (viewKey === 'tickets') loadTickets();
       if (viewKey === 'tickets-open') loadTicketsFiltered('Open');
@@ -4673,6 +4678,197 @@ import { supabase } from '../../lib/supabase';
         renderTaskList(els.verificationsList, myVerificationTimerCache, { showAssignee: true, allowActions: false, verificationMode: true });
       } catch (err) { showToast(err.message, 'error'); }
     }
+
+    let verificationHistoryCache = [];
+
+    function verificationHistoryTimeline(task) {
+      const events = Array.isArray(task.task_events)
+        ? task.task_events.filter((event) => event && event.action).map((event) => ({ ...event }))
+        : [];
+      const hasAction = (action) => events.some((event) => event.action === action);
+      const addFallbackEvent = (action, at) => {
+        if (at && !hasAction(action)) events.push({ action, at, by_name: 'Recorded in task details' });
+      };
+
+      addFallbackEvent('assigned', task.assigned_at || task.created_at);
+      addFallbackEvent('start_task', task.first_accepted_at || task.accepted_at);
+      addFallbackEvent('send_for_verification', task.sent_for_verification_at);
+      addFallbackEvent('start_verification', task.verification_started_at);
+      addFallbackEvent('verified', task.verified_at);
+
+      const extensions = Array.isArray(task.correction_extensions) ? task.correction_extensions : [];
+      extensions.forEach((extension) => {
+        if (extension?.at) events.push({ ...extension, action: 'deadline_extension', by_name: extension.by_name || null });
+      });
+
+      return events.sort((a, b) => {
+        const timeA = Date.parse(a.at) || 0;
+        const timeB = Date.parse(b.at) || 0;
+        return timeA - timeB;
+      });
+    }
+
+    function verificationHistoryActionLabel(action) {
+      const labels = {
+        assigned: 'Task assigned',
+        start_task: 'Work started',
+        reaccept_task: 'Work restarted after reschedule',
+        send_for_verification: 'Sent for verification',
+        start_verification: 'Verification started',
+        forward_verification: 'Sent to another verifier',
+        correction: 'Correction requested',
+        updation: 'Updation requested',
+        verified: 'Task verified',
+        verification_rejected: 'Verification rejected',
+        reschedule_requested: 'Reschedule requested',
+        reschedule_approved: 'Reschedule approved',
+        rescheduled_by_admin: 'Rescheduled by admin',
+        reschedule_rejected: 'Reschedule rejected',
+        deadline_extension: 'Deadline updated',
+        completed: 'Task completed',
+        rejected: 'Task rejected',
+        hold: 'Task put on hold',
+        resume: 'Task resumed',
+        overdue_extend: 'Overdue deadline extended',
+      };
+      return labels[action] || String(action || 'Task updated').replace(/_/g, ' ');
+    }
+
+    function renderVerificationHistoryTable(tasks) {
+      const tbody = els.verificationHistoryTableBody;
+      if (!tbody) return;
+      const q = String(els.verificationHistorySearch?.value || '').trim().toLowerCase();
+      const filtered = (tasks || []).filter((task) => [
+        task.description,
+        task.project?.name,
+        task.task_type?.name,
+        task.assigned_to_user?.full_name,
+        task.status,
+        task.verification_status,
+      ].some((value) => String(value || '').toLowerCase().includes(q)));
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="12" class="empty-state">${tasks?.length ? 'No matching verification history' : 'No tasks have been sent for verification'}</td></tr>`;
+      } else {
+        tbody.innerHTML = '';
+        filtered.forEach((task) => {
+          const events = verificationHistoryTimeline(task);
+          const eventCount = (action) => events.filter((event) => event.action === action).length;
+          const firstReschedule = events.find((event) =>
+            event.action === 'reschedule_approved' || event.action === 'rescheduled_by_admin'
+          );
+          const originalTarget = task.original_target_date || firstReschedule?.from_target_date || task.target_date;
+          const firstStart = events.find((event) => event.action === 'start_task' || event.action === 'reaccept_task');
+          const firstVerificationSend = events.find((event) => event.action === 'send_for_verification');
+          const tr = document.createElement('tr');
+          const values = [
+            `${task.project?.name || '—'} · ${task.description || 'Task'}`,
+            task.assigned_to_user?.full_name || '—',
+            fmtSheetDateTime(task.assigned_at || task.created_at),
+            fmtSheetDateTime(firstStart?.at || task.first_accepted_at || task.accepted_at),
+            fmtSheetDateTime(firstVerificationSend?.at || task.sent_for_verification_at),
+            fmtSheetDateTime(originalTarget),
+            fmtSheetDateTime(task.target_date),
+            String(eventCount('send_for_verification')),
+            String(events.filter((event) => event.action === 'reschedule_approved' || event.action === 'rescheduled_by_admin').length),
+            String(eventCount('correction')),
+            String(eventCount('updation')),
+          ];
+          values.forEach((value) => {
+            const td = document.createElement('td');
+            td.textContent = value;
+            tr.appendChild(td);
+          });
+
+          const timelineCell = document.createElement('td');
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = `View timeline (${events.length})`;
+          details.appendChild(summary);
+          const overview = document.createElement('div');
+          overview.className = 'verification-history-overview';
+          [
+            `Task ID: ${task.id || '—'}`,
+            `Type: ${task.task_type?.name || '—'}`,
+            `Department: ${task.department?.name || '—'}`,
+            `Status: ${task.status || '—'} · ${task.verification_status || '—'}`,
+            `Current verifier: ${task.verifier?.full_name || '—'}`,
+            `Assigned by: ${task.assigned_by_user?.full_name || '—'}`,
+            `Priority: ${task.priority || '—'}`,
+            `Assigned hours: ${task.hours_to_complete ?? '—'}`,
+            `Verification time allowed: ${task.verification_allowed_hours ? `${task.verification_allowed_hours} hours` : '—'}`,
+            `Current work due: ${fmtSheetDateTime(task.work_due_at)}`,
+            `Latest verifier note: ${task.verification_note || task.updation_note || '—'}`,
+          ].forEach((value) => {
+            const line = document.createElement('div');
+            line.textContent = value;
+            overview.appendChild(line);
+          });
+          details.appendChild(overview);
+
+          const timeline = document.createElement('div');
+          timeline.className = 'verification-history-timeline';
+          if (!events.length) timeline.textContent = 'No detailed event log is available for this task.';
+          events.forEach((event) => {
+            const item = document.createElement('div');
+            item.className = 'verification-history-event';
+            const heading = document.createElement('strong');
+            heading.textContent = `${fmtSheetDateTime(event.at)} · ${verificationHistoryActionLabel(event.action)}`;
+            item.appendChild(heading);
+            const actor = event.by_name || event.actor_name;
+            if (actor) {
+              const by = document.createElement('div');
+              by.textContent = `By: ${actor}`;
+              item.appendChild(by);
+            }
+            const facts = [];
+            if (event.from_target_date || event.to_target_date) {
+              facts.push(`Target date: ${fmtSheetDateTime(event.from_target_date)} → ${fmtSheetDateTime(event.to_target_date)}`);
+            }
+            if (event.requested_target_date) facts.push(`Requested target: ${fmtSheetDateTime(event.requested_target_date)}`);
+            if (event.new_target_date) facts.push(`New target date: ${fmtSheetDateTime(event.new_target_date)}`);
+            if (event.work_due_at) facts.push(`Work due: ${fmtSheetDateTime(event.work_due_at)}`);
+            if (event.extra_work_hours) facts.push(`Extra work hours: ${event.extra_work_hours}`);
+            if (event.extra_hours) facts.push(`Extra hours: ${event.extra_hours}`);
+            if (event.extra_days) facts.push(`Extra days: ${event.extra_days}`);
+            if (event.additional_hours) facts.push(`Additional hours: ${event.additional_hours}`);
+            if (event.note || event.reason) facts.push(`Note: ${event.note || event.reason}`);
+            if (facts.length) {
+              const factLine = document.createElement('div');
+              factLine.textContent = facts.join(' · ');
+              item.appendChild(factLine);
+            }
+            timeline.appendChild(item);
+          });
+          details.appendChild(timeline);
+          timelineCell.appendChild(details);
+          tr.appendChild(timelineCell);
+          tbody.appendChild(tr);
+        });
+      }
+
+      if (els.verificationHistoryCount) {
+        els.verificationHistoryCount.hidden = false;
+        els.verificationHistoryCount.textContent = `Showing ${filtered.length} of ${tasks.length} tasks`;
+      }
+    }
+
+    async function loadVerificationHistory() {
+      const tbody = els.verificationHistoryTableBody;
+      if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty-state">Loading verification history…</td></tr>';
+      try {
+        const tasks = await api('/tasks/verification-history');
+        verificationHistoryCache = Array.isArray(tasks) ? tasks : [];
+        renderVerificationHistoryTable(verificationHistoryCache);
+      } catch (err) {
+        if (tbody) tbody.innerHTML = `<tr><td colspan="12" class="empty-state">${escapeHtml(err.message || 'Could not load verification history')}</td></tr>`;
+        showToast(err.message || 'Could not load verification history', 'error');
+      }
+    }
+
+    els.verificationHistorySearch?.addEventListener('input', () => {
+      renderVerificationHistoryTable(verificationHistoryCache);
+    });
 
     // ─── Reschedule requests ────────────────────────────────────────────────────
     // Admin inbox + history: Pending / Approved / Rejected stay visible.

@@ -825,6 +825,121 @@ router.get(['/my-history', '/history'], async (req, res) => {
   }
 });
 
+// ----------------------------- verification history -----------------------------
+router.get('/verification-history', async (req, res) => {
+  try {
+    await resolveTaskSelect();
+
+    const role = String(req.user.role || '').toLowerCase();
+    const department = String(req.user.department || '').toLowerCase().trim();
+    const isAdmin = role === 'admin';
+    const isMis = !!req.user.is_mis_executive || /\bmis\b/i.test(`${department} ${req.user.designation || ''}`);
+    const isMdo = department === 'mdo office' || /\bmdo\b/.test(department);
+    const isMdoHead = isMdo && (
+      isAdmin ||
+      !!req.user.is_head ||
+      /\bhead\b/i.test(String(req.user.designation || ''))
+    );
+    if (!isAdmin && !req.user.can_verify && !isMis && !isMdoHead) {
+      return res.status(403).json({ error: 'You are not allowed to view verification history' });
+    }
+
+    let includeDepartmentHistory = false;
+    const buildQuery = () => {
+      let query = supabase
+        .from('tasks')
+        .select(TASK_SELECT)
+        .not('sent_for_verification_at', 'is', null)
+        .order('sent_for_verification_at', { ascending: false })
+        .order('id', { ascending: true });
+
+      if (!isMdoHead) {
+        if (isAdmin && req.user.department_id) {
+          query = query.or(
+            `department_id.eq.${req.user.department_id},verification_started_by.eq.${req.user.id}`
+          );
+        } else if (!isAdmin && req.user.department_id) {
+          includeDepartmentHistory = true;
+          query = query.eq('department_id', req.user.department_id);
+        } else {
+          query = query.or(
+            `verifier_id.eq.${req.user.id},verification_started_by.eq.${req.user.id}`
+          );
+        }
+      }
+      return query;
+    };
+
+    const tasks = [];
+    const pageSize = 500;
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+      if (error) throw error;
+      tasks.push(...(data || []));
+      if (!data || data.length < pageSize) break;
+    }
+
+    const userId = String(req.user.id);
+    const verificationActions = new Set([
+      'start_verification',
+      'forward_verification',
+      'correction',
+      'updation',
+      'verified',
+      'verification_rejected',
+    ]);
+    const historyTasks = includeDepartmentHistory
+      ? tasks.filter((task) =>
+        String(task.verifier?.id || '') === userId ||
+        String(task.verification_started_by || '') === userId ||
+        (Array.isArray(task.task_events) && task.task_events.some((event) =>
+          verificationActions.has(event?.action) &&
+          [event?.by, event?.from_verifier_id, event?.to_verifier_id].some((id) => String(id || '') === userId)
+        ))
+      )
+      : tasks;
+
+    const actorIds = new Set();
+    historyTasks.forEach((task) => {
+      (Array.isArray(task.task_events) ? task.task_events : []).forEach((event) => {
+        [event?.by, event?.from_verifier_id, event?.to_verifier_id].forEach((id) => {
+          if (id) actorIds.add(String(id));
+        });
+      });
+      (Array.isArray(task.correction_extensions) ? task.correction_extensions : []).forEach((extension) => {
+        if (extension?.by) actorIds.add(String(extension.by));
+      });
+    });
+
+    const actorNames = new Map();
+    if (actorIds.size) {
+      const { data: actors, error: actorError } = await supabase
+        .from('users')
+        .select('id, full_name')
+        .in('id', [...actorIds]);
+      if (actorError) throw actorError;
+      (actors || []).forEach((actor) => actorNames.set(String(actor.id), actor.full_name || ''));
+    }
+
+    const withActorNames = (event) => !event || typeof event !== 'object'
+      ? event
+      : ({
+        ...event,
+        by_name: actorNames.get(String(event.by || '')) || null,
+        from_verifier_name: actorNames.get(String(event.from_verifier_id || '')) || null,
+        to_verifier_name: actorNames.get(String(event.to_verifier_id || '')) || null,
+      });
+    res.json(historyTasks.map((task) => ({
+      ...task,
+      task_events: (Array.isArray(task.task_events) ? task.task_events : []).map(withActorNames),
+      correction_extensions: (Array.isArray(task.correction_extensions) ? task.correction_extensions : []).map(withActorNames),
+    })));
+  } catch (err) {
+    console.error('Verification history error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not load verification history' });
+  }
+});
+
 // ----------------------------- verification queue (for verifiers/admin) -----------------------------
 // router.get('/verifications', async (req, res) => {
 //   try {

@@ -1495,6 +1495,44 @@ export default function TaskflowDom() {
               </div>
               <div id="verificationsList" className="task-list view-mobile-only"></div>
             </section>
+            <section id="view-verification-history" className="view" hidden={true}>
+              <div className="view-heading">
+                <h2 className="view-title">Verification history</h2>
+                <p className="view-sub">Review task dates, verification cycles, reschedules, corrections, updations, and their timestamps.</p>
+              </div>
+              <div className="filter-panel" style={{ marginTop: 16 }}>
+                <div className="filter-row">
+                  <div className="filter-field" style={{ flex: '1 1 260px' }}>
+                    <label className="filter-label" htmlFor="verification-history-search">Search</label>
+                    <input type="search" id="verification-history-search" placeholder="Task, employee, project, or task type…" autoComplete="off" />
+                  </div>
+                </div>
+                <p id="verificationHistoryCount" className="range-count" hidden={true}></p>
+              </div>
+              <div className="table-card table-card--stack" style={{ marginTop: 20 }}>
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Task</th>
+                        <th>Employee</th>
+                        <th>Assigned</th>
+                        <th>First work start</th>
+                        <th>First verification send</th>
+                        <th>Original target date</th>
+                        <th>Current target date</th>
+                        <th>Verification sends</th>
+                        <th>Reschedules</th>
+                        <th>Corrections</th>
+                        <th>Updations</th>
+                        <th>Timeline</th>
+                      </tr>
+                    </thead>
+                    <tbody id="verificationHistoryTableBody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
             {/* RESCHEDULE REQUESTS — admin inbox + history (Pending / Approved / Rejected);
              employees do not use this screen for actions. */}
             <section id="view-reschedule-requests" className="view" hidden={true}>
