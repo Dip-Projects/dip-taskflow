@@ -1,6 +1,12 @@
 ﻿const express = require('express');
 const supabase = require('../lib/supabaseClient');
 const { requireAuth } = require('../middleware/auth');
+const {
+  collapseAssignedSiteProjects,
+  getSiteScopeProjects,
+  normalizeSiteKey,
+  siteNamesMatch,
+} = require('../lib/siteHierarchy');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -9,18 +15,6 @@ function isClientUser(user) {
   const role = String(user?.role || '').toLowerCase().trim();
   const dept = String(user?.department || '').toLowerCase().trim();
   return role === 'client' || dept === 'client';
-}
-
-function isSiteHeadContact(user) {
-  if (!user || isClientUser(user)) return false;
-  const role = String(user.role || '').toLowerCase().trim();
-  const department = String(user.department || '').toLowerCase().trim();
-  const designation = String(user.designation || '').toLowerCase().trim();
-  const blob = `${role} ${department} ${designation}`;
-  if (/\bmdo\b/.test(blob) || blob.includes('mdo office')) return false;
-  if (role === 'head' || user.is_head) return true;
-  if (['head', 'project head', 'site head'].includes(designation)) return true;
-  return /project head|site head/.test(blob);
 }
 
 async function requireClient(req, res, next) {
@@ -80,19 +74,8 @@ function uniqueSiteNames(names) {
   return sites;
 }
 
-function normalizeSiteKey(s) {
-  return String(s || '')
-    .toLowerCase()
-    .replace(/\s+project\s*$/i, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
 function namesMatch(a, b) {
-  const na = normalizeSiteKey(a);
-  const nb = normalizeSiteKey(b);
-  if (!na || !nb) return false;
-  return na === nb || na.includes(nb) || nb.includes(na);
+  return siteNamesMatch(a, b);
 }
 
 function rowMatchesSite(value, aliases) {
@@ -111,11 +94,19 @@ async function resolveSiteScope(siteName) {
   ]);
   const projectIds = [];
 
-  const { data: projects } = await supabase.from('projects').select('id, name');
-  (projects || []).forEach((p) => {
-    if (aliases.some((a) => namesMatch(p.name, a))) {
-      aliases.push(p.name);
-      if (p.id) projectIds.push(p.id);
+  const { data: projects, error: projectsError } = await supabase
+    .from('projects')
+    .select('id, name, parent_site_id');
+  if (projectsError) throw projectsError;
+  const selectedProject = (projects || []).find((project) =>
+    String(project.id) === String(siteName) ||
+    aliases.some((alias) => normalizeSiteKey(project.name) === normalizeSiteKey(alias))
+  );
+  getSiteScopeProjects(projects || [], selectedProject).forEach((project) => {
+    aliases.push(project.name);
+    if (project.id) {
+      aliases.push(project.id);
+      projectIds.push(project.id);
     }
   });
 
@@ -123,21 +114,6 @@ async function resolveSiteScope(siteName) {
   (details || []).forEach((d) => {
     if (aliases.some((a) => namesMatch(d.site_name, a))) aliases.push(d.site_name);
   });
-
-  try {
-    const [{ data: dprSites }, { data: wprSites }] = await Promise.all([
-      supabase.from('dpr_reports').select('site'),
-      supabase.from('wpr_reports').select('site_name'),
-    ]);
-    (dprSites || []).forEach((r) => {
-      if (aliases.some((a) => namesMatch(r.site, a))) aliases.push(r.site);
-    });
-    (wprSites || []).forEach((r) => {
-      if (aliases.some((a) => namesMatch(r.site_name, a))) aliases.push(r.site_name);
-    });
-  } catch (_) {
-    /* optional alias expansion */
-  }
 
   return {
     aliases: uniqueSiteNames(aliases),
@@ -223,20 +199,30 @@ async function loadClientSites(userId, jwtUser) {
     .maybeSingle();
 
   const u = dbUser || jwtUser || {};
-  const sites = uniqueSiteNames([
+  const assignedSites = uniqueSiteNames([
     u.site_name,
     ...parseSiteNames(u.site_names),
   ]);
 
+  let sites = assignedSites;
   let projects = [];
-  if (sites.length) {
-    const { data } = await supabase
+  if (assignedSites.length) {
+    const { data, error } = await supabase
       .from('projects')
-      .select('id, name, client_name, location, status')
+      .select('id, name, parent_site_id, client_name, location, status')
       .neq('is_active', false)
       .order('name');
-    const allowed = new Set(sites.map((s) => s.toLowerCase()));
-    projects = (data || []).filter((p) => allowed.has(String(p.name || '').toLowerCase()));
+    if (error) throw error;
+    const allowed = new Set(assignedSites.map(normalizeSiteKey));
+    const assignedProjects = (data || []).filter((project) =>
+      allowed.has(normalizeSiteKey(project.name))
+    );
+    projects = collapseAssignedSiteProjects(assignedProjects);
+    const visibleIds = new Set(projects.map((project) => String(project.id)));
+    const collapsedNames = new Set(assignedProjects
+      .filter((project) => !visibleIds.has(String(project.id)))
+      .map((project) => normalizeSiteKey(project.name)));
+    sites = uniqueSiteNames(assignedSites.filter((site) => !collapsedNames.has(normalizeSiteKey(site))));
   }
 
   return { user: u, sites, projects };
@@ -607,30 +593,51 @@ router.get('/site-profile', async (req, res) => {
         project.pc_id,
       ].filter(Boolean))];
       let usersById = new Map();
+      let siteUsersById = new Map();
       if (ids.length) {
-        const { data: people, error: peopleError } = await supabase
-          .from('users')
-          .select('id, full_name, username, designation, role, department, is_head, whatsapp_number')
-          .in('id', ids);
+        const [
+          { data: people, error: peopleError },
+          { data: sitePeople, error: sitePeopleError },
+        ] = await Promise.all([
+          supabase
+            .from('users')
+            .select('id, full_name, username, designation, whatsapp_number')
+            .in('id', ids),
+          supabase
+            .from('site_user_details')
+            .select('id, username, name, role')
+            .in('id', ids),
+        ]);
         if (peopleError) throw peopleError;
+        if (sitePeopleError) throw sitePeopleError;
         usersById = new Map((people || []).map((person) => [person.id, person]));
+        siteUsersById = new Map((sitePeople || []).map((person) => [person.id, person]));
       }
 
-      const head = [project.site_incharge_id, project.team_leader_id]
-        .map((id) => usersById.get(id))
-        .find(isSiteHeadContact);
-      const coordinator = usersById.get(project.coordinator_id);
-      const processController = usersById.get(project.pc_id);
+      const personFor = (id) => {
+        if (!id) return null;
+        const user = usersById.get(id);
+        const siteUser = siteUsersById.get(id);
+        if (!user && !siteUser) return null;
+        return {
+          name: siteUser?.name || user?.full_name || user?.username || siteUser?.username || null,
+          designation: siteUser?.role || user?.designation || null,
+          phone: user?.whatsapp_number || null,
+        };
+      };
+      const head = personFor(project.site_incharge_id) || personFor(project.team_leader_id);
+      const coordinator = personFor(project.coordinator_id);
+      const processController = personFor(project.pc_id);
       contacts = {
-        head_name: head?.full_name || head?.username || null,
-        head_contact_no: head?.whatsapp_number || null,
-        head_designation: head?.designation || head?.role || null,
-        incharge_name: coordinator?.full_name || coordinator?.username || details?.incharge_name,
-        incharge_contact_no: coordinator?.whatsapp_number || details?.incharge_contact_no,
-        incharge_designation: coordinator?.designation || coordinator?.role || null,
-        pc_name: processController?.full_name || processController?.username || details?.pc_name,
-        pc_contact_no: processController?.whatsapp_number || details?.pc_contact_no,
-        pc_designation: processController?.designation || processController?.role || null,
+        head_name: head?.name || details?.head_name || null,
+        head_contact_no: head?.phone || details?.head_contact_no || null,
+        head_designation: head?.designation || null,
+        incharge_name: coordinator?.name || details?.incharge_name || null,
+        incharge_contact_no: coordinator?.phone || details?.incharge_contact_no || null,
+        incharge_designation: coordinator?.designation || null,
+        pc_name: processController?.name || details?.pc_name || null,
+        pc_contact_no: processController?.phone || details?.pc_contact_no || null,
+        pc_designation: processController?.designation || null,
       };
     }
 
@@ -658,6 +665,14 @@ router.get('/site-team', async (req, res) => {
     if (!siteName) return res.json({ date: null, engineers: [] });
     await assertSite(req, siteName);
     const { aliases } = await resolveSiteScope(siteName);
+    const { data: project, error: projectError } = await supabase
+      .from('projects')
+      .select('team_leader_id, site_incharge_id')
+      .neq('is_active', false)
+      .ilike('name', siteName)
+      .maybeSingle();
+    if (projectError) throw projectError;
+    const headId = project?.site_incharge_id || project?.team_leader_id || null;
 
     const { data: users, error: usersError } = await supabase
       .from('users')
@@ -666,7 +681,13 @@ router.get('/site-team', async (req, res) => {
     if (usersError) throw usersError;
 
     const team = (users || []).filter((user) => {
-      if (isClientUser(user)) return false;
+      const department = String(user.department || '').trim().toLowerCase();
+      if (
+        isClientUser(user)
+        || user.is_head
+        || (headId && user.id === headId)
+        || department !== 'site engineer'
+      ) return false;
       const assignedSites = uniqueSiteNames([
         user.site_name,
         ...parseSiteNames(user.site_names),

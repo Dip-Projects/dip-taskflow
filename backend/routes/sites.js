@@ -9,7 +9,7 @@ router.use(requireAuth);
 const SITE_SELECT_BASE = `
   id, name, client_name, project_type, location, start_date, expected_end_date,
   status, description, created_at,
-  team_leader_id, coordinator_id, site_incharge_id, is_active
+  team_leader_id, coordinator_id, site_incharge_id, parent_site_id, is_active
 `;
 const SITE_SELECT = `${SITE_SELECT_BASE}, pc_id`;
 

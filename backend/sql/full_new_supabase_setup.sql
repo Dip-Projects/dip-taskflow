@@ -46,8 +46,12 @@ create table if not exists projects (
   created_at timestamptz not null default now(),
   team_leader_id uuid references users(id),
   coordinator_id uuid references users(id),
-  site_incharge_id uuid references users(id)
+  site_incharge_id uuid references users(id),
+  parent_site_id uuid references projects(id) on delete set null
 );
+
+create index if not exists idx_projects_parent_site_id
+  on projects(parent_site_id);
 
 create table if not exists task_types (
   id uuid primary key default gen_random_uuid(),

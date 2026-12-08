@@ -47,7 +47,7 @@ export default function Recurring() {
       try {
         const [depts, projects, types, people] = await Promise.all([
           api('/master/departments'),
-          api('/master/projects'),
+          api('/master/projects?task_assignable_only=1'),
           api('/master/task-types'),
           api('/master/employees'),
         ]);

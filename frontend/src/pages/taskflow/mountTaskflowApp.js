@@ -27,7 +27,7 @@ import { supabase } from '../../lib/supabase';
   let state = {
     token: null,
     user: null,
-    master: { departments: [], projects: [], taskTypes: [], employees: [] },
+    master: { departments: [], projects: [], taskProjects: [], taskTypes: [], employees: [] },
     activeView: null,
     pendingTaskId: null,
     pendingVerifierId: null,
@@ -740,7 +740,7 @@ import { supabase } from '../../lib/supabase';
       if (!Number.isFinite(cutoff)) return null;
       const timerActions = [
         'start_task', 'reaccept_task', 'resume',
-        'reschedule_approved', 'updation', 'correction',
+        'reschedule_approved', 'updation', 'correction', 'overdue_extend',
       ];
       const events = taskEventsOf(task)
         .filter((event) => (
@@ -753,7 +753,9 @@ import { supabase } from '../../lib/supabase';
 
       const recordedDue = ['start_task', 'reaccept_task', 'resume'].includes(timerEvent.action)
         ? timerEvent.work_due_at
-        : timerEvent.planned_work_due_at;
+        : timerEvent.action === 'overdue_extend'
+          ? timerEvent.extended_until
+          : timerEvent.planned_work_due_at;
       const parsedDue = recordedDue ? parseLocalDate(recordedDue) : null;
       if (parsedDue && !Number.isNaN(parsedDue.getTime())) return parsedDue;
 
@@ -830,6 +832,46 @@ import { supabase } from '../../lib/supabase';
       );
     }
 
+    function legacyCorrectionWorkDueDate(task) {
+      const timerActions = [
+        'start_task', 'reaccept_task', 'resume',
+        'reschedule_approved', 'updation', 'correction', 'overdue_extend',
+      ];
+      const latestTimerEvent = taskEventsOf(task)
+        .filter((event) => event?.at && timerActions.includes(event.action))
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      if (
+        latestTimerEvent?.action !== 'correction'
+        || latestTimerEvent.timer_hours_after_correction != null
+      ) return null;
+
+      const correctionAt = parseLocalDate(latestTimerEvent.at);
+      if (!correctionAt) return null;
+      const submission = taskEventsOf(task)
+        .filter((event) => (
+          event?.action === 'send_for_verification'
+          && event.at
+          && new Date(event.at) <= correctionAt
+        ))
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      if (!submission) return null;
+
+      const submittedAt = parseLocalDate(submission.at);
+      const priorDue = deadlineFromTaskHistory(task, submission.at);
+      if (!submittedAt || !priorDue) return null;
+      const remaining = priorDue > submittedAt
+        ? elapsedWorkingHoursBetween(submittedAt, priorDue)
+        : 0;
+      const extraHours = Math.max(
+        0,
+        Number(latestTimerEvent.extra_work_hours ?? latestTimerEvent.extra_hours) || 0,
+      );
+      const timerHours = remaining + extraHours;
+      return timerHours > 0
+        ? addWorkingHours(correctionAt, timerHours, { fromNowIfToday: false })
+        : correctionAt;
+    }
+
     /** Hours the task was assigned with, before any hold trimmed the live budget. */
     function assignedHoursOf(task) {
       const orig = Number(task?.original_hours_to_complete);
@@ -883,6 +925,8 @@ import { supabase } from '../../lib/supabase';
     function employeeWorkDueDate(task) {
       if (needsReaccept(task)) return null;
       if (!task?.accepted_at) return null;
+      const legacyCorrectionDue = legacyCorrectionWorkDueDate(task);
+      if (legacyCorrectionDue) return legacyCorrectionDue;
       if (task.work_due_at) {
         const stored = parseLocalDate(task.work_due_at);
         if (stored && !Number.isNaN(stored.getTime())) return stored;
@@ -1198,10 +1242,13 @@ import { supabase } from '../../lib/supabase';
       }
 
       if (isAssignmentOverdueTask(task, now)) {
-        const overdueMs = workingTimeLeftMs(workDue, now);
+        const employeeOverdueHours = taskOverdueDurations(task, now).employeeHours;
+        const overdueMs = employeeOverdueHours > 0
+          ? employeeOverdueHours * 3600000
+          : workingTimeLeftMs(workDue, now);
         return `
           <div class="task-timer-due">Due ${fmtDate(workDue.toISOString())}</div>
-          <div class="task-timer-overdue">${tfIcon('dot')} Overdue by ${formatDurationShort(overdueMs)}</div>
+          <div class="task-timer-overdue">${tfIcon('dot')} Employee overdue by ${formatDurationShort(overdueMs)}</div>
         `;
       }
 
@@ -2176,11 +2223,12 @@ import { supabase } from '../../lib/supabase';
         state.master = {
           departments: sortByLabel(departments),
           projects: sortByLabel(projects),
+          taskProjects: sortByLabel((projects || []).filter((project) => !project.parent_site_id)),
           taskTypes: sortByLabel(taskTypes),
           employees: sortByLabel((employees || []).filter((e) => !isClientUserRow(e)), 'full_name'),
         };
         fillSelect(els.fDepartment, state.master.departments, { placeholder: 'Select department' });
-        fillSelect(els.fProject, state.master.projects, { placeholder: 'Select project' });
+        fillSelect(els.fProject, state.master.taskProjects, { placeholder: 'Select project' });
         fillSelect(els.fTaskType, state.master.taskTypes, { placeholder: 'Select task type' });
         fillSelect(els.filterDepartment, state.master.departments, { placeholder: 'All departments' });
         fillSitePeopleDropdowns(state.master.employees);
@@ -2615,8 +2663,19 @@ import { supabase } from '../../lib/supabase';
       'forward_verification',
     ];
 
-    function employeeOverdueWorkHoursAt(task, endAt) {
-      const due = employeeDueDate(task);
+    function employeeDueAtSubmission(task, submittedAt) {
+      const historicalDue = deadlineFromTaskHistory(task, submittedAt);
+      if (historicalDue) return historicalDue;
+
+      const end = parseLocalDate(submittedAt);
+      const acceptedAt = parseLocalDate(task.accepted_at || task.first_accepted_at);
+      const hours = assignedHoursOf(task);
+      if (!end || !acceptedAt || acceptedAt > end || hours == null || hours < 0) return null;
+      return addWorkingHours(acceptedAt, hours, { fromNowIfToday: false });
+    }
+
+    function employeeOverdueWorkHoursAt(task, endAt, dueAtOverride) {
+      const due = dueAtOverride === undefined ? employeeDueDate(task) : dueAtOverride;
       const end = parseLocalDate(endAt);
       if (!due || !end || Number.isNaN(end.getTime())) return 0;
 
@@ -2640,7 +2699,15 @@ import { supabase } from '../../lib/supabase';
         .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
       const phaseStartedAt = latestRestart?.at
         || (!lastSubmissionAt
-          ? task.resumed_at || task.accepted_at || task.assigned_at || task.created_at
+          ? [
+            task.resumed_at,
+            task.accepted_at,
+            task.first_accepted_at,
+            task.assigned_at,
+            task.created_at,
+          ]
+            .filter((value) => value && new Date(value).getTime() < endMs)
+            .sort((a, b) => new Date(b) - new Date(a))[0]
           : null);
       const phaseStart = phaseStartedAt ? parseLocalDate(phaseStartedAt) : due;
       const overdueStart = phaseStart > due ? phaseStart : due;
@@ -2650,21 +2717,22 @@ import { supabase } from '../../lib/supabase';
 
     function taskOverdueDurations(task, now = new Date()) {
       const events = taskEventsOf(task);
-      let employeeHours = events.reduce((total, event) => (
-        event?.action === 'send_for_verification'
-        && Number.isFinite(Number(event.employee_overdue_work_hours))
-          ? total + Math.max(0, Number(event.employee_overdue_work_hours))
-          : total
-      ), 0);
-      const latestSubmission = events
-        .filter((event) => event?.action === 'send_for_verification' && event.at)
-        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
-      if (
-        latestSubmission
-        && !Number.isFinite(Number(latestSubmission.employee_overdue_work_hours))
-      ) {
-        employeeHours += employeeOverdueWorkHoursAt(task, latestSubmission.at);
-      }
+      const submissions = events.filter(
+        (event) => event?.action === 'send_for_verification' && event.at,
+      );
+      let employeeHours = submissions.reduce((total, event) => {
+        const recorded = event.employee_overdue_work_hours;
+        const recordedHours = recorded != null && Number.isFinite(Number(recorded))
+          ? Math.max(0, Number(recorded))
+          : 0;
+        const historicalDue = employeeDueAtSubmission(task, event.at);
+        const reconstructedHours = employeeOverdueWorkHoursAt(
+          task,
+          event.at,
+          historicalDue,
+        );
+        return total + Math.max(recordedHours, reconstructedHours);
+      }, 0);
 
       if (
         !isClosedOrRejectedTask(task)
@@ -9876,7 +9944,7 @@ import { supabase } from '../../lib/supabase';
     async function loadTaskBank() {
       await loadMasterData();
       fillSelect(tbEl('tb-department'), state.master.departments, { placeholder: 'Select department' });
-      fillSelect(tbEl('tb-project'), state.master.projects, { placeholder: 'Select project' });
+      fillSelect(tbEl('tb-project'), state.master.taskProjects, { placeholder: 'Select project' });
       fillSelect(tbEl('tb-tasktype'), state.master.taskTypes, { placeholder: 'Select task type' });
       tbFillEmployees('tb-employee', '', '', 'Assign later');
       await refreshTaskBank();
@@ -9929,7 +9997,7 @@ import { supabase } from '../../lib/supabase';
       tbDelegateId = id;
       tbEl('tbdTitle').textContent = t.title;
       fillSelect(tbEl('tbd-department'), state.master.departments, { placeholder: 'Select department' });
-      fillSelect(tbEl('tbd-project'), state.master.projects, { placeholder: 'Select project' });
+      fillSelect(tbEl('tbd-project'), state.master.taskProjects, { placeholder: 'Select project' });
       fillSelect(tbEl('tbd-tasktype'), state.master.taskTypes, { placeholder: 'Select task type' });
       tbFillEmployees('tbd-employee', '', t.assigned_to, 'Select employee');
       tbEl('tbd-department').value = t.department_id || '';
@@ -10009,10 +10077,10 @@ import { supabase } from '../../lib/supabase';
       XLSX.utils.book_append_sheet(wb, tasks, 'Tasks');
       const pri = ['Low', 'Medium', 'High'];
       const yn = ['Yes', 'No'];
-      const n = Math.max(m.projects.length, m.departments.length, m.taskTypes.length, m.employees.length, 3);
+      const n = Math.max(m.taskProjects.length, m.departments.length, m.taskTypes.length, m.employees.length, 3);
       const rows = [['Projects', 'Departments', 'Task Types', 'Employees', 'Priority', 'Rescheduling']];
       for (let i = 0; i < n; i += 1) {
-        rows.push([m.projects[i]?.name || '', m.departments[i]?.name || '', m.taskTypes[i]?.name || '', m.employees[i]?.full_name || '', pri[i] || '', yn[i] || '']);
+        rows.push([m.taskProjects[i]?.name || '', m.departments[i]?.name || '', m.taskTypes[i]?.name || '', m.employees[i]?.full_name || '', pri[i] || '', yn[i] || '']);
       }
       const ref = XLSX.utils.aoa_to_sheet(rows);
       ref['!cols'] = rows[0].map(() => ({ wch: 26 }));
@@ -10051,7 +10119,7 @@ import { supabase } from '../../lib/supabase';
         items.push({
           title,
           details: get(r, 'Description'),
-          project_id: lookup('Project', m.projects),
+          project_id: lookup('Project', m.taskProjects),
           department_id: lookup('Department', m.departments),
           task_type_id: lookup('Task Type', m.taskTypes),
           assigned_to: lookup('Assign To', m.employees, 'full_name'),
@@ -10634,7 +10702,7 @@ import { supabase } from '../../lib/supabase';
         placeholder: 'Select Task Type',
         extraOption: { value: '__add_new__', label: '+ Add new task type…' }
       });
-      fillSelect(recEls.project(), state.master.projects, { placeholder: 'Select Project' });
+      fillSelect(recEls.project(), state.master.taskProjects, { placeholder: 'Select Project' });
       syncRecurringEmployeeDropdown();
       const deptSel = recEls.department();
       if (deptSel && !deptSel.dataset.deptFilterBound) {

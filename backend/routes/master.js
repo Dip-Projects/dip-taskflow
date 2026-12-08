@@ -7,6 +7,7 @@ const {
   saveReminderSettings,
   DEFAULTS: REMINDER_DEFAULTS,
 } = require('../lib/reminderSettings');
+const { topLevelSiteProjects } = require('../lib/siteHierarchy');
 
 const router = express.Router();
 
@@ -58,13 +59,16 @@ router.post('/designations', requireDirectoryEditor, async (req, res) => {
 });
 
 router.get('/projects', async (req, res) => {
+  const taskAssignableOnly = ['1', 'true', 'yes'].includes(
+    String(req.query.task_assignable_only || '').toLowerCase()
+  );
   const { data, error } = await supabase
     .from('projects')
-    .select('id, name')
+    .select('id, name, parent_site_id')
     .neq('is_active', false)
     .order('name');
   if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
+  res.json(taskAssignableOnly ? topLevelSiteProjects(data || []) : data);
 });
 
 router.post('/projects', requireCanAddTask, async (req, res) => {

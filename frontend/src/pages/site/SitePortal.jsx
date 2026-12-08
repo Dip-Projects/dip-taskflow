@@ -1638,7 +1638,8 @@ const submit = async () => {
             "You are the Head of this site — your leave will be auto-approved."
           ) : (
             <>
-              Leave for <strong>{site || "this site"}</strong> will be routed to{" "}
+              Leave for <strong>{chain?.parentSiteName || site || "this site"}</strong>
+              {" "}will be routed to{" "}
               {chain?.levelApprover && (
                 <strong>
                   {chain.levelApprover.name || chain.levelApprover.username}

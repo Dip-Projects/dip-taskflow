@@ -248,22 +248,26 @@ async function fetchPersonById(supabase, id) {
 /** projects.site_incharge_id = Head, coordinator_id = Co-ordinator, team_leader_id = fallback Head. */
 export async function getSiteProjectStaff(supabase, site) {
   const want = String(site || "").trim().toLowerCase();
-  if (!want) return { head: null, coordinator: null, teamLeader: null };
+  if (!want) return { head: null, coordinator: null, teamLeader: null, parentSiteName: null };
   const { data: rows } = await supabase
     .from("projects")
-    .select("id, name, team_leader_id, coordinator_id, site_incharge_id")
+    .select("id, name, parent_site_id, team_leader_id, coordinator_id, site_incharge_id")
     .neq("is_active", false);
   const project = (rows || []).find((p) => String(p.name || "").trim().toLowerCase() === want) || null;
-  if (!project) return { head: null, coordinator: null, teamLeader: null };
+  if (!project) return { head: null, coordinator: null, teamLeader: null, parentSiteName: null };
   const [teamLeader, coordinator, incharge] = await Promise.all([
     fetchPersonById(supabase, project.team_leader_id),
     fetchPersonById(supabase, project.coordinator_id),
     fetchPersonById(supabase, project.site_incharge_id),
   ]);
+  const parentSiteName = project.parent_site_id
+    ? (rows || []).find((p) => p.id === project.parent_site_id)?.name || null
+    : null;
   return {
     head: incharge || teamLeader,
     coordinator,
     teamLeader,
+    parentSiteName,
   };
 }
 
@@ -276,9 +280,10 @@ export async function getSiteProjectStaff(supabase, site) {
  */
 export async function resolveApprovalChain(supabase, site, applicantRole, applicantUsername) {
   if (!site) {
-    return { levelApprover: null, headApprover: null, autoApproved: false, requiresLevel: true };
+    return { levelApprover: null, headApprover: null, autoApproved: false, requiresLevel: true, parentSiteName: null };
   }
   const staff = await getSiteProjectStaff(supabase, site);
+  const parentSiteName = staff.parentSiteName;
   const applicantRank = siteRoleRank(applicantRole);
   const effectiveRank = applicantRank >= 0 ? applicantRank : 1;
   const applicantIsHead =
@@ -296,11 +301,11 @@ export async function resolveApprovalChain(supabase, site, applicantRole, applic
         : null;
 
   if (applicantIsHead) {
-    return { levelApprover: null, headApprover: null, autoApproved: true, requiresLevel: false };
+    return { levelApprover: null, headApprover: null, autoApproved: true, requiresLevel: false, parentSiteName };
   }
 
   if (applicantIsCoord) {
-    return { levelApprover: null, headApprover: head, autoApproved: false, requiresLevel: false };
+    return { levelApprover: null, headApprover: head, autoApproved: false, requiresLevel: false, parentSiteName };
   }
 
   const headUsername = head?.username || null;
@@ -325,7 +330,7 @@ export async function resolveApprovalChain(supabase, site, applicantRole, applic
     }
   }
 
-  return { levelApprover, headApprover: head, autoApproved: false, requiresLevel: true };
+  return { levelApprover, headApprover: head, autoApproved: false, requiresLevel: true, parentSiteName };
 }
 
 /** Sites this user manages via projects.team_leader_id / coordinator_id / site_incharge_id. */

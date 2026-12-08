@@ -4,6 +4,7 @@ const supabase = require('../lib/supabaseClient');
 const { requireAuth, requireAdmin, requireAdminOrMis, requireCanAddTask } = require('../middleware/auth');
 const { notifyIfEmployeeFree } = require('../lib/employeeFree');
 const { addWorkingHours, addCalendarDays, fmtEmployeeDueLabel, elapsedWorkingHours, endOfIstCalendarDay } = require('../lib/workingHours');
+const { restartEmployeeTimerAfterVerification } = require('../lib/verificationWorkTimer');
 const {
   workTimerAnchor,
   workTimerBudgetHours,
@@ -2014,14 +2015,25 @@ router.patch(
       }
 
       const extra = applyDeadlineChange(existing, { ...req.body, _by: req.user.id }, note);
+      const remainingAtSubmission = remainingWorkHoursAtSubmission(existing);
+      if (remainingAtSubmission.hours == null) {
+        return res.status(400).json({
+          error: 'Could not determine the time remaining when this task was submitted for verification. Please resubmit it for verification before requesting correction.',
+        });
+      }
+
+      const at = nowIso();
+      const correctionExtraHours = Math.max(
+        0,
+        Number(extra.extra_hours || 0) - Number(existing.extra_hours || 0),
+      );
+      const { hours: timerHours, dueAt: workDueAt } =
+        restartEmployeeTimerAfterVerification(at, remainingAtSubmission.hours, correctionExtraHours);
       let target_date = extra.target_date;
       let hours_to_complete = extra.hours_to_complete;
       let extra_hours = extra.extra_hours;
       let extra_days = extra.extra_days;
       const extensions = extra.extensions;
-      const plannedWorkDueAt = employeeDueDate({ ...existing, ...extra });
-
-      const at = nowIso();
       const updates = {
         verification_status: 'Verification Rejected',
         verification_note: note.trim(),
@@ -2033,14 +2045,22 @@ router.patch(
         extra_days,
         correction_extensions: extensions,
         verification_decided_at: at,
+        work_due_at: workDueAt,
+        resumed_at: at,
+        hold_remaining_hours: timerHours,
+        is_on_hold: false,
+        overdue_since_at: null,
         task_events: withTaskEvent(existing, 'correction', req.user.id, {
           at,
           note: note.trim().slice(0, 500),
           from_target_date: existing.target_date || null,
           to_target_date: target_date || null,
+          remaining_work_hours_at_submission: remainingAtSubmission.hours,
+          timer_hours_after_correction: timerHours,
+          extra_work_hours: correctionExtraHours || null,
           extra_hours: Math.max(0, Number(extra_hours || 0) - Number(existing.extra_hours || 0)),
           extra_days: Math.max(0, Number(extra_days || 0) - Number(existing.extra_days || 0)),
-          planned_work_due_at: plannedWorkDueAt?.toISOString() || null,
+          planned_work_due_at: workDueAt,
           verifier_overdue_work_hours: verifierOverdueWorkHoursAt(existing, at),
         }),
       };
@@ -2097,12 +2117,9 @@ router.patch('/:id/send-updation', async (req, res) => {
 
     const extra = applyDeadlineChange(existing, { ...req.body, _by: req.user.id }, note);
     const workHours = Math.max(0, Number(req.body?.extra_work_hours) || 0);
-    const remainingHours = Math.max(0, remainingAtSubmission.hours);
-    const timerHours = Math.round((remainingHours + workHours) * 100) / 100;
     const at = nowIso();
-    const workDueAt = timerHours > 0
-      ? addWorkingHours(at, timerHours).toISOString()
-      : at;
+    const { hours: timerHours, dueAt: workDueAt } =
+      restartEmployeeTimerAfterVerification(at, remainingAtSubmission.hours, workHours);
     const workPatch = {
       ...applyExtraWorkHours(existing, workHours),
       work_due_at: workDueAt,
