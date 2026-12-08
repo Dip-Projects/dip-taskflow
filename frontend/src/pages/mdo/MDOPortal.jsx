@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState, useCallback, useMemo } from "react";
 import Navbar from "../../components/Navbar";
 import { supabase, fromMaybe } from "../../lib/supabase";
 import { api } from "../../lib/api";
+import { ensureSiteBucket, sanitizeBucketName, sanitizeStorageKey, SITE_FILES_BUCKET } from "../../lib/ensureBucket";
 import { filterActiveSiteNames } from "../../lib/siteVisibility";
 import LeaveTaskPlanModal from "./LeaveTaskPlanModal";
 import { WeeklyPlanAttachmentPreview } from "../../components/WeeklyPlanAttachmentPreview";
@@ -349,19 +350,6 @@ function excelSheetName(name, used) {
   used.add(out.toLowerCase());
   return out;
 }
-const DRAWING_MONTHS = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
-
-function slugify(str) {
-  return String(str || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-+|-+$)/g, "");
-}
-
 function isImageFile(url) {
   if (!url) return false;
   const clean = url.split("?")[0].split("#")[0];
@@ -381,28 +369,29 @@ function getViewUrl(url) {
   return url;
 }
 
-async function uploadDrawingFiles(supabaseClient, siteName, dateStr, files) {
-  const bucket = slugify(siteName);
-  if (!bucket) throw new Error("Site name is required to upload drawings.");
-
-  const { error: bucketErr } = await supabaseClient.storage.createBucket(bucket, { public: true });
-  if (bucketErr && !/already exists/i.test(bucketErr.message || "")) {
-    throw new Error(`Could not create bucket "${bucket}": ${bucketErr.message}`);
-  }
+async function uploadSiteFiles(supabaseClient, siteName, dateStr, files, folderType) {
+  const { prefix } = await ensureSiteBucket(siteName);
 
   const d = new Date(dateStr + "T00:00:00");
   const year = d.getFullYear();
-  const month = DRAWING_MONTHS[d.getMonth()];
-  const dayFolder = `${String(d.getDate()).padStart(2, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${year}`;
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
 
   const uploaded = [];
   for (const file of files) {
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const path = `${year}/${month}/${dayFolder}/drawings/${Date.now()}-${safeName}`;
-    const { error: upErr } = await supabaseClient.storage.from(bucket).upload(path, file);
-    if (upErr) throw new Error(`Failed to upload ${file.name}: ${upErr.message}`);
-    const { data: urlData } = supabaseClient.storage.from(bucket).getPublicUrl(path);
-    uploaded.push({ name: file.name, url: urlData.publicUrl, path });
+    const folder = String(folderType || "").trim().toLowerCase() === "drawing"
+      ? "drawings"
+      : sanitizeBucketName(folderType || "files");
+    const path = sanitizeStorageKey(`${prefix}/${folder}/${year}/${month}/${day}/${safeName}`);
+    const { error: uploadError } = await supabaseClient.storage.from(SITE_FILES_BUCKET).upload(path, file, {
+      contentType: file.type || "application/octet-stream",
+      upsert: false,
+    });
+    if (uploadError) throw new Error(`Failed to upload ${file.name}: ${uploadError.message}`);
+    const { data: urlData } = supabaseClient.storage.from(SITE_FILES_BUCKET).getPublicUrl(path);
+    const url = urlData.publicUrl;
+    uploaded.push({ name: file.name, url, path });
   }
   return uploaded;
 }
@@ -771,7 +760,7 @@ async function fetchAttendanceLog(sites, from, to) {
     byKey.set(`${normKey(r.user_name)}__${r.date}`, r);
   });
 
-  // Approved site/office leave days \u2014 a missing punch on these shows "On Leave"
+  // Approved leave marks missing clock entries as "On Leave".
   const leaveDays = await fetchApprovedLeaveDays(from, to);
 
   const rows = [];
@@ -780,13 +769,13 @@ async function fetchAttendanceLog(sites, from, to) {
       const rec = byKey.get(`${normKey(e.username)}__${d}`);
       const approvedLeave = leaveDays.has(`${normKey(e.username)}__${d}`)
         || leaveDays.has(`${normKey(e.name || "")}__${d}`);
-      const onLeave = approvedLeave && !hasAttendancePunch(rec);
+      const onLeave = approvedLeave;
       rows.push({
         date: d,
         name: e.name || e.username,
         clockIn: rec?.clock_in || null,
         clockOut: rec?.clock_out || null,
-        late: rec ? isLateAttendance(rec) : false,
+        late: !onLeave && rec ? isLateAttendance(rec) : false,
         onLeave,
       });
     });
@@ -943,14 +932,6 @@ function engineerDayStatus({ onLeave, clockIn, clockOut, lateMins, att }) {
   return "On Time";
 }
 
-function hasAttendancePunch(att) {
-  return !!(att?.clock_in || att?.clock_out);
-}
-
-function hasDprSubmission(dpr) {
-  return !!(dpr?.morning || dpr?.evening);
-}
-
 function engineerReportMark(onLeave, done) {
   if (onLeave) return "On Leave";
   return done ? "Done" : "Pend";
@@ -987,7 +968,7 @@ function clockDisplay(value) {
   return pendText(fmtTimeIST24(value));
 }
 
-async function fetchEngineerExcelReport(sites, from, to, employeeKey = "all") {
+async function fetchEngineerExcelReport(sites, from, to, employeeKey = "all", additionalEmployees = []) {
   if (!from || !to) return [];
   const dates = dateRange(from, to);
   if (!dates.length) return [];
@@ -999,7 +980,7 @@ async function fetchEngineerExcelReport(sites, from, to, employeeKey = "all") {
   ]);
   const byUser = new Map();
   const byName = new Map();
-  engineers.forEach((e) => {
+  [...engineers, ...(additionalEmployees || [])].forEach((e) => {
     applyOfficialName(e, nameByUser);
     byUser.set(normKey(e.username), e);
     byName.set(normKey(e.name), e);
@@ -1082,35 +1063,21 @@ async function fetchEngineerExcelReport(sites, from, to, employeeKey = "all") {
       const lateMins = lateMinutesFromClockIn(clockIn);
       const onLeave = leaveDays.has(`${normKey(eng.username)}__${date}`)
         || leaveDays.has(`${normKey(eng.name)}__${date}`);
-      const hasWorkData = hasAttendancePunch(att) || hasDprSubmission(dpr);
-      const effectiveOnLeave = onLeave && !hasWorkData;
-      if (effectiveOnLeave) {
-        return {
-          date,
-          name: eng.name,
-          clockIn: "On Leave",
-          clockInLocation: "On Leave",
-          clockOut: "On Leave",
-          clockOutLocation: "On Leave",
-          status: "On Leave",
-          lateMinutes: "On Leave",
-          morning: "On Leave",
-          evening: "On Leave",
-          onLeave: true,
-        };
-      }
+      const hasIncompleteAttendance = !clockIn || !clockOut;
       return {
         date,
         name: eng.name,
-        clockIn,
-        clockInLocation: att?.clock_in_location || "",
-        clockOut,
-        clockOutLocation: att?.clock_out_location || "",
-        status: engineerDayStatus({ onLeave: effectiveOnLeave, clockIn, clockOut, lateMins, att }),
-        lateMinutes: clockIn ? lateMins : 0,
-        morning: engineerReportMark(effectiveOnLeave, dpr.morning),
-        evening: engineerReportMark(effectiveOnLeave, dpr.evening),
-        onLeave: false,
+        clockIn: clockIn || (onLeave ? "On Leave" : ""),
+        clockInLocation: att?.clock_in_location || (!clockIn && onLeave ? "On Leave" : ""),
+        clockOut: clockOut || (onLeave ? "On Leave" : ""),
+        clockOutLocation: att?.clock_out_location || (!clockOut && onLeave ? "On Leave" : ""),
+        status: onLeave && hasIncompleteAttendance
+          ? "On Leave"
+          : engineerDayStatus({ onLeave: false, clockIn, clockOut, lateMins, att }),
+        lateMinutes: clockIn ? lateMins : onLeave ? "On Leave" : 0,
+        morning: engineerReportMark(onLeave && !dpr.morning, dpr.morning),
+        evening: engineerReportMark(onLeave && !dpr.evening, dpr.evening),
+        onLeave,
       };
     });
     return { name: eng.name, username: eng.username, rows };
@@ -1277,20 +1244,19 @@ async function fetchEmployeeAttendanceSummary(sites, from, to) {
         leaveDays: 0,
       };
       dates.forEach((date) => {
-        const dpr = dprByNameDate.get(`${normKey(eng.name)}__${date}`)
-          || dprByNameDate.get(`${normKey(eng.username)}__${date}`);
-        if (dpr?.morning) s.morningReport += 1;
-        if (dpr?.evening) s.eveningDpr += 1;
-
         const att = attByUserDate.get(`${normKey(eng.username)}__${date}`)
           || attByUserDate.get(`${normKey(eng.name)}__${date}`);
         const approvedLeave = leaveDays.has(`${normKey(eng.username)}__${date}`)
           || leaveDays.has(`${normKey(eng.name)}__${date}`);
-        const onLeave = approvedLeave && !hasAttendancePunch(att) && !hasDprSubmission(dpr);
-        if (onLeave) {
+        if (approvedLeave) {
           s.leaveDays += 1;
           return;
         }
+
+        const dpr = dprByNameDate.get(`${normKey(eng.name)}__${date}`)
+          || dprByNameDate.get(`${normKey(eng.username)}__${date}`);
+        if (dpr?.morning) s.morningReport += 1;
+        if (dpr?.evening) s.eveningDpr += 1;
 
         if (!att?.clock_in) {
           s.pendingIn += 1;
@@ -1352,6 +1318,7 @@ function employeeSummaryCellText(row, col) {
 
 function downloadEmployeeSummaryExcel(result) {
   const cols = EMP_SUMMARY_COLUMNS;
+  
   const { from, to, dayCount, rows } = result;
   const thin = { style: "thin", color: { rgb: "FFB0B7C3" } };
   const border = { top: thin, bottom: thin, left: thin, right: thin };
@@ -1568,9 +1535,44 @@ export function EmployeeAttendanceSummary({ scopeKeys = null } = {}) {
 // EMPLOYEE OVERALL REPORT \u2014 one employee, full date range, overall performance %
 // \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
 
-// Weights for the overall score. Co-ordinators have no DPR/WPR duty, so their
-// score is made from attendance and punctuality only (weights re-scaled).
-const OVERALL_WEIGHTS = { attendance: 30, punctuality: 20, dpr: 30, wpr: 20 };
+// Co-ordinators have no DPR/WPR duty, so their score uses the applicable
+// attendance and punctuality weights, re-scaled to 100%.
+const OVERALL_WEIGHTS = { attendance: 20, punctuality: 20, dpr: 30, wpr: 30 };
+
+async function resolveAllOverallReportEmployees() {
+  const [{ data: users, error }, siteEngineers, nameByUser] = await Promise.all([
+    fromMaybe("users", (q) =>
+      q.select("username, full_name, role, is_active")
+    ),
+    resolveAllSiteEngineers(null),
+    resolveNameByUsername(),
+  ]);
+  if (error) throw error;
+
+  const byUsername = new Map();
+  const add = (person) => {
+    const username = String(person?.username || "").trim();
+    const key = normKey(username);
+    if (!key) return;
+    const name = String(person?.name || person?.full_name || username).trim();
+    const existing = byUsername.get(key);
+    byUsername.set(key, {
+      username,
+      name: existing ? preferDisplayName(existing.name, name) : name,
+    });
+  };
+
+  (users || []).forEach((user) => {
+    const role = normKey(user.role);
+    if (role.includes("client") || role.includes("admin")) return;
+    add({ username: user.username, name: user.full_name });
+  });
+  siteEngineers.forEach(add);
+
+  return [...byUsername.values()]
+    .map((person) => applyOfficialName(person, nameByUser))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 function overallGrade(score) {
   if (score == null) return "No data";
@@ -1678,8 +1680,10 @@ function buildEmployeeOverall({ days, wprRows, dayCount, isCoordinator }) {
   };
 }
 
-function downloadEmployeeOverallExcel(result) {
+function downloadEmployeeOverallExcel(results) {
   const wb = XLSX.utils.book_new();
+  const resultList = Array.isArray(results) ? results : [results];
+  const usedSheetNames = new Set();
   const colors = {
     navy: "FF1F4E79",
     ink: "FF1A2E42",
@@ -1779,6 +1783,7 @@ function downloadEmployeeOverallExcel(result) {
     }
   };
 
+  resultList.forEach((result) => {
   const summary = [
     ["EMPLOYEE OVERALL PERFORMANCE REPORT", "", "", ""],
     [`Employee: ${result.name}${result.username ? ` (${result.username})` : ""}`, "", "", ""],
@@ -1825,7 +1830,6 @@ function downloadEmployeeOverallExcel(result) {
   wsSummary["!rows"][4] = { hpt: 38 };
   wsSummary["!rows"][6] = { hpt: 25 };
   wsSummary["!cols"] = [{ wch: 28 }, { wch: 52 }, { wch: 16 }, { wch: 16 }];
-  XLSX.utils.book_append_sheet(wb, wsSummary, "Overall");
 
   const dayStats = `On time ${result.onTime}  |  Late ${result.late}  |  Incomplete ${result.incomplete}  |  Leave ${result.leaveDays} day${result.leaveDays !== 1 ? "s" : ""}  |  Morning DPR ${result.morningDone}  |  Evening DPR ${result.eveningDone}`;
   const daily = [
@@ -1873,7 +1877,6 @@ function downloadEmployeeOverallExcel(result) {
     wsDaily["!rows"][row] = { hpt: 21 };
   });
   wsDaily["!cols"] = [{ wch: 14 }, { wch: 8 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
-  XLSX.utils.book_append_sheet(wb, wsDaily, "Daily");
 
   const wpr = [
     ["WPR SUBMISSIONS", "", "", ""],
@@ -1915,10 +1918,51 @@ function downloadEmployeeOverallExcel(result) {
     });
   }
   wsWpr["!cols"] = [{ wch: 14 }, { wch: 14 }, { wch: 28 }, { wch: 60 }];
-  XLSX.utils.book_append_sheet(wb, wsWpr, "WPR");
+  const appendRows = (target, source, startRow) => {
+    const sourceRange = XLSX.utils.decode_range(source["!ref"] || "A1");
+    const targetRange = XLSX.utils.decode_range(target["!ref"] || "A1");
+    for (let row = sourceRange.s.r; row <= sourceRange.e.r; row++) {
+      for (let column = sourceRange.s.c; column <= sourceRange.e.c; column++) {
+        const sourceCell = source[XLSX.utils.encode_cell({ r: row, c: column })];
+        if (sourceCell) {
+          target[XLSX.utils.encode_cell({ r: startRow + row, c: column })] = { ...sourceCell };
+        }
+      }
+      if (source["!rows"]?.[row]) {
+        target["!rows"][startRow + row] = { ...source["!rows"][row] };
+      }
+    }
+    (source["!merges"] || []).forEach((merge) => {
+      target["!merges"].push({
+        s: { r: merge.s.r + startRow, c: merge.s.c },
+        e: { r: merge.e.r + startRow, c: merge.e.c },
+      });
+    });
+    target["!ref"] = XLSX.utils.encode_range({
+      s: { r: 0, c: 0 },
+      e: {
+        r: Math.max(targetRange.e.r, startRow + sourceRange.e.r),
+        c: Math.max(targetRange.e.c, sourceRange.e.c),
+      },
+    });
+  };
+  const summaryEnd = XLSX.utils.decode_range(wsSummary["!ref"]).e.r;
+  const dailyStart = summaryEnd + 2;
+  appendRows(wsSummary, wsDaily, dailyStart);
+  const dailyEnd = XLSX.utils.decode_range(wsDaily["!ref"]).e.r;
+  appendRows(wsSummary, wsWpr, dailyStart + dailyEnd + 2);
+  wsSummary["!cols"] = [{ wch: 28 }, { wch: 24 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 }];
 
-  const safeName = String(result.name || "employee").replace(/[^\w-]+/g, "_");
-  XLSX.writeFile(wb, `EMP_OVERALL_${safeName}_${fmtDDMMYYYY(result.from)}_TO_${fmtDDMMYYYY(result.to)}.xlsx`);
+  const sheetName = excelSheetName(result.name, usedSheetNames);
+  XLSX.utils.book_append_sheet(wb, wsSummary, sheetName);
+  });
+
+  const firstResult = resultList[0];
+  if (!firstResult) return;
+  const fileLabel = resultList.length === 1
+    ? String(firstResult.name || "employee").replace(/[^\w-]+/g, "_")
+    : "ALL_EMPLOYEES";
+  XLSX.writeFile(wb, `EMP_OVERALL_${fileLabel}_${fmtDDMMYYYY(firstResult.from)}_TO_${fmtDDMMYYYY(firstResult.to)}.xlsx`);
 }
 
 function EmployeeOverallReport() {
@@ -1926,16 +1970,16 @@ function EmployeeOverallReport() {
   const [to, setTo] = useState("");
   const [employeeKey, setEmployeeKey] = useState("");
   const [employees, setEmployees] = useState([]);
-  const [result, setResult] = useState(null);
+  const [results, setResults] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   useEffect(() => {
     let live = true;
-    Promise.all([resolveAllSiteEngineers(null), resolveNameByUsername()])
-      .then(([list, names]) => {
+    resolveAllOverallReportEmployees()
+      .then((list) => {
         if (!live) return;
-        setEmployees((list || []).map((e) => applyOfficialName({ ...e }, names)));
+        setEmployees(list || []);
       })
       .catch((error) => {
         if (live) {
@@ -1965,49 +2009,36 @@ function EmployeeOverallReport() {
     setErr("");
     try {
       const [sheets, wprAll, coordKeys] = await Promise.all([
-        fetchEngineerExcelReport(null, from, to, employeeKey),
+        fetchEngineerExcelReport(null, from, to, employeeKey, employees),
         fetchWprRowsInRange(from, to),
         resolveCoordinatorKeys(),
       ]);
-      const sheet = sheets.find((s) => employeeMatches(s, employeeKey)) || sheets[0];
-      if (!sheet) throw new Error("No data found for this employee in the selected dates.");
+      const selectedSheets = sheets.filter((sheet) => employeeMatches(sheet, employeeKey));
+      if (!selectedSheets.length) throw new Error("No data found for the selected employee(s) and dates.");
 
-      const wprRows = wprAll.filter((r) => wprMatchesEmployee(r.engineer_name, sheet));
-      const isCoordinator = coordKeys.has(normKey(sheet.username)) || coordKeys.has(normKey(sheet.name));
-      const dayCount = sheet.rows.length;
-      const wprDates = new Set(wprRows.map((row) => row.iso));
-      const reportDays = sheet.rows.map((day) => {
-        if (!day.onLeave || !wprDates.has(day.date)) return day;
+      const reports = selectedSheets.map((sheet) => {
+        const wprRows = wprAll.filter((r) => wprMatchesEmployee(r.engineer_name, sheet));
+        const isCoordinator = coordKeys.has(normKey(sheet.username)) || coordKeys.has(normKey(sheet.name));
+        const dayCount = sheet.rows.length;
+        const reportDays = sheet.rows;
+        const metrics = buildEmployeeOverall({ days: reportDays, wprRows, dayCount, isCoordinator });
         return {
-          ...day,
-          clockIn: "",
-          clockOut: "",
-          clockInLocation: "",
-          clockOutLocation: "",
-          status: "Pend",
-          lateMinutes: 0,
-          morning: "Pend",
-          evening: "Pend",
-          onLeave: false,
+          from,
+          to,
+          name: sheet.name,
+          username: sheet.username,
+          isCoordinator,
+          dayCount,
+          wprNamesInRange: [...new Set(wprAll.map((r) => String(r.engineer_name || "").trim()).filter(Boolean))].sort(),
+          days: reportDays,
+          wprRows: [...wprRows].sort((a, b) => b.iso.localeCompare(a.iso)),
+          ...metrics,
         };
       });
-      const metrics = buildEmployeeOverall({ days: reportDays, wprRows, dayCount, isCoordinator });
-
-      setResult({
-        from,
-        to,
-        name: sheet.name,
-        username: sheet.username,
-        isCoordinator,
-        dayCount,
-        wprNamesInRange: [...new Set(wprAll.map((r) => String(r.engineer_name || "").trim()).filter(Boolean))].sort(),
-        days: reportDays,
-        wprRows: [...wprRows].sort((a, b) => b.iso.localeCompare(a.iso)),
-        ...metrics,
-      });
+      setResults(reports);
     } catch (e) {
       setErr(e.message || "Failed to build the employee report.");
-      setResult(null);
+      setResults(null);
     } finally {
       setBusy(false);
     }
@@ -2066,6 +2097,7 @@ function EmployeeOverallReport() {
           <label className="flabel">Employee <span className="req">*</span></label>
           <select className="finput" value={employeeKey} onChange={(e) => setEmployeeKey(e.target.value)}>
             <option value="">Select employee</option>
+            <option value="all">All Employees</option>
             {employeeOptions.map((e) => (
               <option key={employeeOptionKey(e)} value={employeeOptionKey(e)}>{e.name}</option>
             ))}
@@ -2080,28 +2112,48 @@ function EmployeeOverallReport() {
 
       {err && <div className="info-banner warn-banner" style={{ marginBottom: 16 }}>{err}</div>}
 
-      {!result && !busy && (
+      {!results?.length && !busy && (
         <div className="empty-state">
           <div className="empty-title">No report generated yet</div>
           <div className="empty-sub">Select an employee and a date range, then click Generate Report.</div>
         </div>
       )}
 
-      {result && (
+      {results?.length > 0 && (
         <>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, gap: 12, flexWrap: "wrap" }}>
             <div>
-              <div style={{ fontSize: 16, fontWeight: 700, color: "var(--ink)" }}>{result.name}</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "var(--ink)" }}>
+                {results.length === 1 ? results[0].name : `${results.length} employee reports`}
+              </div>
               <div style={{ fontSize: 13, color: "var(--ink2)" }}>
-                {fmtDMonYYYY(result.from)} to {fmtDMonYYYY(result.to)} &#183; {result.dayCount} day{result.dayCount !== 1 ? "s" : ""}
-                {result.isCoordinator ? " \u00b7 Co-ordinator (DPR and WPR not applicable)" : ""}
+                {fmtDMonYYYY(results[0].from)} to {fmtDMonYYYY(results[0].to)}
               </div>
             </div>
-            <button type="button" className="btn btn-out" onClick={() => downloadEmployeeOverallExcel(result)}>
+            <button type="button" className="btn btn-out" onClick={() => downloadEmployeeOverallExcel(results)}>
               {Ico.dl} Download Excel
             </button>
           </div>
 
+          {results.map((result) => (
+          <details
+            key={employeeOptionKey(result)}
+            open={employeeKey === "all" ? undefined : true}
+            style={{ ...cardStyle, marginBottom: 8 }}
+          >
+            <summary style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, cursor: "pointer", fontWeight: 700 }}>
+              <span>{result.name}</span>
+              <span style={{ color: overallColor(result.overall) }}>
+                {result.overall == null ? "\u2014" : `${result.overall}%`} · {result.grade}
+              </span>
+            </summary>
+            <div style={{ paddingTop: 16 }}>
+          <div style={{ marginBottom: 14 }}>
+            <div style={{ fontSize: 13, color: "var(--ink2)" }}>
+              {fmtDMonYYYY(result.from)} to {fmtDMonYYYY(result.to)} &#183; {result.dayCount} day{result.dayCount !== 1 ? "s" : ""}
+              {result.isCoordinator ? " \u00b7 Co-ordinator (DPR and WPR not applicable)" : ""}
+            </div>
+          </div>
           <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 18 }}>
             <div style={{ ...cardStyle, minWidth: 220, textAlign: "center", display: "flex", flexDirection: "column", justifyContent: "center" }}>
               <div style={{ fontSize: 12, fontWeight: 700, color: "var(--ink2)", textTransform: "uppercase", letterSpacing: "0.04em" }}>
@@ -2141,7 +2193,7 @@ function EmployeeOverallReport() {
                 </tbody>
               </table>
               <div style={{ fontSize: 11.5, color: "var(--ink2)", marginTop: 10, lineHeight: 1.5 }}>
-                Overall = weighted average of the applicable metrics (Attendance 30%, Punctuality 20%, DPR 30%, WPR 20%).
+                Overall = weighted average of the applicable metrics (DPR 30%, WPR 30%, Attendance 20%, Punctuality 20%).
                 Approved leave days are not counted. WPR % = WPR reports &#247; weeks in the duration.
               </div>
             </div>
@@ -2236,6 +2288,9 @@ function EmployeeOverallReport() {
               </table>
             </div>
           )}
+            </div>
+          </details>
+          ))}
         </>
       )}
     </div>
@@ -2676,11 +2731,6 @@ function dprDateKey(value) {
   return "";
 }
 
-function dprStatusLabel(status) {
-  if (status === "DONE" || status === "On Leave") return status;
-  return "PEND";
-}
-
 async function resolveDprFallbackRoster(sites) {
   const results = await Promise.all([
     fromMaybe("site_user_details", (q) =>
@@ -2786,8 +2836,38 @@ async function resolveDprFallbackRoster(sites) {
   return { rosterBySite, clientKeys };
 }
 
+async function resolveDprManagerKeys() {
+  const users = await api("/master/employees");
+  if (!Array.isArray(users)) throw new Error("Could not load employee reporting hierarchy.");
+
+  const activeUsers = users.filter((user) =>
+    user.is_active !== false
+    && ![user.role, user.department, user.designation].some((value) => /\bclient\b/i.test(String(value || "")))
+  );
+  const usersById = new Map(activeUsers.map((user) => [String(user.id), user]));
+  const managerKeys = new Set();
+
+  activeUsers.forEach((employee) => {
+    let managerId = employee.reporting_head_id;
+    const visited = new Set();
+    while (managerId && !visited.has(String(managerId))) {
+      const key = String(managerId);
+      visited.add(key);
+      const manager = usersById.get(key);
+      if (!manager) break;
+      [manager.username, manager.full_name].forEach((value) => {
+        const normalized = normKey(value);
+        if (normalized) managerKeys.add(normalized);
+      });
+      managerId = manager.reporting_head_id;
+    }
+  });
+
+  return managerKeys;
+}
+
 // DPR sheet: submitted reports plus pending rows for sites with no submissions.
-// Each day carries { morning, evening } status: "DONE" | "PEND" | "On Leave".
+// Each day carries { morning, evening } status: "DONE" | "PEND".
 async function fetchDprSheet(sites, from, to) {
   if (!from || !to) return { rows: [], dates: [] };
 
@@ -2861,17 +2941,13 @@ async function fetchDprSheet(sites, from, to) {
     const sk = normKey(site);
     const submittedEngs = submittedBySite.get(sk);
     if (!submittedEngs?.size) return;
-    const people = [...submittedEngs.entries()].map(([engineerKey, entry]) => ({
+    const people = [...submittedEngs.values()].map((entry) => ({
       engineer: entry.display,
       days: dates.map((day) => {
         const bucket = entry.days.get(day);
         return {
-          morning: bucket?.morning
-            ? "DONE"
-            : leaveDays.has(`${engineerKey}__${day}`) ? "On Leave" : "PEND",
-          evening: bucket?.evening
-            ? "DONE"
-            : leaveDays.has(`${engineerKey}__${day}`) ? "On Leave" : "PEND",
+          morning: bucket?.morning ? "DONE" : "PEND",
+          evening: bucket?.evening ? "DONE" : "PEND",
         };
       }),
     }));
@@ -2889,23 +2965,30 @@ async function fetchDprSheet(sites, from, to) {
         site,
         engineer: person.name,
         noSubmission: true,
-        days: dates.map((day) => {
-          const onLeave = leaveDays.has(`${person.key}__${day}`)
-            || leaveDays.has(`${normKey(person.name)}__${day}`);
-          return {
-            morning: onLeave ? "On Leave" : "PEND",
-            evening: onLeave ? "On Leave" : "PEND",
-          };
-        }),
+        days: dates.map(() => ({ morning: "PEND", evening: "PEND" })),
       });
     });
   });
 
-  rows.forEach((r, i) => {
-    r.srNo = i + 1;
+  const managerKeys = rows.length ? await resolveDprManagerKeys() : new Set();
+  const employeeRows = rows
+    .filter((row) => !managerKeys.has(normKey(row.engineer)))
+    .map((row) => ({
+      ...row,
+      days: row.days.map((day, index) => {
+        const onLeave = leaveDays.has(`${normKey(row.engineer)}__${dates[index]}`);
+        return {
+          ...day,
+          morning: day.morning === "PEND" && onLeave ? "ON LEAVE" : day.morning,
+          evening: day.evening === "PEND" && onLeave ? "ON LEAVE" : day.evening,
+        };
+      }),
+    }));
+  employeeRows.forEach((row, i) => {
+    row.srNo = i + 1;
   });
 
-  return { rows, dates };
+  return { rows: employeeRows, dates };
 }
 
 // \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
@@ -3027,7 +3110,10 @@ function downloadDprPdf(rows, dates, from, to) {
     `Period: ${fmtDMonYYYY(from)}  to  ${fmtDMonYYYY(to)}`
   );
 
-  const useIcons = dates.length > 4; // switch DONE/PEND text -> \u2713/\u2717 glyphs
+  const hasLeaveDays = rows.some((row) =>
+    row.days.some((day) => day?.morning === "ON LEAVE" || day?.evening === "ON LEAVE")
+  );
+  const useIcons = dates.length > 4 && !hasLeaveDays; // switch DONE/PEND text -> \u2713/\u2717 glyphs
 
   const dateHeadRow = dates.map((d) => {
     const dt = new Date(d + "T00:00:00");
@@ -3044,8 +3130,8 @@ function downloadDprPdf(rows, dates, from, to) {
     r.engineer,
     r.site.toUpperCase(),
     ...r.days.flatMap((day) => [
-      dprStatusLabel(day?.morning),
-      dprStatusLabel(day?.evening),
+      day?.morning === "ON LEAVE" ? "ON LEAVE" : day?.morning === "DONE" ? "DONE" : "PEND",
+      day?.evening === "ON LEAVE" ? "ON LEAVE" : day?.evening === "DONE" ? "DONE" : "PEND",
     ]),
   ]);
 
@@ -3085,19 +3171,13 @@ function downloadDprPdf(rows, dates, from, to) {
     },
 
     willDrawCell: (data) => {
-      if (
-        useIcons &&
-        data.section === "body" &&
-        data.column.index >= 3 &&
-        ["DONE", "PEND"].includes(data.cell.raw)
-      ) {
+      if (useIcons && data.section === "body" && data.column.index >= 3) {
         data.cell.text = [];
       }
     },
 
     didDrawCell: (data) => {
       if (useIcons && data.section === "body" && data.column.index >= 3) {
-        if (!["DONE", "PEND"].includes(data.cell.raw)) return;
         const isDone = data.cell.raw === "DONE";
         const size = 2.4;
         const cx = data.cell.x + data.cell.width / 2 - size / 2;
@@ -3108,7 +3188,7 @@ function downloadDprPdf(rows, dates, from, to) {
     },
 
     didParseCell: (data) => {
-      if (data.section === "body" && data.column.index >= 3) {
+      if (!useIcons && data.section === "body" && data.column.index >= 3) {
         if (data.cell.raw === "DONE") {
           data.cell.styles.textColor = [22, 163, 74];
           data.cell.styles.fontStyle = "bold";
@@ -3117,7 +3197,7 @@ function downloadDprPdf(rows, dates, from, to) {
           data.cell.styles.textColor = [220, 38, 38];
           data.cell.styles.fontStyle = "bold";
         }
-        if (data.cell.raw === "On Leave") {
+        if (data.cell.raw === "ON LEAVE") {
           data.cell.styles.textColor = [124, 58, 237];
           data.cell.styles.fontStyle = "bold";
         }
@@ -4103,9 +4183,33 @@ export function EngineerExcelReport({ sites, scopeKeys = null } = {}) {
   );
 }
 
-function AddDrawings({ sites, drawingForm, setDrawingForm, drawingSubmitting, onSubmit }) {
+const ADD_FOLDER_TYPE_VALUE = "__add_folder_type__";
+
+function AddFiles({
+  sites,
+  folderTypes,
+  folderTypesLoading,
+  folderTypeError,
+  drawingForm,
+  setDrawingForm,
+  drawingSubmitting,
+  addingFolderType,
+  setAddingFolderType,
+  newFolderType,
+  setNewFolderType,
+  folderTypeSaving,
+  onAddFolderType,
+  uploadMessage,
+  onSubmit,
+}) {
+  const [fileDragOver, setFileDragOver] = useState(false);
+  const selectedFolderType = folderTypes.find((type) => type.id === drawingForm.folder_type_id);
+  const isDrawing = String(selectedFolderType?.name || "").trim().toLowerCase() === "drawing";
+
   return (
     <div>
+      {folderTypeError && <div className="info-banner warn-banner" style={{ marginBottom: 16 }}>{folderTypeError}</div>}
+      {uploadMessage && <div className="info-banner" style={{ marginBottom: 16 }}>{uploadMessage}</div>}
       <div className="grid2">
         <div className="fgroup">
           <label className="flabel">Site Name <span className="req">*</span></label>
@@ -4121,67 +4225,148 @@ function AddDrawings({ sites, drawingForm, setDrawingForm, drawingSubmitting, on
           </select>
         </div>
         <div className="fgroup">
-          <label className="flabel">
-            Date <span style={{ fontSize: 11, color: "var(--ink3)" }}>(defaults to today)</span>
-          </label>
-          <input
-            type="date"
+          <label className="flabel">Folder Type <span className="req">*</span></label>
+          <select
             className="finput"
-            value={drawingForm.date}
-            max={todayISO()}
-            onChange={(e) => setDrawingForm((p) => ({ ...p, date: e.target.value }))}
-          />
-        </div>
-        <div className="fgroup col2">
-          <label className="flabel">Drawing Attachments <span className="req">*</span></label>
-          <input
-            type="file"
-            multiple
-            accept=".pdf,.dwg,.dxf,.png,.jpg,.jpeg,.webp,.doc,.docx"
-            className="finput"
+            value={addingFolderType ? ADD_FOLDER_TYPE_VALUE : drawingForm.folder_type_id}
+            disabled={folderTypesLoading}
             onChange={(e) => {
-              const newFiles = Array.from(e.target.files || []);
-              setDrawingForm((p) => ({ ...p, files: [...p.files, ...newFiles] }));
-              e.target.value = "";
+              const value = e.target.value;
+              if (value === ADD_FOLDER_TYPE_VALUE) {
+                setAddingFolderType(true);
+                return;
+              }
+              setAddingFolderType(false);
+              setDrawingForm((p) => ({ ...p, folder_type_id: value, date: "", files: [], info: "" }));
             }}
-          />
-          {drawingForm.files.length > 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
-              {drawingForm.files.map((f, i) => (
-                <div
-                  key={`${f.name}-${i}`}
-                  style={{
-                    display: "flex", justifyContent: "space-between", alignItems: "center",
-                    fontSize: 12, background: "#f8fafc", border: "1px solid var(--line)",
-                    borderRadius: 6, padding: "5px 10px",
-                  }}
-                >
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {f.name}
-                  </span>
-                  <button
-                    onClick={() =>
-                      setDrawingForm((p) => ({ ...p, files: p.files.filter((_, idx) => idx !== i) }))
-                    }
-                    style={{ background: "none", border: "none", cursor: "pointer", color: "var(--red)", fontWeight: 700 }}
-                  >
-                    &#215;
-                  </button>
-                </div>
-              ))}
+          >
+            <option value="">{folderTypesLoading ? "Loading folder types…" : "Select folder type…"}</option>
+            {folderTypes.map((type) => (
+              <option key={type.id} value={type.id}>{type.name}</option>
+            ))}
+            <option value={ADD_FOLDER_TYPE_VALUE}>+ Add new folder type…</option>
+          </select>
+          {addingFolderType && (
+            <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+              <input
+                className="finput"
+                value={newFolderType}
+                maxLength={60}
+                placeholder="New folder type name"
+                onChange={(e) => setNewFolderType(e.target.value)}
+              />
+              <button className="btn btn-pri" type="button" onClick={onAddFolderType} disabled={folderTypeSaving}>
+                {folderTypeSaving ? "Saving…" : "Add"}
+              </button>
+              <button className="btn btn-out" type="button" onClick={() => { setAddingFolderType(false); setNewFolderType(""); }}>
+                Cancel
+              </button>
             </div>
           )}
-          <span style={{ fontSize: 11.5, color: "var(--ink3)" }}>
-            Multiple files allowed &#8212; PDF, DWG, DXF, images, and Word docs supported.
-          </span>
         </div>
+        {selectedFolderType && (
+          <div className="fgroup">
+            <label className="flabel">
+              {isDrawing ? "Drawing Date" : "Date Received"}
+            </label>
+            <input
+              type="date"
+              className="finput"
+              value={drawingForm.date}
+              max={todayISO()}
+              required
+              onChange={(e) => setDrawingForm((p) => ({ ...p, date: e.target.value }))}
+            />
+          </div>
+        )}
+        {selectedFolderType && !isDrawing && (
+          <div className="fgroup col2">
+            <label className="flabel">Info</label>
+            <textarea
+              className="finput"
+              rows={3}
+              value={drawingForm.info}
+              placeholder="Add information about these files for the client portal"
+              onChange={(e) => setDrawingForm((p) => ({ ...p, info: e.target.value }))}
+            />
+          </div>
+        )}
+        {selectedFolderType && (
+          <div className="fgroup col2">
+            <label className="flabel">
+              {isDrawing ? "Drawing Attachments" : "File Attachments"} <span className="req">*</span>
+            </label>
+            <div
+              className={`mdo-file-dropzone${fileDragOver ? " is-drag-over" : ""}`}
+              onDragOver={(event) => {
+                event.preventDefault();
+                setFileDragOver(true);
+              }}
+              onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) setFileDragOver(false);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                setFileDragOver(false);
+                const droppedFiles = Array.from(event.dataTransfer?.files || []);
+                if (droppedFiles.length) {
+                  setDrawingForm((p) => ({ ...p, files: [...p.files, ...droppedFiles] }));
+                }
+              }}
+            >
+              <div className="mdo-file-dropzone-hint">Drag and drop files here, or choose files</div>
+              <input
+                type="file"
+                multiple
+                accept={isDrawing ? ".pdf,.dwg,.dxf,.png,.jpg,.jpeg,.webp,.doc,.docx" : undefined}
+                className="finput"
+                onChange={(e) => {
+                  const newFiles = Array.from(e.target.files || []);
+                  setDrawingForm((p) => ({ ...p, files: [...p.files, ...newFiles] }));
+                  e.target.value = "";
+                }}
+              />
+            </div>
+            {drawingForm.files.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+                {drawingForm.files.map((f, i) => (
+                  <div
+                    key={`${f.name}-${i}`}
+                    style={{
+                      display: "flex", justifyContent: "space-between", alignItems: "center",
+                      fontSize: 12, background: "#f8fafc", border: "1px solid var(--line)",
+                      borderRadius: 6, padding: "5px 10px",
+                    }}
+                  >
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {f.name}
+                    </span>
+                    <button
+                      onClick={() =>
+                        setDrawingForm((p) => ({ ...p, files: p.files.filter((_, idx) => idx !== i) }))
+                      }
+                      style={{ background: "none", border: "none", cursor: "pointer", color: "var(--red)", fontWeight: 700 }}
+                    >
+                      &#215;
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <span style={{ fontSize: 11.5, color: "var(--ink3)" }}>
+              {isDrawing
+                ? "Multiple files allowed — PDF, DWG, DXF, images, and Word docs supported."
+                : "Files uploaded here will be available to the client for this site and folder type."}
+            </span>
+          </div>
+        )}
       </div>
       <div className="act-row">
-        <button className="btn btn-out" onClick={() => setDrawingForm({ site_name: "", date: "", files: [] })}>
+        <button className="btn btn-out" onClick={() => setDrawingForm({ site_name: "", folder_type_id: "", date: "", files: [], info: "" })}>
           Reset
         </button>
         <button className="btn btn-pri" onClick={onSubmit} disabled={drawingSubmitting}>
-          {drawingSubmitting ? "Uploading\u2026" : "Upload Drawings"}
+          {drawingSubmitting ? "Uploading…" : isDrawing ? "Upload Drawings" : "Upload Files"}
         </button>
       </div>
     </div>
@@ -4197,7 +4382,7 @@ function AllDrawings({ drawings, loading, onAddClick }) {
         <div className="empty-title">No drawings uploaded yet</div>
         <div className="empty-sub">Add a drawing to get started.</div>
         <button className="btn btn-pri" style={{ marginTop: 12 }} onClick={onAddClick}>
-          Add Drawings
+          Add Files
         </button>
       </div>
     );
@@ -4426,8 +4611,8 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
                       <td style={{ padding: "8px 10px" }}>{r.engineer}</td>
                       <td style={{ padding: "8px 10px", fontWeight: 600 }}>{r.site}</td>
                       {r.days.map((day, i) => {
-                        const morning = dprStatusLabel(day?.morning);
-                        const evening = dprStatusLabel(day?.evening);
+                        const morning = day?.morning === "ON LEAVE" ? "ON LEAVE" : day?.morning === "DONE" ? "DONE" : "PEND";
+                        const evening = day?.evening === "ON LEAVE" ? "ON LEAVE" : day?.evening === "DONE" ? "DONE" : "PEND";
                         return (
                           <Fragment key={i}>
                             <td
@@ -4439,7 +4624,7 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
                                 color:
                                   morning === "DONE"
                                     ? "var(--green)"
-                                    : morning === "On Leave"
+                                    : morning === "ON LEAVE"
                                       ? "#7c3aed"
                                       : "var(--amber2, #d97706)",
                               }}
@@ -4455,7 +4640,7 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
                                 color:
                                   evening === "DONE"
                                     ? "var(--green)"
-                                    : evening === "On Leave"
+                                    : evening === "ON LEAVE"
                                       ? "#7c3aed"
                                       : "var(--amber2, #d97706)",
                               }}
@@ -4632,7 +4817,7 @@ const BASE_NAV = [
   { key: "my-reports", label: "My Reports", icon: Ico.navFolder },
   { key: "weekly-plan", label: "Weekly Plan", icon: Ico.navListCheck, pcOnly: true },
   { key: "task-delay", label: "Task Delay Report", icon: Ico.navAlert, restricted: "chirag_only" },
-  { key: "add-drawings", label: "Add Drawings", icon: Ico.addDrawing },
+  { key: "add-files", label: "Upload Files", icon: Ico.addDrawing },
   { key: "all-drawings", label: "All Drawings", icon: Ico.allDrawings },
   { key: "apply-employee-leave", label: "Apply Employee Leave", icon: Ico.apply, pcOnly: true },
   { key: "proxy-request", label: "Leave Approvals", icon: Ico.proxy },
@@ -4677,7 +4862,7 @@ const NAV_COLORS = {
   "my-reports": "#65a30d",
   "weekly-plan": "#4f46e5",
   "task-delay": "#dc2626",
-  "add-drawings": "#ca8a04",
+  "add-files": "#ca8a04",
   "all-drawings": "#0ea5e9",
   "apply-employee-leave": "#db2777",
   "proxy-request": "#1e3a8a",
@@ -5749,8 +5934,15 @@ export default function MDOPortal({ onLogout }) {
     if (saved) document.documentElement.setAttribute("data-theme", saved);
     return saved === "dark";
   });
-  const [drawingForm, setDrawingForm] = useState({ site_name: "", date: "", files: [] });
+  const [drawingForm, setDrawingForm] = useState({ site_name: "", folder_type_id: "", date: "", files: [], info: "" });
   const [drawingSubmitting, setDrawingSubmitting] = useState(false);
+  const [folderTypes, setFolderTypes] = useState([]);
+  const [folderTypesLoading, setFolderTypesLoading] = useState(true);
+  const [folderTypeError, setFolderTypeError] = useState("");
+  const [addingFolderType, setAddingFolderType] = useState(false);
+  const [newFolderType, setNewFolderType] = useState("");
+  const [folderTypeSaving, setFolderTypeSaving] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState("");
   const [allDrawings, setAllDrawings] = useState([]);
   const [loadingDrawings, setLoadingDrawings] = useState(false);
   const [allSites, setAllSites] = useState([]);
@@ -5782,30 +5974,72 @@ export default function MDOPortal({ onLogout }) {
   setLoadingDrawings(false);
 }, []);
 
+const handleAddFolderType = async () => {
+  const name = newFolderType.trim();
+  if (!name) return alert("Enter a folder type name.");
+  setFolderTypeSaving(true);
+  setFolderTypeError("");
+  try {
+    const { data, error } = await supabase
+      .from("site_folder_types")
+      .insert({ name })
+      .select("id, name")
+      .single();
+    if (error) throw error;
+    setFolderTypes((prev) => [...prev, data].sort((a, b) => a.name.localeCompare(b.name)));
+    setDrawingForm((prev) => ({ ...prev, folder_type_id: data.id }));
+    setNewFolderType("");
+    setAddingFolderType(false);
+  } catch (error) {
+    setFolderTypeError(error.message || "Could not add folder type.");
+  } finally {
+    setFolderTypeSaving(false);
+  }
+};
+
 const handleDrawingSubmit = async () => {
   if (!drawingForm.site_name) return alert("Please select a site.");
-  if (!drawingForm.files.length) return alert("Please attach at least one drawing file.");
+  const folderType = folderTypes.find((type) => type.id === drawingForm.folder_type_id);
+  if (!folderType) return alert("Please select a folder type.");
+  if (!drawingForm.date) return alert("Please select the file date.");
+  if (!drawingForm.files.length) return alert("Please attach at least one file.");
 
-  const effectiveDate = drawingForm.date || todayISO();
+  const effectiveDate = drawingForm.date;
   setDrawingSubmitting(true);
+  setUploadMessage("");
   try {
-    const uploaded = await uploadDrawingFiles(supabase, drawingForm.site_name, effectiveDate, drawingForm.files);
-    const { error } = await supabase.from("drawings").insert([
-      {
+    const uploaded = await uploadSiteFiles(supabase, drawingForm.site_name, effectiveDate, drawingForm.files, folderType.name);
+    if (folderType.name.trim().toLowerCase() === "drawing") {
+      const { error } = await supabase.from("drawings").insert([
+        {
+          site_name: drawingForm.site_name,
+          date: effectiveDate,
+          file_urls: uploaded,
+          uploaded_by: user.user_name,
+        },
+      ]);
+      if (error) throw error;
+      fetchDrawings(user, allSites);
+      setUploadMessage(`Drawing files uploaded successfully for ${drawingForm.site_name}.`);
+    } else {
+      const { error } = await supabase.from("site_documents").insert({
         site_name: drawingForm.site_name,
-        date: effectiveDate,
+        folder_type_id: folderType.id,
+        folder_type: folderType.name,
+        document_date: effectiveDate,
+        info: drawingForm.info.trim(),
         file_urls: uploaded,
         uploaded_by: user.user_name,
-      },
-    ]);
-    if (error) throw error;
-    setDrawingForm({ site_name: "", date: "", files: [] });
-    fetchDrawings(user, allSites);
-    setActiveTab("all-drawings");
+      });
+      if (error) throw error;
+      setUploadMessage(`${folderType.name} files uploaded successfully for ${drawingForm.site_name}.`);
+    }
+    setDrawingForm((previous) => ({ ...previous, files: [] }));
   } catch (err) {
     alert(err.message);
+  } finally {
+    setDrawingSubmitting(false);
   }
-  setDrawingSubmitting(false);
 };
 
   const loadUser = useCallback(async () => {
@@ -5891,6 +6125,20 @@ useEffect(() => {
   collectAllSiteNames().then((names) => {
     if (names.length) setAllSites(names);
   });
+}, []);
+useEffect(() => {
+  let cancelled = false;
+  const loadFolderTypes = async () => {
+    setFolderTypesLoading(true);
+    setFolderTypeError("");
+    const { data, error } = await supabase.from("site_folder_types").select("id, name").order("name");
+    if (cancelled) return;
+    if (error) setFolderTypeError(`Could not load folder types: ${error.message}`);
+    else setFolderTypes(data || []);
+    setFolderTypesLoading(false);
+  };
+  loadFolderTypes();
+  return () => { cancelled = true; };
 }, []);
   useEffect(() => {
     let cancelled = false;
@@ -6116,19 +6364,29 @@ useEffect(() => {
               <WeeklyPlanReportMdo user={user} sites={allSites} />
             ) : activeTab === "task-delay" ? (
               <MdoTaskDelayReport />
-            ) : activeTab === "add-drawings" ? (
-              <AddDrawings
+            ) : activeTab === "add-files" ? (
+              <AddFiles
                 sites={allSites}
+                folderTypes={folderTypes}
+                folderTypesLoading={folderTypesLoading}
+                folderTypeError={folderTypeError}
                 drawingForm={drawingForm}
                 setDrawingForm={setDrawingForm}
                 drawingSubmitting={drawingSubmitting}
+                addingFolderType={addingFolderType}
+                setAddingFolderType={setAddingFolderType}
+                newFolderType={newFolderType}
+                setNewFolderType={setNewFolderType}
+                folderTypeSaving={folderTypeSaving}
+                onAddFolderType={handleAddFolderType}
+                uploadMessage={uploadMessage}
                 onSubmit={handleDrawingSubmit}
               />
             ) : activeTab === "all-drawings" ? (
               <AllDrawings
                 drawings={allDrawings}
                 loading={loadingDrawings}
-                onAddClick={() => setActiveTab("add-drawings")}
+                onAddClick={() => setActiveTab("add-files")}
               />
             ) : activeTab === "apply-employee-leave" ? (
               <ApplyEmployeeLeave user={user} activeSites={allSites} />

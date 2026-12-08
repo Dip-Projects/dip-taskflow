@@ -50,6 +50,36 @@ create table if not exists task_types (
 
 alter table task_types add column if not exists is_default boolean not null default true;
 
+-- ============ SITE DOCUMENT FOLDERS ============
+create table if not exists site_folder_types (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists site_folder_types_name_lower_key
+  on site_folder_types (lower(name));
+
+insert into site_folder_types (name)
+values ('Drawing'), ('Worksheet'), ('MOM'), ('Register'), ('Tendering'),
+       ('Comparison'), ('Workorder'), ('Estimate')
+on conflict do nothing;
+
+create table if not exists site_documents (
+  id uuid primary key default gen_random_uuid(),
+  site_name text not null,
+  folder_type_id uuid not null references site_folder_types(id),
+  folder_type text not null,
+  document_date date not null default current_date,
+  info text not null default '',
+  file_urls jsonb not null default '[]'::jsonb,
+  uploaded_by text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists site_documents_site_created_idx
+  on site_documents (site_name, created_at desc);
+
 -- Default checkpoint template per task type. When an admin picks a Task Type
 -- while creating/editing a recurring task, these labels are pre-filled into
 -- the checkpoints list (still editable per-task). Saving a recurring task
@@ -184,7 +214,9 @@ create table if not exists tickets (
 -- ============ STORAGE BUCKET (for attachments + voice notes) ============
 -- Public bucket so the file links the frontend renders just work.
 insert into storage.buckets (id, name, public)
-values ('task-files', 'task-files', true)
+values
+  ('task-files', 'task-files', true),
+  ('site-files', 'site-files', true)
 on conflict (id) do nothing;
 
 -- ============ ROW LEVEL SECURITY ============
@@ -192,6 +224,8 @@ alter table users enable row level security;
 alter table departments enable row level security;
 alter table projects enable row level security;
 alter table task_types enable row level security;
+alter table site_folder_types enable row level security;
+alter table site_documents enable row level security;
 alter table tasks enable row level security;
 alter table tickets enable row level security;
 alter table recurring_tasks enable row level security;
@@ -219,6 +253,14 @@ create policy "backend full access" on recurring_task_checkpoint_completions for
 
 drop policy if exists "backend full access" on task_type_checkpoint_templates;
 create policy "backend full access" on task_type_checkpoint_templates for all using (true) with check (true);
+
+drop policy if exists "backend full access" on site_folder_types;
+create policy "backend full access" on site_folder_types for all using (true) with check (true);
+
+drop policy if exists "backend full access" on site_documents;
+create policy "backend full access" on site_documents for all using (true) with check (true);
+
+grant select, insert, update, delete on site_folder_types, site_documents to anon, authenticated;
 
 
 -- =====================================================================

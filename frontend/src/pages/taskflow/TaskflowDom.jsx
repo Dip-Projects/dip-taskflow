@@ -628,7 +628,7 @@ export default function TaskflowDom() {
                       <tr>
                         <th className="col-sr">Sr No</th>
                         <th className="th-col-details">Task details</th>
-                        <th className="th-col-date">Planned date</th>
+                        <th className="th-col-date">Due / overdue time</th>
                         <th className="th-col-hrs">Hrs to complete</th>
                         <th className="th-col-assigned">Assigned to</th>
                         <th className="th-col-voice">Voice note</th>
@@ -649,7 +649,7 @@ export default function TaskflowDom() {
             <section id="view-overdue" className="view" hidden={true}>
               <div className="view-heading">
                 <h2 className="view-title">Overdue tasks</h2>
-                <p className="view-sub">Tasks whose target date has passed and are still not completed/verified — includes who's currently verifying, if anyone.</p>
+                <p className="view-sub">Employee and verifier overdue time is shown separately. Each clock stops when the task is handed to the other person.</p>
               </div>
 
               <div className="filter-panel">
@@ -1495,44 +1495,6 @@ export default function TaskflowDom() {
               </div>
               <div id="verificationsList" className="task-list view-mobile-only"></div>
             </section>
-            <section id="view-verification-history" className="view" hidden={true}>
-              <div className="view-heading">
-                <h2 className="view-title">Verification history</h2>
-                <p className="view-sub">Review task dates, verification cycles, reschedules, corrections, updations, and their timestamps.</p>
-              </div>
-              <div className="filter-panel" style={{ marginTop: 16 }}>
-                <div className="filter-row">
-                  <div className="filter-field" style={{ flex: '1 1 260px' }}>
-                    <label className="filter-label" htmlFor="verification-history-search">Search</label>
-                    <input type="search" id="verification-history-search" placeholder="Task, employee, project, or task type…" autoComplete="off" />
-                  </div>
-                </div>
-                <p id="verificationHistoryCount" className="range-count" hidden={true}></p>
-              </div>
-              <div className="table-card table-card--stack" style={{ marginTop: 20 }}>
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Task</th>
-                        <th>Employee</th>
-                        <th>Assigned</th>
-                        <th>First work start</th>
-                        <th>First verification send</th>
-                        <th>Original target date</th>
-                        <th>Current target date</th>
-                        <th>Verification sends</th>
-                        <th>Reschedules</th>
-                        <th>Corrections</th>
-                        <th>Updations</th>
-                        <th>Timeline</th>
-                      </tr>
-                    </thead>
-                    <tbody id="verificationHistoryTableBody"></tbody>
-                  </table>
-                </div>
-              </div>
-            </section>
             {/* RESCHEDULE REQUESTS — admin inbox + history (Pending / Approved / Rejected);
              employees do not use this screen for actions. */}
             <section id="view-reschedule-requests" className="view" hidden={true}>
@@ -2115,76 +2077,114 @@ export default function TaskflowDom() {
               <div id="thCardList" className="task-list view-mobile-only" style={{ marginTop: 16 }}></div>
             </section>
 
-            {/* DRAWINGS — ADD */}
+            {/* DOCUMENTS — ADD */}
             <section id="view-drawings-add" className="view" hidden={true}>
               <div className="view-heading">
-                <h2 className="view-title">🖊️ Add Drawing</h2>
-                <p className="view-sub">Fill in the drawing details below and submit.</p>
+                <h2 className="view-title">Upload Files</h2>
+                <p className="view-sub">Choose a folder type and upload files for a site or project.</p>
               </div>
               <div className="drawing-form-card">
                 <p id="drawingFormMsg" className="form-error" hidden={true}></p>
                 <form id="drawingForm" autoComplete="off">
 
-                  <div className="form-section-label">Drawing Details</div>
+                  <div className="form-section-label">Folder Type</div>
                   <div className="form-row">
                     <div className="field">
-                      <label htmlFor="drw-category">Drawing Category <span className="req">*</span></label>
-                      <select id="drw-category" required>
-                        <option value="">-- Select Category --</option>
-                        <option>Layout</option>
-                        <option>Presentation</option>
-                        <option>Architectural</option>
-                        <option>Structural</option>
-                        <option>MEP</option>
-                        <option>Others</option>
+                      <label htmlFor="drw-folder-type">Folder Type <span className="req">*</span></label>
+                      <select id="drw-folder-type" required>
+                        <option value="">-- Select Folder Type --</option>
                       </select>
                     </div>
-                    <div className="field">
-                      <label htmlFor="drw-sub1">Sub Category 1</label>
-                      <input id="drw-sub1" type="text" placeholder="e.g. Floor Plans" />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="drw-sub2">Sub Category 2</label>
-                      <input id="drw-sub2" type="text" placeholder="e.g. Ground Floor" />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="drw-sub3">Sub Category 3</label>
-                      <input id="drw-sub3" type="text" placeholder="e.g. Toilet Layout" />
+                    <div className="field" id="drw-new-folder-type-wrap" hidden={true}>
+                      <label htmlFor="drw-new-folder-type">New Folder Type</label>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <input id="drw-new-folder-type" type="text" maxLength={60} placeholder="Enter folder type" />
+                        <button type="button" id="drw-add-folder-type" className="primary-btn">Add</button>
+                        <button type="button" id="drw-cancel-folder-type" className="ghost-btn-text">Cancel</button>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="form-section-label">Project Info</div>
+                  <div id="drw-drawing-category-section" hidden={true}>
+                    <div className="form-section-label">Drawing Details</div>
+                    <div className="form-row">
+                      <div className="field">
+                        <label htmlFor="drw-category">Drawing Category <span className="req">*</span></label>
+                        <select id="drw-category">
+                          <option value="">-- Select Category --</option>
+                          <option>Layout</option>
+                          <option>Presentation</option>
+                          <option>Architectural</option>
+                          <option>Structural</option>
+                          <option>MEP</option>
+                          <option>Others</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="drw-sub1">Sub Category 1</label>
+                        <input id="drw-sub1" type="text" placeholder="e.g. Floor Plans" />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="drw-sub2">Sub Category 2</label>
+                        <input id="drw-sub2" type="text" placeholder="e.g. Ground Floor" />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="drw-sub3">Sub Category 3</label>
+                        <input id="drw-sub3" type="text" placeholder="e.g. Toilet Layout" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="form-section-label">Project / Site Info</div>
                   <div className="form-row">
                     <div className="field">
-                      <label htmlFor="drw-project">Project Name <span className="req">*</span></label>
+                      <label htmlFor="drw-project"><span id="drw-project-label-text">Site Name</span> <span className="req">*</span></label>
                       <select id="drw-project" required>
-                        <option value="">-- Select Project --</option>
+                        <option value="">-- Select Site --</option>
                       </select>
                     </div>
-                    <div className="field">
+                    <div className="field" id="drw-drawing-date-field" hidden={true}>
                       <label htmlFor="drw-date">Drawing Date <span className="req">*</span></label>
-                      <input id="drw-date" type="date" required />
+                      <input id="drw-date" type="date" />
                     </div>
-                    <div className="field">
+                    <div className="field" id="drw-drawing-head-field" hidden={true}>
                       <label htmlFor="drw-head">Head / Reviewer <span className="req">*</span></label>
-                      <select id="drw-head" required>
+                      <select id="drw-head">
                         <option value="">-- Select Head --</option>
                       </select>
                     </div>
                   </div>
 
-                  <div className="form-section-label">Additional Info</div>
+                  <div className="form-section-label" id="drw-additional-label">File Details</div>
                   <div className="form-row">
-                    <div className="field">
+                    <div className="field" id="drw-document-date-field" hidden={true}>
+                      <label htmlFor="drw-document-date">Date Received <span className="req">*</span></label>
+                      <input id="drw-document-date" type="date" />
+                    </div>
+                    <div className="field" id="drw-remarks-field" hidden={true}>
                       <label htmlFor="drw-remarks">Remarks / Notes</label>
                       <textarea id="drw-remarks" rows={2} placeholder="Any notes about this drawing set…"></textarea>
                     </div>
-                    <div className="field">
-                      <label htmlFor="drw-files">Upload Drawing File(s)</label>
-                      <input id="drw-files" type="file" multiple accept=".pdf,.dwg,.dxf,.png,.jpg,.jpeg,.zip" />
-                      <div style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: 4 }}>Supported: PDF, DWG, DXF, Images, ZIP | Multiple files allowed</div>
+                    <div className="field" id="drw-document-info-field" hidden={true}>
+                      <label htmlFor="drw-document-info">Info</label>
+                      <textarea id="drw-document-info" rows={2} placeholder="Information to display in the client portal"></textarea>
                     </div>
-                    <div className="field" style={{ maxWidth: 160 }}>
+                    <div className="field" id="drw-files-field" hidden={true}>
+                      <label id="drw-files-label" htmlFor="drw-files">Upload File(s)</label>
+                      <div id="drw-file-upload-box" className="drw-file-upload-box">
+                        <div id="drw-file-upload-hint" className="drw-file-upload-hint">Drag and drop files or a Category folder, or browse below</div>
+                        <div id="drw-folder-picker" className="drw-folder-picker" hidden={true}>
+                          <button type="button" id="drw-folder-upload-btn" className="ghost-btn-text drw-folder-upload-btn">
+                            Choose Category Folder (Auto-fill)
+                          </button>
+                          <input id="drw-folder-input" type="file" multiple hidden={true} />
+                          <div id="drw-folder-status" className="drw-folder-status" aria-live="polite"></div>
+                        </div>
+                        <input id="drw-files" type="file" multiple />
+                        <div id="drw-files-help" style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: 4 }}></div>
+                      </div>
+                    </div>
+                    <div className="field" id="drw-revision-field" style={{ maxWidth: 160 }} hidden={true}>
                       <label htmlFor="drw-revision">Revision No.</label>
                       <input id="drw-revision" type="text" placeholder="R0" />
                     </div>
@@ -2192,9 +2192,42 @@ export default function TaskflowDom() {
 
                   <div className="modal-footer" style={{ marginTop: 20, padding: 0 }}>
                     <button type="button" id="drawingResetBtn" className="ghost-btn-text">Reset</button>
-                    <button type="submit" className="primary-btn">💾 Save Drawing</button>
+                    <button type="submit" id="drawingSubmitBtn" className="primary-btn" disabled={true}>Upload Files</button>
                   </div>
                 </form>
+              </div>
+              <div id="drw-batch-modal" className="modal-backdrop" hidden={true}>
+                <div
+                  className="modal modal-wide drw-batch-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="drw-batch-title"
+                >
+                  <div className="modal-header">
+                    <div>
+                      <h3 id="drw-batch-title">Review drawing folders</h3>
+                      <p id="drw-batch-summary" className="drw-batch-summary"></p>
+                    </div>
+                    <button
+                      type="button"
+                      className="modal-close"
+                      id="drw-batch-close"
+                      aria-label="Close folder review"
+                    >
+                      &times;
+                    </button>
+                  </div>
+                  <div className="modal-body drw-batch-body">
+                    <div id="drw-batch-list" className="drw-batch-list"></div>
+                    <p id="drw-batch-progress" className="drw-batch-progress" aria-live="polite"></p>
+                  </div>
+                  <div className="modal-actions">
+                    <button type="button" className="ghost-btn-text" id="drw-batch-cancel">Back</button>
+                    <button type="button" className="primary-btn primary-btn-inline" id="drw-batch-upload">
+                      Upload All Folders
+                    </button>
+                  </div>
+                </div>
               </div>
             </section>
 
@@ -2202,40 +2235,36 @@ export default function TaskflowDom() {
             <section id="view-drawings-all" className="view" hidden={true}>
               <div className="view-header-row">
                 <div className="view-heading" style={{ marginBottom: 0 }}>
-                  <h2 className="view-title">📐 All Drawings <span id="drawingsCount" className="tab-count" style={{ fontSize: '0.8rem', verticalAlign: 'middle' }}></span></h2>
-                  <p className="view-sub">Browse, filter and manage all drawing records.</p>
+                  <h2 className="view-title">📁 All Files <span id="drawingsCount" className="tab-count" style={{ fontSize: '0.8rem', verticalAlign: 'middle' }}></span></h2>
+                  <p className="view-sub">Browse drawings and every site document in one place.</p>
                 </div>
-                <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                  <select id="drwFilterProject" style={{ padding: '8px 12px', border: '1px solid var(--border)', borderRadius: 8, fontSize: '0.85rem' }}>
-                    <option value="">All Projects</option>
+                <div className="all-files-toolbar">
+                  <input id="allFilesSearch" type="search" placeholder="Search files, site, or info…" aria-label="Search files" />
+                  <select id="drwFilterProject" aria-label="Filter by site">
+                    <option value="">All Sites</option>
+                  </select>
+                  <select id="allFilesTypeFilter" aria-label="Filter by file type">
+                    <option value="">All Types</option>
                   </select>
                 </div>
               </div>
-              <div className="table-card table-card--stack" style={{ marginTop: 18 }}>
-                <div className="table-scroll">
-                  <table className="data-table" id="drawingsTable">
-                    <thead>
-                      <tr>
-                        <th className="col-sr">SR</th>
-                        <th>Project</th>
-                        <th>Category</th>
-                        <th>Sub Cat 1</th>
-                        <th>Sub Cat 2</th>
-                        <th>Sub Cat 3</th>
-                        <th className="col-date">Date</th>
-                        <th>Head</th>
-                        <th style={{ textAlign: 'center' }}>Rev</th>
-                        <th>Remarks</th>
-                        <th style={{ textAlign: 'center' }}>Preview</th>
-                        <th>Added By</th>
-                        <th className="col-actions">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody id="drawingsTableBody">
-                      <tr><td colSpan={13} className="empty-state">Loading…</td></tr>
-                    </tbody>
-                  </table>
-                </div>
+              <div className="all-files-table-wrap">
+                <table className="all-files-table">
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th>Site / Project</th>
+                      <th>Details</th>
+                      <th>Attachments</th>
+                      <th>Uploaded by</th>
+                      <th>Date</th>
+                      <th className="all-files-actions-heading">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="allFilesBody" aria-live="polite">
+                    <tr><td colSpan={7} className="all-files-state">Loading files…</td></tr>
+                  </tbody>
+                </table>
               </div>
             </section>
 
@@ -2490,8 +2519,7 @@ export default function TaskflowDom() {
                   <select id="fmsPerson"><option value="">All people</option></select>
                 </label>
                 <button type="button" id="fmsGenBtn" className="primary-btn primary-btn-inline">Refresh</button>
-                <button type="button" id="fmsCsvBtn" className="ghost-btn">Export CSV</button>
-                <button type="button" id="fmsXlsBtn" className="ghost-btn">Download Excel</button>
+                <button type="button" id="fmsXlsBtn" className="ghost-btn" disabled={true}>Download Excel</button>
               </div>
               <div id="fmsSummary" className="fms-summary"></div>
               <div id="fmsBody"></div>
@@ -2933,27 +2961,43 @@ export default function TaskflowDom() {
             <button className="modal-close" id="closeUpdationModal">&times;</button>
           </div>
           <form id="updationForm" className="modal-body">
-            <p className="form-note" style={{ marginBottom: 12 }}>Describe what needs to be updated. The employee will see this note in their Updations section.</p>
             <div className="field">
               <label htmlFor="updation-note">Updation note <span className="req">*</span></label>
               <textarea id="updation-note" rows={4} placeholder="e.g. Please update the floor plan measurements and recheck the material quantities…" required></textarea>
             </div>
             <div className="field">
-              <p id="updationCurrentDue" className="form-note" style={{ marginBottom: 8 }}>This was your target date.</p>
-              <label htmlFor="updation-extra-work">Extra hours to work</label>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                <input id="updation-extra-work" type="number" min="0" step="0.5" placeholder="Hours" style={{ width: 110 }} />
-                <span id="updationFinalTarget" className="form-note" style={{ margin: 0 }}></span>
-              </div>
-              <p id="updationHoursInfo" className="form-note" style={{ marginTop: 4 }}></p>
-              <p id="updationTargetWarn" hidden={true} style={{ marginTop: 4, color: '#dc2626', fontWeight: 600, fontSize: 13 }}>
-                Target date is getting exceeded. Set a new date &amp; time below so the verifier can change it.
+              <label>Original target date</label>
+              <p id="updationCurrentDue" className="form-note" style={{ margin: 0 }}>Loading current target date…</p>
+              <p className="form-note" role="status" style={{ margin: '6px 0 0' }}>
+                Time left at verification submission: <strong id="updationTimeAtSubmission">Calculating…</strong>
+                <br />
+                Timer after updation: <strong id="updationTimeAfterExtra">Calculating…</strong>
               </p>
             </div>
-            <div className="field" id="updationNewDueWrap">
-              <label htmlFor="updation-new-due">New target date &amp; time <span className="optional">(optional)</span></label>
-              <input id="updation-new-due" type="datetime-local" />
-              <p className="form-note">Leave empty to keep the same target date.</p>
+            <div className="field-grid">
+              <div className="field">
+                <label htmlFor="updation-extra-work">Extra hours to work</label>
+                <input id="updation-extra-work" type="number" min="0" step="0.5" placeholder="Hours" />
+                <p id="updationHoursInfo" className="form-note" style={{ marginTop: 4 }}></p>
+              </div>
+              <div className="field">
+                <label>Target date impact</label>
+                <p id="updationTargetStatus" className="form-note" role="status" style={{ margin: 0, fontWeight: 700 }}>
+                  Calculating…
+                </p>
+              </div>
+            </div>
+            <p id="updationFinalTarget" className="form-note" style={{ marginTop: -8 }}></p>
+            <div className="field">
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                <input id="updation-change-target" type="checkbox" style={{ width: 'auto', margin: 0 }} />
+                Change target date
+              </label>
+            </div>
+            <div className="field" id="updationNewDueWrap" hidden={true}>
+              <label htmlFor="updation-new-due">New target date <span className="optional">(optional)</span></label>
+              <input id="updation-new-due" type="date" />
+              <p className="form-note">Choose a date only, as when assigning a new task. The task deadline continues to use its working-hours calculation.</p>
             </div>
             <p id="updationFormMsg" className="form-error" hidden={true}></p>
             <div className="modal-actions">
@@ -3299,6 +3343,10 @@ export default function TaskflowDom() {
           </div>
           <div className="modal-body">
             <p className="form-note resched-approve-task-label" id="reschedApproveTaskLabel"></p>
+            <div className="field">
+              <label>Target date being checked</label>
+              <p className="form-note" id="reschedApproveCurrentTarget" style={{ margin: 0 }}>Loading…</p>
+            </div>
             <div id="reschedApproveHoursBox" className="resched-approve-summary">
               <div className="resched-approve-metric">
                 <span className="resched-metric-icon metric-blue"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg></span>
@@ -3310,38 +3358,47 @@ export default function TaskflowDom() {
               </div>
               <div className="resched-approve-metric">
                 <span className="resched-metric-icon metric-amber"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg></span>
-                <span><span className="resched-metric-label">Hours remaining</span><strong id="reschedApproveRemaining">—</strong></span>
+                <span><span className="resched-metric-label">Current hours remaining</span><strong id="reschedApproveRemaining">—</strong></span>
               </div>
               <div className="resched-approve-metric">
                 <span className="resched-metric-icon metric-violet"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2M19 8v6M16 11h6" /></svg></span>
-                <span><span className="resched-metric-label">Additional hours requested</span><strong id="reschedApproveAdditionalHours">—</strong></span>
+                <span><span className="resched-metric-label">Employee requested extra hours</span><strong id="reschedApproveAdditionalHours">—</strong></span>
               </div>
               <div className="resched-approve-metric metric-requested-date">
                 <span className="resched-metric-icon metric-blue"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18M8 14h3" /></svg></span>
                 <span><span className="resched-metric-label">Employee requested date</span><strong id="reschedApproveRequested">—</strong></span>
               </div>
             </div>
-            <p className="resched-approve-prompt">Choose how to set the updated deadline:</p>
-            <div className="field resched-approve-choice">
-              <label>
-                <input type="radio" name="reschedApproveChoice" id="reschedApproveUseEmp" value="emp" defaultChecked />
-                <span className="resched-choice-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18M8 14l2 2 4-4" /></svg></span>
-                <span><strong>Use employee requested date</strong><small>Approve the date shown above.</small></span>
-              </label>
+            <p className="form-note" role="status" style={{ margin: '-4px 0 14px' }}>
+              Work time at request: <strong id="reschedApproveAtRequest">Calculating…</strong>
+              <br />
+              After requested additional hours: <strong id="reschedApproveAfterExtra">Calculating…</strong>
+            </p>
+            <div className="field-grid">
+              <div className="field">
+                <label htmlFor="reschedApproveExtraHours">Additional hours to approve</label>
+                <input id="reschedApproveExtraHours" type="number" min="0" step="0.25" placeholder="Hours" />
+                <p className="form-note" id="reschedApproveHoursInfo" style={{ marginTop: 4 }}></p>
+              </div>
+              <div className="field">
+                <label>Target date impact</label>
+                <p id="reschedApproveTargetStatus" className="form-note" role="status" style={{ margin: 0, fontWeight: 700 }}>
+                  Calculating…
+                </p>
+              </div>
             </div>
-            <div className="field resched-approve-choice">
-              <label>
-                <input type="radio" name="reschedApproveChoice" id="reschedApproveUseAdmin" value="admin" />
-                <span className="resched-choice-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M17 7.5c0-1.4-1.8-2.5-4-2.5s-4 1.1-4 2.5 1.5 2.3 4 2.8 4 1.4 4 2.7-1.8 2.5-4 2.5-4-1.1-4-2.5" /><path d="m19 3 2 2-5 5-2 .5.5-2z" /></svg></span>
-                <span><strong>Set a custom date and time</strong><small>Choose a new deadline for this request.</small></span>
+            <p id="reschedApproveFinalTarget" className="form-note" style={{ marginTop: -8 }}></p>
+            <div className="field">
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                <input id="reschedApproveChangeTarget" type="checkbox" style={{ width: 'auto', margin: 0 }} />
+                Change target date
               </label>
+              <p className="form-note" style={{ margin: '4px 0 0' }}>Leave unchecked to use the employee-requested date.</p>
             </div>
-            <div className="field" id="reschedApproveCustomWrap" style={{ display: 'none' }}>
-              <label htmlFor="reschedApproveDatetime" className="resched-deadline-label">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18" /></svg>
-                Your deadline (date &amp; time) <span className="req">*</span>
-              </label>
-              <input id="reschedApproveDatetime" type="datetime-local" />
+            <div className="field" id="reschedApproveCustomWrap" hidden={true}>
+              <label htmlFor="reschedApproveDate">New target date <span className="req">*</span></label>
+              <input id="reschedApproveDate" type="date" />
+              <p className="form-note">Choose a date only. The target time is set to the end of the workday automatically.</p>
             </div>
             <p id="reschedApproveFormMsg" className="form-error" style={{ display: 'none' }}></p>
             <div className="modal-actions">
@@ -3443,24 +3500,9 @@ export default function TaskflowDom() {
               </div>
             </div>
             <div className="field">
-              <p id="correctionCurrentDue" className="form-note" style={{ marginBottom: 8 }}>This was your target date.</p>
-              <label htmlFor="correction-due-action">Now what would you like to do?</label>
-              <select id="correction-due-action">
-                <option value="keep">Keep the same date</option>
-                <option value="hours">Give extra hours</option>
-                <option value="days">Give extra days</option>
-                <option value="new">Set a new date &amp; time</option>
-              </select>
-            </div>
-            <div className="field" id="correctionExtraWrap" hidden={true}>
-              <label htmlFor="correction-extra-amount">How much extra?</label>
-              <input id="correction-extra-amount" type="number" min="0" step="0.5" placeholder="Amount" />
-              <input type="hidden" id="correction-extra-unit" value="" />
-            </div>
-            <div className="field" id="correctionNewDueWrap" hidden={true}>
-              <label htmlFor="correction-new-due">New due date &amp; time</label>
-              <input id="correction-new-due" type="datetime-local" />
-              <p className="form-note">This exact date and time will become the new target date for this task.</p>
+              <p id="correctionCurrentDue" className="form-note" aria-live="polite">
+                Time left and actual target date will appear here.
+              </p>
             </div>
             <p id="correctionFormMsg" className="form-error" hidden={true}></p>
             <div className="modal-actions">

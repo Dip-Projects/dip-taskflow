@@ -49,6 +49,7 @@ function parseRange(range, from, to) {
 
 const DELAY_TASK_SELECT = `
   id, description, status, hours_to_complete, original_hours_to_complete,
+  rating,
   created_at, assigned_at, accepted_at, first_accepted_at, sent_for_verification_at,
   verification_started_at, first_verification_started_at, verification_allowed_hours, verified_at, first_verified_at,
   verification_status, assigned_to,
@@ -65,6 +66,7 @@ const DELAY_TASK_SELECT = `
 
 const DELAY_TASK_SELECT_NO_WORK_DUE = `
   id, description, status, hours_to_complete, original_hours_to_complete,
+  rating,
   created_at, assigned_at, accepted_at, first_accepted_at, sent_for_verification_at,
   verification_started_at, first_verification_started_at, verification_allowed_hours, verified_at, first_verified_at,
   verification_status, assigned_to,
@@ -80,6 +82,7 @@ const DELAY_TASK_SELECT_NO_WORK_DUE = `
 
 const DELAY_TASK_SELECT_NO_TASK_EVENTS = `
   id, description, status, hours_to_complete, original_hours_to_complete,
+  rating,
   created_at, assigned_at, accepted_at, first_accepted_at, sent_for_verification_at,
   verification_started_at, first_verification_started_at, verification_allowed_hours, verified_at, first_verified_at,
   verification_status, assigned_to,
@@ -132,7 +135,7 @@ async function loadTasksForDelayReport({ startDate, endDate, employeeId }) {
   // Step down one schema tier at a time so a missing migration costs a few
   // columns rather than the whole report.
   const schemaMiss = (e) =>
-    e && /column|schema cache|original_hours|task_events|is_on_hold|first_accepted/i.test(e.message || '');
+    e && /column|schema cache|original_hours|task_events|is_on_hold|first_accepted|rating/i.test(e.message || '');
 
   for (const fallback of [
     DELAY_TASK_SELECT_NO_WORK_DUE,
@@ -578,12 +581,19 @@ async function sendReportPdfMessage({ toNumber, name, reportTitle, period, summa
   ]);
 }
 
+function ratingStarsText(v) {
+  const rating = Math.max(0, Math.min(5, Number(v) || 0));
+  const full = Math.floor(rating);
+  const half = rating - full >= 0.5 ? 1 : 0;
+  return '★'.repeat(full) + (half ? '½' : '') + '☆'.repeat(5 - full - half);
+}
+
 function empSheet(rows, showEmployee) {
   const head = ['SR'];
   if (showEmployee) head.push('Employee');
   head.push(
     'Project', 'Task description', 'Timestamp (Assigned)', 'Emp Acceptance Time',
-    'Hrs to Complete', 'Hold / Resume', 'Total Hold', 'Due', 'Submitted', 'Status', 'Early / Delay'
+    'Hrs to Complete', 'Hold / Resume', 'Total Hold', 'Due', 'Submitted', 'Status', 'Early / Delay', 'Rating'
   );
   const body = (rows || []).map((r) => {
     const project = r.reschedule_count > 0
@@ -594,7 +604,7 @@ function empSheet(rows, showEmployee) {
     row.push(
       project, r.description, r.assigned_label, r.accepted_label, r.hours_label,
       r.hold_resume_label, r.total_hold_label, r.deadline_label, r.submitted_label,
-      r.status, r.timing_label
+      r.status, r.timing_label, r.rating != null ? ratingStarsText(r.rating) : '—'
     );
     return row;
   });

@@ -107,7 +107,7 @@ export default function Navbar({ onMenuToggle, menuOpen, onLogout, showQrScanner
           <img src={logo} alt="Logo" className="navbar-logo" />
           <div className="navbar-brand-text">
             <div className="navbar-title">{portalName}</div>
-            <div className="navbar-tagline">Quality + Quantity · On Time · Every Time</div>
+            <div className="navbar-tagline">Quality + Quantity · To be Delivered On Time · Every Time</div>
           </div>
         </div>
 

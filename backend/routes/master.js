@@ -167,13 +167,13 @@ router.put('/task-types/:id/checkpoints', requireCanAddTask, async (req, res) =>
 router.get('/employees', async (req, res) => {
   let { data, error } = await supabase
     .from('users')
-    .select('id, full_name, role, department, designation, is_head, site_name, site_names')
+    .select('id, username, full_name, role, department, designation, is_head, site_name, site_names, reporting_head_id')
     .eq('is_active', true)
     .order('full_name');
   if (error && /is_head|site_name|site_names/i.test(error.message || '')) {
     ({ data, error } = await supabase
       .from('users')
-      .select('id, full_name, role, department, designation')
+      .select('id, username, full_name, role, department, designation, reporting_head_id')
       .eq('is_active', true)
       .order('full_name'));
   }
@@ -225,16 +225,18 @@ function isSiteDeptUser(u) {
 }
 
 async function loadHeadTeam(headId, jwtUser) {
-  const { data: head } = await supabase
+  const { data: head, error: headError } = await supabase
     .from('users')
     .select('id, username, full_name, site_name, site_names')
     .eq('id', headId)
     .maybeSingle();
+  if (headError) throw headError;
 
-  const { data: all } = await supabase
+  const { data: all, error: usersError } = await supabase
     .from('users')
     .select('id, username, full_name, department, designation, role, site_name, site_names, reporting_head_id')
     .eq('is_active', true);
+  if (usersError) throw usersError;
 
   const users = all || [];
   const direct = users.filter((u) => String(u.reporting_head_id || '') === String(headId));
@@ -270,6 +272,86 @@ async function loadHeadTeam(headId, jwtUser) {
   return { team, sites: teamSites, names: uniqueSites(names), head };
 }
 
+async function fetchAllPages(makeQuery) {
+  const rows = [];
+  const pageSize = 1000;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await makeQuery().range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    const page = data || [];
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
+}
+
+async function fetchTeamReportRows({
+  table, select, siteColumn, dateColumn, monthStart, nextMonthStart, authorColumns, sites, names,
+}) {
+  const queries = [];
+  const addQuery = (filter) => queries.push(fetchAllPages(() => {
+    let query = supabase.from(table).select(select);
+    query = filter(query);
+    if (dateColumn) {
+      query = query.gte(dateColumn, monthStart).lt(dateColumn, nextMonthStart);
+    }
+    return query.order('created_at', { ascending: false }).order('id', { ascending: true });
+  }));
+
+  if (sites.length) {
+    addQuery((query) => query.in(siteColumn, sites));
+  }
+  if (names.length) {
+    if (sites.length) {
+      addQuery((query) => query.is(siteColumn, null));
+      addQuery((query) => query.eq(siteColumn, ''));
+    } else {
+      authorColumns.forEach((column) => {
+        addQuery((query) => query.in(column, names));
+      });
+    }
+  }
+
+  const groups = await Promise.all(queries);
+  return [...new Map(groups.flat().map((row) => [String(row.id), row])).values()];
+}
+
+function currentIstMonth() {
+  const now = new Date(Date.now() + 330 * 60 * 1000);
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function monthRange(month) {
+  const [year, monthNumber] = month.split('-').map(Number);
+  return {
+    start: `${month}-01`,
+    end: new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10),
+  };
+}
+
+function normalizeReportDate(value) {
+  const date = String(value || '').trim();
+  const isoDate = date.match(/^(\d{4}-\d{2}-\d{2})(?:$|T)/);
+  if (isoDate) return isoDate[1];
+  const localizedDate = date.match(/^(\d{1,2})\s+([a-z]+)\s+(\d{4})$/i);
+  if (localizedDate) {
+    const months = [
+      'january', 'february', 'march', 'april', 'may', 'june',
+      'july', 'august', 'september', 'october', 'november', 'december',
+    ];
+    const monthIndex = months.findIndex((month) =>
+      month === localizedDate[2].toLowerCase() || month.slice(0, 3) === localizedDate[2].toLowerCase()
+    );
+    const day = Number(localizedDate[1]);
+    const year = Number(localizedDate[3]);
+    const daysInMonth = monthIndex >= 0 ? new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate() : 0;
+    if (day > 0 && day <= daysInMonth) {
+      return `${String(year).padStart(4, '0')}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+  const parsed = new Date(date);
+  return Number.isNaN(parsed.getTime()) ? '' : parsed.toISOString().slice(0, 10);
+}
+
 /** People who report to the logged-in head — used for Site team submissions. */
 router.get('/my-team', async (req, res) => {
   try {
@@ -286,6 +368,11 @@ router.get('/head-reports', async (req, res) => {
   try {
     const headId = req.user?.id;
     if (!headId) return res.json([]);
+    const requestedMonth = String(req.query.month || '').trim();
+    if (requestedMonth && !/^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth)) {
+      return res.status(400).json({ error: 'Month must be in YYYY-MM format' });
+    }
+    const { start: monthStart, end: nextMonthStart } = monthRange(requestedMonth || currentIstMonth());
     const { sites, names, head } = await loadHeadTeam(headId, req.user);
     const sitesLc = new Set(sites.map((s) => s.toLowerCase()));
     const namesLc = new Set(names.map((s) => s.toLowerCase()));
@@ -301,35 +388,63 @@ router.get('/head-reports', async (req, res) => {
       return vals.some((v) => selfLc.has(v));
     };
 
-    const match = (engineer, site) => {
-      const eng = String(engineer || '').toLowerCase().trim();
+    const match = (engineers, site) => {
       const st = String(site || '').toLowerCase().trim();
-      if (st && sitesLc.has(st)) return true;
-      if (eng && namesLc.has(eng)) return true;
-      if (eng) {
-        for (const n of namesLc) {
-          if (n.length >= 4 && (eng.includes(n) || n.includes(eng))) return true;
+      if (st && sitesLc.size) return sitesLc.has(st);
+      return engineers.some((engineer) => {
+        const eng = String(engineer || '').toLowerCase().trim();
+        if (eng && namesLc.has(eng)) return true;
+        if (eng) {
+          for (const n of namesLc) {
+            if (n.length >= 4 && (eng.includes(n) || n.includes(eng))) return true;
+          }
         }
-      }
-      return false;
+        return false;
+      });
     };
-
-    const [{ data: dprData }, { data: svrData }, { data: wprData }] = await Promise.all([
-      supabase.from('dpr_reports').select('id, site, engineer, report_type, date, pdf_url, payload, created_at').order('created_at', { ascending: false }),
-      supabase.from('site_reports').select('id, site_name, reporter_name, designation, visit_date, progress_of_work, quality_observations, safety_concerns, issues_concerns, site_visit_instructions, key_instructions, submitted_by, submitted_by_name, pdf_url, created_at').order('created_at', { ascending: false }),
-      supabase.from('wpr_reports').select('id, site_name, engineer_name, report_date, report_number, presentation_url, status, submitted_by, created_at').order('created_at', { ascending: false }),
-    ]);
 
     // No team and no sites mapped → show nothing (never fall back to every site's reports).
     if (sitesLc.size === 0 && namesLc.size === 0) return res.json([]);
     const keep = (engineer, site) => match(engineer, site);
+    const [dprData, svrData, wprData] = await Promise.all([
+      fetchTeamReportRows({
+        table: 'dpr_reports',
+        select: 'id, site, engineer, report_type, date, pdf_url, payload, created_at',
+        siteColumn: 'site',
+        dateColumn: 'date',
+        monthStart,
+        nextMonthStart,
+        authorColumns: ['engineer'],
+        sites,
+        names,
+      }),
+      fetchTeamReportRows({
+        table: 'site_reports',
+        select: 'id, site_name, reporter_name, visit_date, progress_of_work, submitted_by, submitted_by_name, pdf_url, created_at',
+        siteColumn: 'site_name',
+        dateColumn: 'visit_date',
+        monthStart,
+        nextMonthStart,
+        authorColumns: ['reporter_name', 'submitted_by_name', 'submitted_by'],
+        sites,
+        names,
+      }),
+      fetchTeamReportRows({
+        table: 'wpr_reports',
+        select: 'id, site_name, engineer_name, report_date, report_number, presentation_url, status, submitted_by, created_at',
+        siteColumn: 'site_name',
+        authorColumns: ['engineer_name', 'submitted_by'],
+        sites,
+        names,
+      }),
+    ]);
 
     const rows = [
       ...(dprData || [])
-        .filter((r) => r.report_type !== 'morning' && keep(r.engineer, r.site))
+        .filter((r) => r.report_type !== 'morning' && keep([r.engineer], r.site))
         .map((r) => ({ ...r, source: 'dpr' })),
       ...(svrData || [])
-        .filter((r) => !isHeadOwnSvr(r) && keep(r.reporter_name || r.submitted_by_name, r.site_name))
+        .filter((r) => !isHeadOwnSvr(r) && keep([r.reporter_name, r.submitted_by_name, r.submitted_by], r.site_name))
         .map((r) => ({
           id: r.id,
           site: r.site_name,
@@ -342,50 +457,23 @@ router.get('/head-reports', async (req, res) => {
           progress_of_work: r.progress_of_work,
         })),
       ...(wprData || [])
-        .filter((r) => keep(r.engineer_name || r.submitted_by, r.site_name))
+        .filter((r) => {
+          const date = normalizeReportDate(r.report_date);
+          return date.startsWith(requestedMonth || currentIstMonth())
+            && keep([r.engineer_name, r.submitted_by], r.site_name);
+        })
         .map((r) => ({
           id: r.id,
           site: r.site_name,
           engineer: r.engineer_name || r.submitted_by,
           report_type: 'wpr',
-          date: r.report_date,
+          date: normalizeReportDate(r.report_date),
           pdf_url: r.presentation_url,
           created_at: r.created_at,
           source: 'wpr',
           report_number: r.report_number,
         })),
     ].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-
-    if (hasFilter && !rows.length) {
-      const allRows = [
-        ...(dprData || [])
-          .filter((r) => r.report_type !== 'morning')
-          .map((r) => ({ ...r, source: 'dpr' })),
-        ...(svrData || []).filter((r) => !isHeadOwnSvr(r)).map((r) => ({
-          id: r.id,
-          site: r.site_name,
-          engineer: r.reporter_name || r.submitted_by_name,
-          report_type: 'site_visit',
-          date: r.visit_date,
-          pdf_url: r.pdf_url,
-          created_at: r.created_at,
-          source: 'svr',
-          progress_of_work: r.progress_of_work,
-        })),
-        ...(wprData || []).map((r) => ({
-          id: r.id,
-          site: r.site_name,
-          engineer: r.engineer_name || r.submitted_by,
-          report_type: 'wpr',
-          date: r.report_date,
-          pdf_url: r.presentation_url,
-          created_at: r.created_at,
-          source: 'wpr',
-          report_number: r.report_number,
-        })),
-      ].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-      return res.json(allRows);
-    }
 
     res.json(rows);
   } catch (err) {

@@ -92,6 +92,10 @@ const fmtDT = (dt) =>
       })
     : "—";
 const pad = (n) => String(n).padStart(2, "0");
+const currentReportMonth = () => {
+  const now = new Date(Date.now() + 330 * 60 * 1000);
+  return `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}`;
+};
 
 const MONTHS = [
   "January",
@@ -2114,6 +2118,7 @@ const [hoveredNavKey, setHoveredNavKey] = useState(null);
   const [activeSiteNames, setActiveSiteNames] = useState([]);
   const [siteAssignmentsError, setSiteAssignmentsError] = useState("");
   const [loadingReports, setLoadingReports] = useState(false);
+  const [reportLoadError, setReportLoadError] = useState("");
   const [reportTab, setReportTab] = useState("dpr");
   const [leaveBadgeCount, setLeaveBadgeCount] = useState(0);
   const [approvalsPendingCount, setApprovalsPendingCount] = useState(0);
@@ -2247,11 +2252,12 @@ const markLeavesSeen = useCallback(async (u) => {
 }, []);
 
 
-  const [reportFilter, setReportFilter] = useState({
+  const [reportFilter, setReportFilter] = useState(() => ({
     type: "",
     site: "",
-    month: "",
-  });
+    month: currentReportMonth(),
+  }));
+  const reportFetchId = useRef(0);
   const [isDark, setIsDark] = useState(() => {
     const saved = localStorage.getItem("theme");
     if (saved) document.documentElement.setAttribute("data-theme", saved);
@@ -2271,18 +2277,30 @@ const markLeavesSeen = useCallback(async (u) => {
     authLogout();
     navigate("/login", { replace: true });
   };
-  const fetchSiteReports = useCallback(async (u) => {
+  const fetchSiteReports = useCallback(async (u, month) => {
     const headUser = { ...u, ...authUser, is_head: !!(u?.is_head || authUser?.is_head) };
     if (!u || !canSeeTeamSubmissions(headUser)) return;
+    const fetchId = ++reportFetchId.current;
     setLoadingReports(true);
+    setReportLoadError("");
     try {
-      const rows = await api("/master/head-reports");
+      const rows = await api(`/master/head-reports?month=${encodeURIComponent(month)}`);
+      if (fetchId !== reportFetchId.current) return;
       setSiteReports(Array.isArray(rows) ? rows : []);
-    } catch {
+    } catch (error) {
+      if (fetchId !== reportFetchId.current) return;
       setSiteReports([]);
+      setReportLoadError(error?.message || "Could not load team submissions.");
+    } finally {
+      if (fetchId === reportFetchId.current) setLoadingReports(false);
     }
-    setLoadingReports(false);
   }, [authUser]);
+
+  useEffect(() => {
+    if (activeTab === "report-submissions" && user) {
+      fetchSiteReports(user, reportFilter.month);
+    }
+  }, [activeTab, user, reportFilter.month, fetchSiteReports]);
 
   useEffect(() => {
     if (sidebarOpen && window.innerWidth <= 768) {
@@ -2352,7 +2370,6 @@ useEffect(() => {
           .maybeSingle();
         if (error) {
           console.warn("site_user_details refresh failed", error.message);
-          fetchSiteReports(activeProfile);
           checkLeaveUpdates(activeProfile);
           checkApprovalsPending(activeProfile);
           checkIsApprover(activeProfile);
@@ -2369,7 +2386,6 @@ useEffect(() => {
           }, activeSites);
           setUser(updated);
           localStorage.setItem("user", JSON.stringify(updated)); // keep localStorage fresh
-          fetchSiteReports(updated);
           checkLeaveUpdates(updated);
           checkApprovalsPending(updated);
           checkIsApprover(updated);
@@ -2385,7 +2401,6 @@ useEffect(() => {
             } catch { /* table optional */ }
           }
         } else {
-          fetchSiteReports(activeProfile);
           checkLeaveUpdates(activeProfile);
           checkApprovalsPending(activeProfile);
           checkIsApprover(activeProfile);
@@ -2854,7 +2869,10 @@ useEffect(() => {
                     }}
                     value={reportFilter.month}
                     onChange={(e) =>
-                      setReportFilter((p) => ({ ...p, month: e.target.value }))
+                      setReportFilter((p) => ({
+                        ...p,
+                        month: e.target.value || currentReportMonth(),
+                      }))
                     }
                   />
                   {reportSites.length > 1 && (
@@ -2884,10 +2902,10 @@ useEffect(() => {
                       ))}
                     </select>
                   )}
-                  {Object.values(reportFilter).some((v) => v) && (
+                  {(reportFilter.site || reportFilter.month !== currentReportMonth()) && (
                     <button
                       onClick={() =>
-                        setReportFilter({ type: "", site: "", month: "" })
+                        setReportFilter({ type: "", site: "", month: currentReportMonth() })
                       }
                       style={{
                         display: "inline-flex",
@@ -2924,6 +2942,12 @@ useEffect(() => {
                     <div className="op-spinner" />
                     <p className="op-empty-text" style={{ color: "gray" }}>
                       Loading reports…
+                    </p>
+                  </div>
+                ) : reportLoadError ? (
+                  <div className="op-empty-state">
+                    <p className="op-empty-text" style={{ color: "#b91c1c" }}>
+                      {reportLoadError}
                     </p>
                   </div>
                 ) : monthFiltered.length === 0 ? (

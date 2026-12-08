@@ -27,12 +27,9 @@ const ACCEPT_NUDGE_MINUTES = 20;
 const SAME_DAY_MAX_HOURS = 4;
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PLAN_MIDNIGHT_RE = /^(\d{4}-\d{2}-\d{2})T00:00(?::00(?:\.0+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i;
 
-/**
- * Plan dates are stored as bare `YYYY-MM-DD`, which `new Date()` reads as UTC
- * midnight — that lands mid-morning in IST and would make a task look late on
- * its own due day. Parse those as local midnight instead.
- */
+/** Parse a date-only value as midnight in the server's local zone. */
 function toDate(v) {
   if (!v) return null;
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v;
@@ -42,6 +39,16 @@ function toDate(v) {
   }
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function toPlanDate(value) {
+  if (typeof value !== 'string') return toDate(value);
+  const raw = value.trim();
+  const midnight = PLAN_MIDNIGHT_RE.exec(raw);
+  const day = DATE_ONLY_RE.test(raw) ? raw : midnight?.[1];
+  if (!day) return toDate(value);
+  const date = new Date(`${day}T18:30:00+05:30`);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 function num(v) {
@@ -100,20 +107,20 @@ function verificationOverdueWorkingHours(t, now = new Date()) {
  * otherwise recovers it from the first reschedule entry in the event log.
  */
 function originalPlanDate(t) {
-  const stored = toDate(t?.original_target_date);
+  const stored = toPlanDate(t?.original_target_date);
   if (stored) return stored;
   const firstMove = eventsOf(t)
     .filter((e) => e && RESCHEDULE_ACTIONS.includes(e.action) && e.from_target_date)
     .sort((a, b) => new Date(a.at) - new Date(b.at))[0];
-  return toDate(firstMove?.from_target_date) || toDate(t?.target_date);
+  return toPlanDate(firstMove?.from_target_date) || toPlanDate(t?.target_date);
 }
 
 /** The plan date in force right now (after any approved reschedule). */
 function activePlanDate(t) {
   return (
-    toDate(t?.reschedule_approved_target_date)
-    || toDate(t?.target_date)
-    || toDate(t?.original_target_date)
+    toPlanDate(t?.reschedule_approved_target_date)
+    || toPlanDate(t?.target_date)
+    || toPlanDate(t?.original_target_date)
   );
 }
 
@@ -168,10 +175,26 @@ function assignedWorkDeadline(t) {
 function employeeWorkDueDate(t) {
   if (needsReaccept(t)) return null;
   if (!t?.accepted_at) return null;
-  // Prefer stored work_due_at (accept / resume / reschedule-approve set this).
   const stored = toDate(t.work_due_at);
   if (stored) return stored;
-  const anchor = workTimerAnchor(t);
+  const anchor = toDate(workTimerAnchor(t));
+  if (!t.is_on_hold) {
+    const timerEvent = eventsOf(t)
+      .map((event) => {
+        if (!event?.at) return null;
+        const eventAt = toDate(event.at);
+        let dueAt = null;
+        if (['start_task', 'reaccept_task', 'resume'].includes(event.action)) {
+          dueAt = toDate(event.work_due_at);
+        } else if (['reschedule_approved', 'updation', 'correction'].includes(event.action)) {
+          dueAt = toDate(event.planned_work_due_at);
+        }
+        return eventAt && dueAt ? { eventAt, dueAt } : null;
+      })
+      .filter((event) => event && (!anchor || event.eventAt >= anchor))
+      .sort((a, b) => b.eventAt - a.eventAt)[0];
+    if (timerEvent) return timerEvent.dueAt;
+  }
   const hours = workTimerBudgetHours(t);
   if (!anchor || !hours || hours <= 0) return null;
   return addWorkingHours(anchor, hours);
@@ -251,13 +274,15 @@ function isAssignmentOverdue(t, now = new Date()) {
 
 /** A plan date with no time means "by close of business" on that day. */
 function endOfPlanDay(planDate) {
-  const d = toDate(planDate);
+  const d = toPlanDate(planDate);
   if (!d) return null;
-  const midnightish = d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
+  const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
+  const midnightish = ist.getUTCHours() === 0
+    && ist.getUTCMinutes() === 0
+    && ist.getUTCSeconds() === 0;
   if (!midnightish) return d;
-  const end = new Date(d);
-  end.setHours(18, 30, 0, 0);
-  return end;
+  ist.setUTCHours(18, 30, 0, 0);
+  return new Date(ist.getTime() - 5.5 * 60 * 60 * 1000);
 }
 
 function isDelegatedOverdue(t, now = new Date()) {

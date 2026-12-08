@@ -18,7 +18,11 @@ employee and status — matching the screenshots you shared.
 2. Open **SQL Editor → New query**, paste in the contents of
    `backend/sql/schema.sql`, and run it. This creates the `users`,
    `departments`, `projects`, `task_types`, `tasks` tables and a public
-   `task-files` storage bucket for attachments/voice notes.
+   `task-files` and `site-files` storage buckets, plus the default site
+   document folder types used by the MDO upload form.
+   For an existing database, also run `backend/sql/add_site_folder_documents.sql`
+   to create and seed the folder type and site document tables, including the
+   received-date field used for date-based uploads.
 
 ⚠️ **Security note:** the `.env.example` file you originally uploaded had
 your real `SUPABASE_SERVICE_ROLE_KEY` written directly into it instead of a

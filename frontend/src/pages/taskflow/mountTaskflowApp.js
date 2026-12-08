@@ -1,13 +1,14 @@
 import { openChecklistView, requestChecklist, TASK_CHECKLIST_OPEN_EVENT } from './checklist/checklistBus';
 import { NAV_ICONS, tfIcon } from './navIcons';
 import { showConfirm } from '../../lib/confirmDialog';
-import { openVerifyRatingModal, ratingStarsText, RATING_QUESTIONS } from './ratingModal';
+import { openVerifyRatingModal, ratingStarsText, ratingStarsHtml, RATING_QUESTIONS } from './ratingModal';
 import {
   buildLeaveWhatsAppMessage,
   daysInMonth,
   localYmd,
   whatsAppShareUrl,
 } from '../site/leaveWhatsAppMessage';
+import { sanitizeStorageKey, uploadViaApi } from '../../lib/ensureBucket';
 import { supabase } from '../../lib/supabase';
 
   /**
@@ -130,9 +131,6 @@ import { supabase } from '../../lib/supabase';
       addTaskTypeMsg: document.getElementById('addTaskTypeMsg'),
       verificationsList: document.getElementById('verificationsList'),
       verificationsTableBody: document.getElementById('verificationsTableBody'),
-      verificationHistorySearch: document.getElementById('verification-history-search'),
-      verificationHistoryTableBody: document.getElementById('verificationHistoryTableBody'),
-      verificationHistoryCount: document.getElementById('verificationHistoryCount'),
       verifyModal: document.getElementById('verifyModal'),
       verifyForm: document.getElementById('verifyForm'),
       verifyFormMsg: document.getElementById('verifyFormMsg'),
@@ -377,16 +375,7 @@ import { supabase } from '../../lib/supabase';
           localStorage.setItem('tf_token', newToken);
         }
       }
-      const raw = await res.text();
-      let data = {};
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed && typeof parsed === 'object') data = parsed;
-        } catch {
-          if (!raw.trim().startsWith('<')) data = { message: raw.trim().slice(0, 180) };
-        }
-      }
+      const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
         // Login attempt ke liye backend ka asli message dikhao (e.g. "Invalid
         // username or password"), do not auto-logout — login has not succeeded yet.
@@ -406,7 +395,7 @@ import { supabase } from '../../lib/supabase';
         throw new Error(data.error || data.message || 'Request failed (401)');
       }
       if (!res.ok) {
-        const err = new Error(data.message || data.error || `Request failed (${res.status}) for ${path}`);
+        const err = new Error(data.message || data.error || 'Something went wrong');
         err.status = res.status;
         err.data = data;
         throw err;
@@ -588,22 +577,21 @@ import { supabase } from '../../lib/supabase';
       closeSiteMultiSelects();
     });
 
-    // JS parses a bare "YYYY-MM-DD" string (no time, no offset) as UTC midnight
-    // per the ISO-8601 spec — but a full timestamp like "...T10:15:00" (no
-    // timezone) is parsed as LOCAL time. target_date started life as a
-    // date-only field, so every plain date silently shifted by the browser's
-    // UTC offset once displayed (India = UTC+5:30, so midnight UTC → 5:30 AM
-    // IST — that's where the mystery "5:30 AM" was coming from, and why a
-    // date-only target_date and a reschedule's date+time target_date could
-    // disagree by hours even though both were "the same day"). This parses
-    // date-only strings as LOCAL midnight instead, so there's no shift.
+    // TaskFlow deadlines use IST even when the browser runs in another timezone.
     function parseLocalDate(iso) {
       if (!iso) return null;
       if (typeof iso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
-        const [y, m, d] = iso.split('-').map(Number);
-        return new Date(y, m - 1, d); // local midnight — no UTC shift
+        return new Date(`${iso}T00:00:00+05:30`);
       }
       return new Date(iso);
+    }
+
+    function parsePlanDate(iso) {
+      if (!iso) return null;
+      const raw = String(iso).trim();
+      const midnight = /^(\d{4}-\d{2}-\d{2})T00:00(?::00(?:\.0+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(raw);
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : midnight?.[1];
+      return day ? new Date(`${day}T18:30:00+05:30`) : parseLocalDate(iso);
     }
 
     function isRejectedTask(t) {
@@ -655,7 +643,16 @@ import { supabase } from '../../lib/supabase';
     const ACCEPT_ACTIONS = ['start_task', 'reaccept_task'];
 
     function taskEventsOf(task) {
-      return Array.isArray(task?.task_events) ? task.task_events : [];
+      if (Array.isArray(task?.task_events)) return task.task_events;
+      if (typeof task?.task_events === 'string') {
+        try {
+          const parsed = JSON.parse(task.task_events);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      }
+      return [];
     }
 
     function lastEventAt(task, actions) {
@@ -708,13 +705,15 @@ import { supabase } from '../../lib/supabase';
     /** A plan date with no time means "by close of business" that day. */
     function endOfPlanDay(planDateIso) {
       if (!planDateIso) return null;
-      const d = parseLocalDate(planDateIso);
+      const d = parsePlanDate(planDateIso);
       if (!d || Number.isNaN(d.getTime())) return null;
-      const midnightish = d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
+      const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
+      const midnightish = ist.getUTCHours() === 0
+        && ist.getUTCMinutes() === 0
+        && ist.getUTCSeconds() === 0;
       if (!midnightish) return d;
-      const end = new Date(d);
-      end.setHours(18, 30, 0, 0);
-      return end;
+      ist.setUTCHours(18, 30, 0, 0);
+      return new Date(ist.getTime() - 5.5 * 60 * 60 * 1000);
     }
 
     function workTimerAnchor(task) {
@@ -733,6 +732,102 @@ import { supabase } from '../../lib/supabase';
         return Number(task.hold_remaining_hours) || 0;
       }
       return Number(task.hours_to_complete) || 0;
+    }
+
+    function deadlineFromTaskHistory(task, beforeAt, depth = 0) {
+      if (depth > 8) return null;
+      const cutoff = new Date(beforeAt).getTime();
+      if (!Number.isFinite(cutoff)) return null;
+      const timerActions = [
+        'start_task', 'reaccept_task', 'resume',
+        'reschedule_approved', 'updation', 'correction',
+      ];
+      const events = taskEventsOf(task)
+        .filter((event) => (
+          event?.at
+          && new Date(event.at).getTime() <= cutoff
+        ))
+        .sort((a, b) => new Date(b.at) - new Date(a.at));
+      const timerEvent = events.find((event) => timerActions.includes(event.action));
+      if (!timerEvent) return null;
+
+      const recordedDue = ['start_task', 'reaccept_task', 'resume'].includes(timerEvent.action)
+        ? timerEvent.work_due_at
+        : timerEvent.planned_work_due_at;
+      const parsedDue = recordedDue ? parseLocalDate(recordedDue) : null;
+      if (parsedDue && !Number.isNaN(parsedDue.getTime())) return parsedDue;
+
+      if (timerEvent.action === 'updation') {
+        const timerHours = Number(timerEvent.timer_hours_after_updation);
+        if (Number.isFinite(timerHours) && timerHours >= 0) {
+          return addWorkingHours(timerEvent.at, timerHours, { fromNowIfToday: false });
+        }
+        const priorSubmission = events.find((event) =>
+          event.action === 'send_for_verification'
+        );
+        if (!priorSubmission) return null;
+        const priorDue = deadlineFromTaskHistory(task, priorSubmission.at, depth + 1);
+        const remaining = priorDue && priorDue > parseLocalDate(priorSubmission.at)
+          ? elapsedWorkingHoursBetween(priorSubmission.at, priorDue)
+          : 0;
+        const extraHours = Math.max(0, Number(timerEvent.extra_work_hours) || 0);
+        return addWorkingHours(
+          timerEvent.at,
+          remaining + extraHours,
+          { fromNowIfToday: false },
+        );
+      }
+
+      const anchor = ['start_task', 'reaccept_task', 'resume'].includes(timerEvent.action)
+        ? timerEvent.at
+        : timerEvent.at || task.accepted_at || task.assigned_at;
+      const budget = Number(
+        timerEvent.action === 'resume'
+          ? timerEvent.remaining_hours
+          : timerEvent.action === 'reschedule_approved'
+            ? timerEvent.assigned_hours ?? task.original_hours_to_complete ?? task.hours_to_complete
+            : timerEvent.hours ?? task.original_hours_to_complete ?? task.hours_to_complete
+      );
+      if (!anchor || !Number.isFinite(budget) || budget < 0) return null;
+      return addWorkingHours(anchor, budget, { fromNowIfToday: false });
+    }
+
+    function legacyUpdationWorkDueDate(task) {
+      const timerActions = [
+        'start_task', 'reaccept_task', 'resume',
+        'reschedule_approved', 'updation', 'correction',
+      ];
+      const latestTimerEvent = taskEventsOf(task)
+        .filter((event) => event?.at && timerActions.includes(event.action))
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      if (
+        latestTimerEvent?.action !== 'updation'
+        || latestTimerEvent.planned_work_due_at
+      ) return null;
+
+      const updateAt = parseLocalDate(latestTimerEvent.at);
+      if (!updateAt || Number.isNaN(updateAt.getTime())) return null;
+      const submission = taskEventsOf(task)
+        .filter((event) => (
+          event?.action === 'send_for_verification'
+          && event.at
+          && new Date(event.at) <= updateAt
+        ))
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      if (!submission) return null;
+
+      const submittedAt = parseLocalDate(submission.at);
+      const priorDue = deadlineFromTaskHistory(task, submission.at);
+      if (!submittedAt || !priorDue) return null;
+      const remaining = priorDue > submittedAt
+        ? elapsedWorkingHoursBetween(submittedAt, priorDue)
+        : 0;
+      const extraHours = Math.max(0, Number(latestTimerEvent.extra_work_hours) || 0);
+      return addWorkingHours(
+        updateAt,
+        remaining + extraHours,
+        { fromNowIfToday: false },
+      );
     }
 
     /** Hours the task was assigned with, before any hold trimmed the live budget. */
@@ -792,9 +887,33 @@ import { supabase } from '../../lib/supabase';
         const stored = parseLocalDate(task.work_due_at);
         if (stored && !Number.isNaN(stored.getTime())) return stored;
       }
+      const legacyUpdationDue = legacyUpdationWorkDueDate(task);
+      if (legacyUpdationDue) return legacyUpdationDue;
       const anchor = workTimerAnchor(task);
+      if (!task.is_on_hold) {
+        const anchorDate = anchor ? parseLocalDate(anchor) : null;
+        const timerEvent = taskEventsOf(task)
+          .map((event) => {
+            if (!event?.at) return null;
+            const eventAt = parseLocalDate(event.at);
+            let dueAt = null;
+            if (['start_task', 'reaccept_task', 'resume'].includes(event.action)) {
+              dueAt = parseLocalDate(event.work_due_at);
+            } else if (['reschedule_approved', 'updation', 'correction'].includes(event.action)) {
+              dueAt = parseLocalDate(event.planned_work_due_at);
+            }
+            return eventAt && dueAt ? { eventAt, dueAt } : null;
+          })
+          .filter((event) => event && (!anchorDate || event.eventAt >= anchorDate))
+          .sort((a, b) => b.eventAt - a.eventAt)[0];
+        if (timerEvent) return timerEvent.dueAt;
+      }
       const hours = workTimerBudgetHours(task);
-      if (!anchor || !hours || hours <= 0) return null;
+      if (!anchor || Number.isNaN(hours) || hours < 0) return null;
+      if (hours === 0) {
+        // A resumed task with no saved time is due when it was resumed.
+        return task?.resumed_at ? parseLocalDate(task.resumed_at) : null;
+      }
       return addWorkingHours(anchor, hours, { fromNowIfToday: false });
     }
 
@@ -818,14 +937,26 @@ import { supabase } from '../../lib/supabase';
     }
 
     function fmtOverdueDateCell(task, now = new Date()) {
-      if (isVerificationOverdueTask(task, now)) {
-        const due = verificationWorkDueDate(task);
-        const hrsPast = verificationOverdueWorkingHours(task, now);
-        return `
-          <div>Verify due: ${fmtDate(due.toISOString())}</div>
-          <div style="color:#d33;font-size:0.8rem;font-weight:600">${hrsPast > 0 ? `${hrsPast}h past ${verificationAllowedHoursOf(task)}h working-hour limit ${tfIcon('dot')}` : `Verify limit crossed ${tfIcon('dot')}`}</div>
-        `;
+      const delays = taskOverdueDurations(task, now);
+      const details = [];
+      const workDue = employeeWorkDueDate(task);
+      if (workDue && (delays.employeeHours > 0 || isAssignmentOverdueTask(task, now))) {
+        details.push(`<div>Work due: ${escapeHtml(fmtDate(workDue.toISOString()))}</div>`);
       }
+      if (delays.employeeHours > 0) {
+        details.push(`<div style="color:#d33;font-size:0.8rem;font-weight:600">Employee overdue by: ${escapeHtml(formatOverdueDuration(delays.employeeHours))} ${tfIcon('dot')}</div>`);
+      }
+      if (task.verification_status === 'Pending Verification') {
+        const verificationDue = verificationWorkDueDate(task);
+        if (verificationDue) {
+          details.push(`<div>Verify due: ${escapeHtml(fmtDate(verificationDue.toISOString()))}</div>`);
+        }
+      }
+      if (delays.verifierHours > 0) {
+        details.push(`<div style="color:#d33;font-size:0.8rem;font-weight:600">Verifier overdue by: ${escapeHtml(formatOverdueDuration(delays.verifierHours))} ${tfIcon('dot')}</div>`);
+      }
+      if (details.length) return details.join('');
+
       // Rescheduled but never accepted again — the plan date is the miss here.
       if (needsReaccept(task) && isAssignmentOverdueTask(task, now)) {
         const planEnd = endOfPlanDay(activePlanDate(task));
@@ -833,14 +964,6 @@ import { supabase } from '../../lib/supabase';
         return `
           <div>Rescheduled to: ${planEnd ? fmtDate(planEnd.toISOString()) : '—'}</div>
           <div style="color:#d33;font-size:0.8rem;font-weight:600">Not accepted again${days > 0 ? ` · ${days} day${days !== 1 ? 's' : ''} overdue` : ''} ${tfIcon('dot')}</div>
-        `;
-      }
-      const workDue = employeeWorkDueDate(task);
-      if (workDue && isAssignmentOverdueTask(task, now)) {
-        const hrsLate = Math.max(0, Math.floor(elapsedWorkingHoursBetween(workDue, now)));
-        return `
-          <div>Work due: ${fmtDate(workDue.toISOString())}</div>
-          <div style="color:#d33;font-size:0.8rem;font-weight:600">${hrsLate > 0 ? `${hrsLate}h work overdue ${tfIcon('dot')}` : `Work overdue today ${tfIcon('dot')}`}</div>
         `;
       }
       const plan = activePlanDate(task);
@@ -853,22 +976,40 @@ import { supabase } from '../../lib/supabase';
     
     function fmtDate(iso) {
       if (!iso) return '—';
-      return parseLocalDate(iso).toLocaleString(undefined, {
+      const d = parsePlanDate(iso);
+      if (!d || Number.isNaN(d.getTime())) return '—';
+      return d.toLocaleString(undefined, {
+        timeZone: 'Asia/Kolkata',
         day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit'
       });
     }
     function fmtDateOnly(iso) {
       if (!iso) return '—';
-      return parseLocalDate(iso).toLocaleDateString(undefined, {
+      const raw = String(iso);
+      const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+      const d = dateOnly ? new Date(`${raw}T00:00:00Z`) : new Date(raw);
+      if (!d || Number.isNaN(d.getTime())) return '—';
+      return d.toLocaleDateString(undefined, {
+        timeZone: dateOnly ? 'UTC' : 'Asia/Kolkata',
         day: '2-digit', month: 'short', year: 'numeric'
       });
     }
     function fmtSheetDateTime(iso) {
       if (!iso) return '—';
-      const d = parseLocalDate(iso);
+      const d = parsePlanDate(iso);
       if (Number.isNaN(d.getTime())) return '—';
-      const pad = (n) => String(n).padStart(2, '0');
-      return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }).formatToParts(d);
+      const part = (type) => parts.find((item) => item.type === type)?.value || '';
+      return `${part('day')}/${part('month')}/${part('year')} ${part('hour')}:${part('minute')}:${part('second')}`;
     }
     
     function fmtDeadlineDateOnlyWithHours(iso, hours) {
@@ -973,12 +1114,16 @@ import { supabase } from '../../lib/supabase';
     }
 
     function formatDurationShort(ms) {
-      if (!ms || ms <= 0) return '~0m';
-      const totalMin = Math.ceil(ms / 60000);
-      if (totalMin < 60) return `~${totalMin}m`;
-      const h = Math.floor(totalMin / 60);
-      const m = totalMin % 60;
-      return m > 0 ? `~${h}h ${m}m` : `~${h}h`;
+      const totalSeconds = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+      const seconds = totalSeconds % 60;
+      const totalMinutes = Math.floor(totalSeconds / 60);
+      const minutes = totalMinutes % 60;
+      const hours = Math.floor(totalMinutes / 60);
+      const parts = [];
+      if (hours) parts.push(`${hours}h`);
+      if (minutes || hours) parts.push(`${minutes}m`);
+      parts.push(`${seconds}s`);
+      return parts.join(' ');
     }
 
     function formatHoursLabel(h) {
@@ -1044,11 +1189,11 @@ import { supabase } from '../../lib/supabase';
         `;
       }
       const hours = workTimerBudgetHours(task);
-      if (!hours || hours <= 0) {
-        return `<div class="task-timer-due">Accepted ${fmtDate(task.accepted_at)}</div>`;
-      }
       const workDue = employeeWorkDueDate(task);
       if (!workDue) {
+        if (!hours || hours <= 0) {
+          return `<div class="task-timer-due">Accepted ${fmtDate(task.accepted_at)}</div>`;
+        }
         return `<div class="task-timer-wait">Accept task to start timer</div>`;
       }
 
@@ -1173,44 +1318,33 @@ import { supabase } from '../../lib/supabase';
       const pad = (n) => String(n).padStart(2, '0');
       return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
-    function datetimeLocalToIso(value) {
-      if (!value) return '';
-      const [date, time] = String(value).split('T');
-      if (!date || !time) return '';
-      const [y, mo, d] = date.split('-').map(Number);
-      const [h, mi, se] = time.split(':').map(Number);
-      return new Date(y, mo - 1, d, h, mi || 0, se || 0).toISOString();
-    }
-    function syncDueActionFields(prefix) {
-      // Forms without a due-action dropdown (updation) always show their date field
-      if (!document.getElementById(`${prefix}-due-action`)) return;
-      const action = document.getElementById(`${prefix}-due-action`)?.value || 'keep';
-      const extraWrap = document.getElementById(`${prefix}ExtraWrap`);
-      const dueWrap = document.getElementById(`${prefix}NewDueWrap`);
-      const unit = document.getElementById(`${prefix}-extra-unit`);
-      if (extraWrap) extraWrap.hidden = action !== 'hours' && action !== 'days';
-      if (dueWrap) dueWrap.hidden = action !== 'new';
-      if (unit) unit.value = action === 'hours' || action === 'days' ? action : '';
-    }
-    function fillDuePrompt(prefix, task) {
-      const label = document.getElementById(`${prefix}CurrentDue`);
-      const due = document.getElementById(`${prefix}-new-due`);
-      const action = document.getElementById(`${prefix}-due-action`);
-      const amount = document.getElementById(`${prefix}-extra-amount`);
-      if (label) {
-        label.innerHTML = task?.target_date
-          ? `This was your target date: <strong>${escapeHtml(fmtDate(task.target_date))}</strong>`
-          : 'This task has no target date yet.';
+    function fillCorrectionDeadline(task) {
+      const label = document.getElementById('correctionCurrentDue');
+      if (!label) return;
+
+      const now = new Date();
+      const due = employeeDueDate(task) || endOfPlanDay(activePlanDate(task));
+      if (!due || Number.isNaN(due.getTime())) {
+        label.textContent = 'Time left: unavailable · Actual target date: —';
+        return;
       }
-      if (action) action.value = 'keep';
-      if (amount) amount.value = '';
-      if (due) due.value = toDatetimeLocalValue(task?.target_date);
-      syncDueActionFields(prefix);
+
+      const overdue = now > due;
+      const remaining = overdue
+        ? workingTimeLeftMs(due, now)
+        : workingTimeLeftMs(now, due);
+      const timeLeft = overdue
+        ? `Overdue by ${formatDurationShort(remaining)}`
+        : `${formatDurationShort(remaining)} left`;
+      label.innerHTML = `Time left: <strong>${escapeHtml(timeLeft)}</strong><br>Actual target date: <strong>${escapeHtml(fmtDate(due.toISOString()))}</strong>`;
     }
     function escapeHtml(str) {
       const div = document.createElement('div');
       div.textContent = str ?? '';
       return div.innerHTML;
+    }
+    function escapeHtmlAttribute(value) {
+      return escapeHtml(value).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
     // Builds the "Project: / Task Type: / Details: [/ Assigned to:]" block used
@@ -1359,7 +1493,7 @@ import { supabase } from '../../lib/supabase';
       if (window._timerInterval) clearInterval(window._timerInterval);
       window._timerInterval = setInterval(() => {
         if (state.activeView === 'my') refreshEmployeeTimerDisplays();
-      }, 60000);
+      }, 1000);
       try {
         if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
           Notification.requestPermission().catch(() => { });
@@ -1463,7 +1597,6 @@ import { supabase } from '../../lib/supabase';
           'Verification',
           [
             makeNavButton('verifications', 'Verification requests'),
-            makeNavButton('verification-history', 'Verification history'),
           ],
           { collapsed: true, sectionId: 'verification' }
         );
@@ -1546,8 +1679,8 @@ import { supabase } from '../../lib/supabase';
 
       if (visOk('drawings') && isAdmin) {
         appendCollapsibleNav(
-          'Drawings',
-          [makeNavButton('drawings-add', 'Add Drawing'), makeNavButton('drawings-all', 'All Drawings')],
+          'Files',
+          [makeNavButton('drawings-add', 'Upload Files'), makeNavButton('drawings-all', 'All Files')],
           { collapsed: true, sectionId: 'drawings' }
         );
       }
@@ -1921,7 +2054,6 @@ import { supabase } from '../../lib/supabase';
       if (viewKey === 'permissions') loadPermissions();
       if (viewKey === 'visibility') { loadVisibility(); loadReminderSettings(); }
       if (viewKey === 'verifications') loadVerifications();
-      if (viewKey === 'verification-history') loadVerificationHistory();
       if (viewKey === 'reschedule-requests') loadRescheduleRequests();
       if (viewKey === 'tickets') loadTickets();
       if (viewKey === 'tickets-open') loadTicketsFiltered('Open');
@@ -1935,7 +2067,7 @@ import { supabase } from '../../lib/supabase';
       if (viewKey === 'leaveapprovals') { loadLeaveApprovals(); checkLeaveCoverAlerts(); }
       if (viewKey === 'new-recruitment') loadHrRecruitmentMine();
       if (viewKey === 'drawings-add') renderDrawingAddView();
-      if (viewKey === 'drawings-all') loadAllDrawings();
+      if (viewKey === 'drawings-all') loadAllFiles();
       if (viewKey === 'daily-report') loadDailyReport();
       if (viewKey === 'mis-report') loadMisReport();
       if (viewKey === 'time-dashboard') loadTimeDashboard();
@@ -2456,11 +2588,9 @@ import { supabase } from '../../lib/supabase';
     }
 
     // ─── Overdue Tasks (admin) ───────────────────────────────────────────────────
-    // Reuses the same /tasks/all data as "All delegated tasks". A task counts as
-    // overdue when its target_date has passed and it hasn't actually finished
-    // (Rejected tasks never show here at all). Within that set:
-    //   - "source" tells you whether it's overdue because it's still sitting
-    //     unfinished from assignment, or because it's stuck waiting on a verifier.
+    // Reuses the same /tasks/all data as "All delegated tasks". Unfinished
+    // tasks stay visible for recorded employee/verifier delays, with each
+    // phase's clock stopped at its handoff.
     //   - if an admin has set an overdue_extended_until that's still in the
     //     future, the task moves to the "Pending" tab inside the drawer (it's
     //     still overdue against the real target_date, but someone already
@@ -2469,10 +2599,113 @@ import { supabase } from '../../lib/supabase';
     let overdueTasksCache = [];
     let overdueDrawerTab = 'today';
 
-    function taskOverdueSource(task) {
-      if (isVerificationOverdueTask(task)) return 'verification';
-      if (isAssignmentOverdueTask(task)) return 'assignment';
-      return 'assignment';
+    const EMPLOYEE_PHASE_RESTART_ACTIONS = [
+      'correction',
+      'updation',
+      'verification_rejected',
+      'resume',
+      'start_task',
+      'reaccept_task',
+    ];
+    const VERIFIER_PHASE_END_ACTIONS = [
+      'verified',
+      'verification_rejected',
+      'correction',
+      'updation',
+      'forward_verification',
+    ];
+
+    function employeeOverdueWorkHoursAt(task, endAt) {
+      const due = employeeDueDate(task);
+      const end = parseLocalDate(endAt);
+      if (!due || !end || Number.isNaN(end.getTime())) return 0;
+
+      const events = taskEventsOf(task);
+      const endMs = end.getTime();
+      const lastSubmissionAt = events
+        .filter((event) => (
+          event?.action === 'send_for_verification'
+          && event.at
+          && new Date(event.at).getTime() < endMs
+        ))
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0]?.at || null;
+      const lastSubmissionMs = lastSubmissionAt ? new Date(lastSubmissionAt).getTime() : -Infinity;
+      const latestRestart = events
+        .filter((event) => (
+          EMPLOYEE_PHASE_RESTART_ACTIONS.includes(event?.action)
+          && event.at
+          && new Date(event.at).getTime() > lastSubmissionMs
+          && new Date(event.at).getTime() < endMs
+        ))
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      const phaseStartedAt = latestRestart?.at
+        || (!lastSubmissionAt
+          ? task.resumed_at || task.accepted_at || task.assigned_at || task.created_at
+          : null);
+      const phaseStart = phaseStartedAt ? parseLocalDate(phaseStartedAt) : due;
+      const overdueStart = phaseStart > due ? phaseStart : due;
+      if (end <= overdueStart) return 0;
+      return Math.round(elapsedWorkingHoursBetween(overdueStart, end) * 100) / 100;
+    }
+
+    function taskOverdueDurations(task, now = new Date()) {
+      const events = taskEventsOf(task);
+      let employeeHours = events.reduce((total, event) => (
+        event?.action === 'send_for_verification'
+        && Number.isFinite(Number(event.employee_overdue_work_hours))
+          ? total + Math.max(0, Number(event.employee_overdue_work_hours))
+          : total
+      ), 0);
+      const latestSubmission = events
+        .filter((event) => event?.action === 'send_for_verification' && event.at)
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      if (
+        latestSubmission
+        && !Number.isFinite(Number(latestSubmission.employee_overdue_work_hours))
+      ) {
+        employeeHours += employeeOverdueWorkHoursAt(task, latestSubmission.at);
+      }
+
+      if (
+        !isClosedOrRejectedTask(task)
+        && task.verification_status !== 'Pending Verification'
+        && (task.status === 'In Progress' || task.status === 'Ticket Raised' || task.is_on_hold)
+      ) {
+        const employeeEnd = task.is_on_hold && task.held_at
+          ? parseLocalDate(task.held_at)
+          : now;
+        employeeHours += employeeOverdueWorkHoursAt(task, employeeEnd);
+      }
+
+      let verifierHours = events.reduce((total, event) => (
+        VERIFIER_PHASE_END_ACTIONS.includes(event?.action)
+        && Number.isFinite(Number(event.verifier_overdue_work_hours))
+          ? total + Math.max(0, Number(event.verifier_overdue_work_hours))
+          : total
+      ), 0);
+      const latestVerifierEnd = events
+        .filter((event) => VERIFIER_PHASE_END_ACTIONS.includes(event?.action) && event.at)
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      if (
+        latestVerifierEnd
+        && !Number.isFinite(Number(latestVerifierEnd.verifier_overdue_work_hours))
+        && task.verification_started_at
+      ) {
+        verifierHours += verificationOverdueWorkingHours(
+          task,
+          task.verification_decided_at || latestVerifierEnd.at
+        );
+      }
+      if (isVerificationOverdueTask(task, now)) {
+        verifierHours += verificationOverdueWorkingHours(task, now);
+      }
+
+      return { employeeHours, verifierHours };
+    }
+
+    function formatOverdueDuration(hours) {
+      const totalMinutes = Math.max(0, Math.round(Number(hours || 0) * 60));
+      return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
     }
 
     function isOverdueExtensionActive(task) {
@@ -2494,7 +2727,13 @@ import { supabase } from '../../lib/supabase';
         const tasks = await api('/tasks/all');
         const now = new Date();
         const overdue = tasks.filter((t) => {
-          if (!isDelegatedOverdueTask(t, now)) return false;
+          if (isClosedOrRejectedTask(t)) return false;
+          const delays = taskOverdueDurations(t, now);
+          if (
+            !isDelegatedOverdueTask(t, now)
+            && delays.employeeHours <= 0
+            && delays.verifierHours <= 0
+          ) return false;
           if (empId && overdueAssigneeId(t) !== empId) return false;
           return true;
         }).sort((a, b) => {
@@ -2508,7 +2747,11 @@ import { supabase } from '../../lib/supabase';
 
         overdueTasksCache = overdue;
         renderOverdueTasksTable(els.overdueTasksList, overdue);
-        renderTaskList(els.overdueTasksCards, overdue, { showAssignee: true, allowActions: true });
+        renderTaskList(els.overdueTasksCards, overdue, {
+          showAssignee: true,
+          allowActions: true,
+          overdueMode: true,
+        });
         setBadge('overdueTaskBadge', overdue.length);
 
         // Recurring tasks that have missed a due date also count as "overdue"
@@ -2603,7 +2846,7 @@ import { supabase } from '../../lib/supabase';
         const tr = document.createElement('tr');
         tr.style.cursor = 'pointer';
         const statusClass = task.status.replace(/\s/g, '');
-        const source = taskOverdueSource(task);
+        const delays = taskOverdueDurations(task);
 
         // Sr No
         const tdSr = document.createElement('td');
@@ -2616,9 +2859,14 @@ import { supabase } from '../../lib/supabase';
 
         // Source — why is this overdue: stuck before submission, or stuck in verification?
         const tdSource = document.createElement('td');
-        tdSource.innerHTML = source === 'verification'
-          ? `<span class="source-badge source-verification">${tfIcon('hourglass')} Verification</span>`
-          : `<span class="source-badge source-assignment">${tfIcon('clipboard')} Assignment</span>`;
+        const sourceBadges = [];
+        if (delays.employeeHours > 0 || isAssignmentOverdueTask(task)) {
+          sourceBadges.push(`<span class="source-badge source-assignment">${tfIcon('clipboard')} Employee</span>`);
+        }
+        if (delays.verifierHours > 0 || isVerificationOverdueTask(task)) {
+          sourceBadges.push(`<span class="source-badge source-verification">${tfIcon('hourglass')} Verifier</span>`);
+        }
+        tdSource.innerHTML = sourceBadges.join('<br>');
 
         // Overdue detail (assignment work hours or verification SLA — verifier's chosen hours)
         const tdDate = document.createElement('td');
@@ -3416,14 +3664,24 @@ import { supabase } from '../../lib/supabase';
     }
 
     // ─── shared task card rendering (My Tasks / Verifications) ───────────────────
-    function renderTaskList(container, tasks, { showAssignee, allowActions, verificationMode = false }) {
+    function renderTaskList(container, tasks, {
+      showAssignee,
+      allowActions,
+      verificationMode = false,
+      overdueMode = false,
+    }) {
       if (!tasks || tasks.length === 0) {
         container.innerHTML = `<div class="empty-state">${tfIcon('inbox')}No tasks found</div>`;
         return;
       }
       container.classList.add('task-list');
       container.innerHTML = '';
-      tasks.forEach((task) => container.appendChild(renderTaskCard(task, { showAssignee, allowActions, verificationMode })));
+      tasks.forEach((task) => container.appendChild(renderTaskCard(task, {
+        showAssignee,
+        allowActions,
+        verificationMode,
+        overdueMode,
+      })));
     }
 
     function getDeadlineHtml(task, showAssignee, useCreatedDate = false) {
@@ -3693,6 +3951,7 @@ import { supabase } from '../../lib/supabase';
       showAssignee,
       allowActions,
       verificationMode = false,
+      overdueMode = false,
       useCreatedDueDate = false,
       myTasksActionStyle = false
     }) {
@@ -3709,8 +3968,8 @@ import { supabase } from '../../lib/supabase';
         </div>
         <p class="task-card-desc">${escapeHtml(task.description)}</p>
         <div class="task-meta task-meta-due">
-          <span class="task-meta-due-label">Due</span>
-          <div class="task-timer-wrap" data-task-timer-card-id="${task.id}">${useCreatedDueDate ? fmtEmployeeTimerHtml(task) : plannedDateCellHtml(task)}</div>
+          <span class="task-meta-due-label">${overdueMode ? 'Due / overdue' : 'Due'}</span>
+          <div class="task-timer-wrap"${overdueMode ? '' : ` data-task-timer-card-id="${task.id}"`}>${overdueMode ? fmtOverdueDateCell(task) : useCreatedDueDate ? fmtEmployeeTimerHtml(task) : plannedDateCellHtml(task)}</div>
         </div>
         ${verificationMode ? `<div class="assigned-line">Sent for verification: <strong>${escapeHtml(
         (task.sent_for_verification_at || task.first_sent_for_verification_at)
@@ -4427,13 +4686,12 @@ import { supabase } from '../../lib/supabase';
       if (els.corrStartRecord) els.corrStartRecord.disabled = false;
       if (els.corrStopRecord) els.corrStopRecord.disabled = true;
       corrVoiceBlob = null;
-      fillDuePrompt('correction', task);
+      fillCorrectionDeadline(task);
       if (els.correctionModal) els.correctionModal.hidden = false;
     }
 
     els.closeCorrectionModal?.addEventListener('click', stopCorrectionRecordingAndClose);
     els.cancelCorrectionModal?.addEventListener('click', stopCorrectionRecordingAndClose);
-    document.getElementById('correction-due-action')?.addEventListener('change', () => syncDueActionFields('correction'));
     document.getElementById('updation-extra-work')?.addEventListener('input', refreshUpdationPreview);
     function stopCorrectionRecordingAndClose() {
       if (corrMediaRecorder && corrMediaRecorder.state !== 'inactive') corrMediaRecorder.stop();
@@ -4490,30 +4748,6 @@ import { supabase } from '../../lib/supabase';
       try {
         const formData = new FormData();
         formData.append('note', note);
-        const action = document.getElementById('correction-due-action')?.value || 'keep';
-        if (action === 'hours' || action === 'days') {
-          const extraAmount = document.getElementById('correction-extra-amount')?.value || '';
-          if (!extraAmount || Number(extraAmount) <= 0) {
-            if (msg) {
-              msg.textContent = 'Enter how much extra time to give';
-              msg.hidden = false;
-            }
-            return;
-          }
-          formData.append('extra_unit', action);
-          formData.append('extra_amount', extraAmount);
-        }
-        if (action === 'new') {
-          const newDue = document.getElementById('correction-new-due')?.value || '';
-          if (!newDue) {
-            if (msg) {
-              msg.textContent = 'Pick the new due date and time';
-              msg.hidden = false;
-            }
-            return;
-          }
-          formData.append('new_target_date', datetimeLocalToIso(newDue));
-        }
         if (corrVoiceBlob) {
           formData.append('correction_voice', corrVoiceBlob, 'correction_voice.webm');
         }
@@ -4678,197 +4912,6 @@ import { supabase } from '../../lib/supabase';
         renderTaskList(els.verificationsList, myVerificationTimerCache, { showAssignee: true, allowActions: false, verificationMode: true });
       } catch (err) { showToast(err.message, 'error'); }
     }
-
-    let verificationHistoryCache = [];
-
-    function verificationHistoryTimeline(task) {
-      const events = Array.isArray(task.task_events)
-        ? task.task_events.filter((event) => event && event.action).map((event) => ({ ...event }))
-        : [];
-      const hasAction = (action) => events.some((event) => event.action === action);
-      const addFallbackEvent = (action, at) => {
-        if (at && !hasAction(action)) events.push({ action, at, by_name: 'Recorded in task details' });
-      };
-
-      addFallbackEvent('assigned', task.assigned_at || task.created_at);
-      addFallbackEvent('start_task', task.first_accepted_at || task.accepted_at);
-      addFallbackEvent('send_for_verification', task.sent_for_verification_at);
-      addFallbackEvent('start_verification', task.verification_started_at);
-      addFallbackEvent('verified', task.verified_at);
-
-      const extensions = Array.isArray(task.correction_extensions) ? task.correction_extensions : [];
-      extensions.forEach((extension) => {
-        if (extension?.at) events.push({ ...extension, action: 'deadline_extension', by_name: extension.by_name || null });
-      });
-
-      return events.sort((a, b) => {
-        const timeA = Date.parse(a.at) || 0;
-        const timeB = Date.parse(b.at) || 0;
-        return timeA - timeB;
-      });
-    }
-
-    function verificationHistoryActionLabel(action) {
-      const labels = {
-        assigned: 'Task assigned',
-        start_task: 'Work started',
-        reaccept_task: 'Work restarted after reschedule',
-        send_for_verification: 'Sent for verification',
-        start_verification: 'Verification started',
-        forward_verification: 'Sent to another verifier',
-        correction: 'Correction requested',
-        updation: 'Updation requested',
-        verified: 'Task verified',
-        verification_rejected: 'Verification rejected',
-        reschedule_requested: 'Reschedule requested',
-        reschedule_approved: 'Reschedule approved',
-        rescheduled_by_admin: 'Rescheduled by admin',
-        reschedule_rejected: 'Reschedule rejected',
-        deadline_extension: 'Deadline updated',
-        completed: 'Task completed',
-        rejected: 'Task rejected',
-        hold: 'Task put on hold',
-        resume: 'Task resumed',
-        overdue_extend: 'Overdue deadline extended',
-      };
-      return labels[action] || String(action || 'Task updated').replace(/_/g, ' ');
-    }
-
-    function renderVerificationHistoryTable(tasks) {
-      const tbody = els.verificationHistoryTableBody;
-      if (!tbody) return;
-      const q = String(els.verificationHistorySearch?.value || '').trim().toLowerCase();
-      const filtered = (tasks || []).filter((task) => [
-        task.description,
-        task.project?.name,
-        task.task_type?.name,
-        task.assigned_to_user?.full_name,
-        task.status,
-        task.verification_status,
-      ].some((value) => String(value || '').toLowerCase().includes(q)));
-
-      if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="12" class="empty-state">${tasks?.length ? 'No matching verification history' : 'No tasks have been sent for verification'}</td></tr>`;
-      } else {
-        tbody.innerHTML = '';
-        filtered.forEach((task) => {
-          const events = verificationHistoryTimeline(task);
-          const eventCount = (action) => events.filter((event) => event.action === action).length;
-          const firstReschedule = events.find((event) =>
-            event.action === 'reschedule_approved' || event.action === 'rescheduled_by_admin'
-          );
-          const originalTarget = task.original_target_date || firstReschedule?.from_target_date || task.target_date;
-          const firstStart = events.find((event) => event.action === 'start_task' || event.action === 'reaccept_task');
-          const firstVerificationSend = events.find((event) => event.action === 'send_for_verification');
-          const tr = document.createElement('tr');
-          const values = [
-            `${task.project?.name || '—'} · ${task.description || 'Task'}`,
-            task.assigned_to_user?.full_name || '—',
-            fmtSheetDateTime(task.assigned_at || task.created_at),
-            fmtSheetDateTime(firstStart?.at || task.first_accepted_at || task.accepted_at),
-            fmtSheetDateTime(firstVerificationSend?.at || task.sent_for_verification_at),
-            fmtSheetDateTime(originalTarget),
-            fmtSheetDateTime(task.target_date),
-            String(eventCount('send_for_verification')),
-            String(events.filter((event) => event.action === 'reschedule_approved' || event.action === 'rescheduled_by_admin').length),
-            String(eventCount('correction')),
-            String(eventCount('updation')),
-          ];
-          values.forEach((value) => {
-            const td = document.createElement('td');
-            td.textContent = value;
-            tr.appendChild(td);
-          });
-
-          const timelineCell = document.createElement('td');
-          const details = document.createElement('details');
-          const summary = document.createElement('summary');
-          summary.textContent = `View timeline (${events.length})`;
-          details.appendChild(summary);
-          const overview = document.createElement('div');
-          overview.className = 'verification-history-overview';
-          [
-            `Task ID: ${task.id || '—'}`,
-            `Type: ${task.task_type?.name || '—'}`,
-            `Department: ${task.department?.name || '—'}`,
-            `Status: ${task.status || '—'} · ${task.verification_status || '—'}`,
-            `Current verifier: ${task.verifier?.full_name || '—'}`,
-            `Assigned by: ${task.assigned_by_user?.full_name || '—'}`,
-            `Priority: ${task.priority || '—'}`,
-            `Assigned hours: ${task.hours_to_complete ?? '—'}`,
-            `Verification time allowed: ${task.verification_allowed_hours ? `${task.verification_allowed_hours} hours` : '—'}`,
-            `Current work due: ${fmtSheetDateTime(task.work_due_at)}`,
-            `Latest verifier note: ${task.verification_note || task.updation_note || '—'}`,
-          ].forEach((value) => {
-            const line = document.createElement('div');
-            line.textContent = value;
-            overview.appendChild(line);
-          });
-          details.appendChild(overview);
-
-          const timeline = document.createElement('div');
-          timeline.className = 'verification-history-timeline';
-          if (!events.length) timeline.textContent = 'No detailed event log is available for this task.';
-          events.forEach((event) => {
-            const item = document.createElement('div');
-            item.className = 'verification-history-event';
-            const heading = document.createElement('strong');
-            heading.textContent = `${fmtSheetDateTime(event.at)} · ${verificationHistoryActionLabel(event.action)}`;
-            item.appendChild(heading);
-            const actor = event.by_name || event.actor_name;
-            if (actor) {
-              const by = document.createElement('div');
-              by.textContent = `By: ${actor}`;
-              item.appendChild(by);
-            }
-            const facts = [];
-            if (event.from_target_date || event.to_target_date) {
-              facts.push(`Target date: ${fmtSheetDateTime(event.from_target_date)} → ${fmtSheetDateTime(event.to_target_date)}`);
-            }
-            if (event.requested_target_date) facts.push(`Requested target: ${fmtSheetDateTime(event.requested_target_date)}`);
-            if (event.new_target_date) facts.push(`New target date: ${fmtSheetDateTime(event.new_target_date)}`);
-            if (event.work_due_at) facts.push(`Work due: ${fmtSheetDateTime(event.work_due_at)}`);
-            if (event.extra_work_hours) facts.push(`Extra work hours: ${event.extra_work_hours}`);
-            if (event.extra_hours) facts.push(`Extra hours: ${event.extra_hours}`);
-            if (event.extra_days) facts.push(`Extra days: ${event.extra_days}`);
-            if (event.additional_hours) facts.push(`Additional hours: ${event.additional_hours}`);
-            if (event.note || event.reason) facts.push(`Note: ${event.note || event.reason}`);
-            if (facts.length) {
-              const factLine = document.createElement('div');
-              factLine.textContent = facts.join(' · ');
-              item.appendChild(factLine);
-            }
-            timeline.appendChild(item);
-          });
-          details.appendChild(timeline);
-          timelineCell.appendChild(details);
-          tr.appendChild(timelineCell);
-          tbody.appendChild(tr);
-        });
-      }
-
-      if (els.verificationHistoryCount) {
-        els.verificationHistoryCount.hidden = false;
-        els.verificationHistoryCount.textContent = `Showing ${filtered.length} of ${tasks.length} tasks`;
-      }
-    }
-
-    async function loadVerificationHistory() {
-      const tbody = els.verificationHistoryTableBody;
-      if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty-state">Loading verification history…</td></tr>';
-      try {
-        const tasks = await api('/tasks/verification-history');
-        verificationHistoryCache = Array.isArray(tasks) ? tasks : [];
-        renderVerificationHistoryTable(verificationHistoryCache);
-      } catch (err) {
-        if (tbody) tbody.innerHTML = `<tr><td colspan="12" class="empty-state">${escapeHtml(err.message || 'Could not load verification history')}</td></tr>`;
-        showToast(err.message || 'Could not load verification history', 'error');
-      }
-    }
-
-    els.verificationHistorySearch?.addEventListener('input', () => {
-      renderVerificationHistoryTable(verificationHistoryCache);
-    });
 
     // ─── Reschedule requests ────────────────────────────────────────────────────
     // Admin inbox + history: Pending / Approved / Rejected stay visible.
@@ -5128,6 +5171,81 @@ import { supabase } from '../../lib/supabase';
       return mins ? `${hrs}h ${mins}m` : `${hrs}h`;
     }
 
+    function fmtRescheduleWorkBalance(hours) {
+      if (hours == null || !Number.isFinite(Number(hours))) return 'Unavailable';
+      const value = Number(hours);
+      if (value < 0) return `Overdue by ${fmtHrsLabel(Math.abs(value))}`;
+      if (value === 0) return 'No time remaining';
+      return `${fmtHrsLabel(value)} remaining`;
+    }
+
+    function rescheduleWorkBalanceUnavailableReason(task) {
+      if (!Object.prototype.hasOwnProperty.call(task, 'reschedule_remaining_hours_at_request')) {
+        return 'Backend update required; restart or redeploy the API.';
+      }
+      const reasons = {
+        missing_reschedule_request_timestamp: 'Request time is not recorded.',
+        missing_work_deadline: 'Employee work deadline is not available.',
+        invalid_task_timestamp: 'Task timestamps are invalid.',
+      };
+      return reasons[task.reschedule_work_time_reason] || 'Time balance is unavailable for this task.';
+    }
+
+    let _reschedulePreviewSeq = 0;
+
+    async function refreshReschedulePreview() {
+      const task = _reschedApproveTask;
+      const finalEl = document.getElementById('reschedApproveFinalTarget');
+      const infoEl = document.getElementById('reschedApproveHoursInfo');
+      const statusEl = document.getElementById('reschedApproveTargetStatus');
+      if (!task?.id || !finalEl) return;
+
+      const extraHours = Math.max(0, Number(document.getElementById('reschedApproveExtraHours')?.value) || 0);
+      const seq = ++_reschedulePreviewSeq;
+      try {
+        const customTarget = document.getElementById('reschedApproveChangeTarget')?.checked;
+        const targetDate = customTarget
+          ? document.getElementById('reschedApproveDate')?.value
+          : task.reschedule_requested_date;
+        const params = new URLSearchParams({ additional_hours: String(extraHours) });
+        if (targetDate) params.set('target_date', targetDate);
+        const preview = await api(
+          `/tasks/${task.id}/reschedule-request/preview?${params.toString()}`
+        );
+        if (seq !== _reschedulePreviewSeq) return;
+        const currentTarget = document.getElementById('reschedApproveCurrentTarget');
+        if (currentTarget) {
+          currentTarget.innerHTML = preview.target_date
+            ? `<strong>${escapeHtml(fmtDate(preview.target_date))}</strong>`
+            : 'No current target date.';
+        }
+        finalEl.textContent = `Projected employee due (remaining work + extra hours): ${fmtDate(preview.employee_work_due_at)}`;
+        finalEl.style.color = preview.exceeds ? '#dc2626' : '';
+        finalEl.style.fontWeight = preview.exceeds ? '700' : '';
+        if (statusEl) {
+          statusEl.textContent = !preview.target_date
+            ? 'No current target date to compare.'
+            : preview.exceeds
+              ? 'Projected employee due exceeds the target date being checked. Choose a later date or approve with this understanding.'
+              : 'Projected employee due is within the target date being checked.';
+          statusEl.style.color = !preview.target_date ? '' : preview.exceeds ? '#dc2626' : '#15803d';
+        }
+        if (infoEl) {
+          infoEl.textContent = `Remaining now ${preview.remaining_hours}h + ${extraHours}h extra = ${preview.total_remaining_hours}h`;
+        }
+      } catch (err) {
+        if (seq !== _reschedulePreviewSeq) return;
+        finalEl.textContent = `Could not calculate employee due (${err.status ? `HTTP ${err.status}` : err.message || 'error'})`;
+        finalEl.style.color = '#dc2626';
+        finalEl.style.fontWeight = '';
+        if (statusEl) {
+          statusEl.textContent = 'Could not check the target date impact.';
+          statusEl.style.color = '#dc2626';
+        }
+        if (infoEl) infoEl.textContent = 'Could not calculate the remaining hours.';
+      }
+    }
+
     function showReschedApproveModalEl(modal) {
       if (!modal) return;
       // Escape .tf-legacy-frame overflow so fixed overlay always covers the screen
@@ -5176,21 +5294,52 @@ import { supabase } from '../../lib/supabase';
       set('reschedApproveAdditionalHours', task.reschedule_requested_additional_hours == null || task.reschedule_requested_additional_hours === ''
         ? 'Not saved'
         : fmtHrsLabel(task.reschedule_requested_additional_hours));
+      const requestBalance = document.getElementById('reschedApproveAtRequest');
+      const afterExtraBalance = document.getElementById('reschedApproveAfterExtra');
+      const balanceReason = rescheduleWorkBalanceUnavailableReason(task);
+      if (requestBalance) {
+        requestBalance.textContent = task.reschedule_remaining_hours_at_request == null
+          ? balanceReason
+          : fmtRescheduleWorkBalance(task.reschedule_remaining_hours_at_request);
+        requestBalance.style.color = task.reschedule_remaining_hours_at_request == null
+          ? '#b45309'
+          : task.reschedule_remaining_hours_at_request < 0 ? '#dc2626' : '#15803d';
+      }
+      if (afterExtraBalance) {
+        afterExtraBalance.textContent = task.reschedule_remaining_hours_after_requested_extra == null
+          ? balanceReason
+          : fmtRescheduleWorkBalance(task.reschedule_remaining_hours_after_requested_extra);
+        afterExtraBalance.style.color = task.reschedule_remaining_hours_after_requested_extra == null
+          ? '#b45309'
+          : task.reschedule_remaining_hours_after_requested_extra < 0 ? '#dc2626' : '#15803d';
+      }
       let reqLabel = '—';
       try { reqLabel = fmtDateOnly(task.reschedule_requested_date) || '—'; } catch (_) { /* ignore */ }
       set('reschedApproveRequested', reqLabel);
-      const useEmp = document.getElementById('reschedApproveUseEmp');
-      const useAdmin = document.getElementById('reschedApproveUseAdmin');
       const wrap = document.getElementById('reschedApproveCustomWrap');
-      const dt = document.getElementById('reschedApproveDatetime');
-      if (useEmp) useEmp.checked = true;
-      if (useAdmin) useAdmin.checked = false;
-      if (wrap) wrap.style.display = 'none';
-      if (dt) {
-        const req = String(task.reschedule_requested_date || '').slice(0, 10);
-        dt.value = req ? `${req}T18:30` : '';
+      const changeTarget = document.getElementById('reschedApproveChangeTarget');
+      const targetDate = document.getElementById('reschedApproveDate');
+      const extraHours = document.getElementById('reschedApproveExtraHours');
+      const currentTarget = document.getElementById('reschedApproveCurrentTarget');
+      const targetStatus = document.getElementById('reschedApproveTargetStatus');
+      const finalTarget = document.getElementById('reschedApproveFinalTarget');
+      const requestedHours = Number(task.reschedule_requested_additional_hours) || 0;
+      if (extraHours) extraHours.value = String(requestedHours);
+      if (changeTarget) changeTarget.checked = false;
+      if (wrap) wrap.hidden = true;
+      if (targetDate) targetDate.value = String(task.reschedule_requested_date || '').slice(0, 10);
+      if (currentTarget) currentTarget.textContent = task.target_date ? fmtDate(task.target_date) : 'No current target date.';
+      if (targetStatus) {
+        targetStatus.textContent = 'Calculating…';
+        targetStatus.style.color = '';
+      }
+      if (finalTarget) {
+        finalTarget.textContent = 'Calculating…';
+        finalTarget.style.color = '';
+        finalTarget.style.fontWeight = '';
       }
       showReschedApproveModalEl(modal);
+      refreshReschedulePreview();
     }
 
     function closeReschedApproveModal() {
@@ -5202,15 +5351,22 @@ import { supabase } from '../../lib/supabase';
       const task = _reschedApproveTask;
       if (!task?.id) return;
       const msg = document.getElementById('reschedApproveFormMsg');
-      const useAdmin = document.getElementById('reschedApproveUseAdmin')?.checked;
-      const dt = document.getElementById('reschedApproveDatetime')?.value;
-      if (useAdmin && !dt) {
-        if (msg) { msg.style.display = ''; msg.textContent = 'Please pick date and time for the new deadline.'; }
+      const changeTarget = document.getElementById('reschedApproveChangeTarget')?.checked;
+      const targetDate = document.getElementById('reschedApproveDate')?.value;
+      const additionalHours = Number(document.getElementById('reschedApproveExtraHours')?.value);
+      if (!Number.isFinite(additionalHours) || additionalHours < 0) {
+        if (msg) { msg.style.display = ''; msg.textContent = 'Additional hours must be a non-negative number.'; }
         return;
       }
-      const body = useAdmin
-        ? { use_employee_date: false, target_date: new Date(dt).toISOString() }
-        : { use_employee_date: true };
+      if (changeTarget && !targetDate) {
+        if (msg) { msg.style.display = ''; msg.textContent = 'Please choose a new target date.'; }
+        return;
+      }
+      const body = {
+        change_target_date: !!changeTarget,
+        additional_hours: additionalHours,
+      };
+      if (changeTarget) body.target_date = targetDate;
       try {
         await api(`/tasks/${task.id}/reschedule-request/approve`, { method: 'PATCH', body });
         closeReschedApproveModal();
@@ -5233,14 +5389,13 @@ import { supabase } from '../../lib/supabase';
       bindOnce('closeReschedApproveModal', 'click', closeReschedApproveModal);
       bindOnce('cancelReschedApproveModal', 'click', closeReschedApproveModal);
       bindOnce('confirmReschedApproveBtn', 'click', () => { confirmReschedApprove(); });
-      bindOnce('reschedApproveUseEmp', 'change', () => {
+      bindOnce('reschedApproveExtraHours', 'input', refreshReschedulePreview);
+      bindOnce('reschedApproveChangeTarget', 'change', (event) => {
         const wrap = document.getElementById('reschedApproveCustomWrap');
-        if (wrap) wrap.style.display = 'none';
+        if (wrap) wrap.hidden = !event.currentTarget.checked;
+        refreshReschedulePreview();
       });
-      bindOnce('reschedApproveUseAdmin', 'change', () => {
-        const wrap = document.getElementById('reschedApproveCustomWrap');
-        if (wrap) wrap.style.display = '';
-      });
+      bindOnce('reschedApproveDate', 'change', refreshReschedulePreview);
     });
 
     // ─── Corrections view (employee) ──────────────────────────────────────────────
@@ -5692,33 +5847,86 @@ import { supabase } from '../../lib/supabase';
     // ─── Updation Modal (verifier/admin → employee: request task updation) ──────────
     let _updationPreviewSeq = 0;
 
-    /** Final target for the extra hours typed in the updation form (server calculates it). */
+    function formatUpdationWorkTime(hours) {
+      if (hours == null || !Number.isFinite(Number(hours))) return 'Unavailable';
+      const absoluteHours = Math.round(Math.abs(Number(hours)) * 100) / 100;
+      const formattedHours = absoluteHours.toFixed(2).replace(/\.?0+$/, '');
+      if (Number(hours) < 0) return `Overdue by ${formattedHours} working hours`;
+      if (Number(hours) === 0) return 'No time remaining';
+      return `${formattedHours} working hours`;
+    }
+
+    function updationWorkTimeUnavailableReason(preview) {
+      if (!Object.prototype.hasOwnProperty.call(preview, 'remaining_work_hours_at_submission')) {
+        return 'Backend update required; restart or redeploy the API.';
+      }
+      const reasons = {
+        missing_submission_timestamp: 'Submission time is not recorded.',
+        missing_work_deadline: 'Employee work deadline is not available.',
+        invalid_task_timestamp: 'Task timestamps are invalid.',
+      };
+      return reasons[preview.remaining_work_time_reason] || 'Time balance is unavailable for this task.';
+    }
+
+    /** Existing assigned hours plus the extra hours typed in the updation form. */
     async function refreshUpdationPreview() {
       const task = state.updationTask;
       const finalEl = document.getElementById('updationFinalTarget');
       const infoEl = document.getElementById('updationHoursInfo');
-      const warnEl = document.getElementById('updationTargetWarn');
+      const statusEl = document.getElementById('updationTargetStatus');
+      const timeAtSubmissionEl = document.getElementById('updationTimeAtSubmission');
+      const timeAfterExtraEl = document.getElementById('updationTimeAfterExtra');
       if (!task?.id || !finalEl) return;
       const hours = Math.max(0, Number(document.getElementById('updation-extra-work')?.value) || 0);
       const seq = ++_updationPreviewSeq;
       try {
         const p = await api(`/tasks/${task.id}/updation-preview?extra_hours=${encodeURIComponent(hours)}`);
         if (seq !== _updationPreviewSeq) return;
+        const unavailableReason = updationWorkTimeUnavailableReason(p);
+        if (timeAtSubmissionEl) {
+          timeAtSubmissionEl.textContent = p.remaining_work_hours_at_submission == null
+            ? unavailableReason
+            : formatUpdationWorkTime(p.remaining_work_hours_at_submission);
+        }
+        if (timeAfterExtraEl) {
+          timeAfterExtraEl.textContent = p.timer_hours_after_updation == null
+            ? unavailableReason
+            : `${formatUpdationWorkTime(p.timer_hours_after_updation)} from now`;
+        }
         const currentDue = document.getElementById('updationCurrentDue');
         if (currentDue) {
           currentDue.innerHTML = p.target_date
-            ? `This was your target date: <strong>${escapeHtml(fmtDate(p.target_date))}</strong>`
+            ? `<strong>${escapeHtml(fmtDate(p.target_date))}</strong>`
             : 'This task has no target date yet.';
         }
-        finalEl.textContent = p.final_target ? `Final target: ${fmtDate(p.final_target)}` : 'Final target: —';
+        finalEl.textContent = p.final_target
+          ? `Projected employee due (time left at submission + updation hours): ${fmtDate(p.final_target)}`
+          : `Projected employee due unavailable: ${unavailableReason}`;
         finalEl.style.color = p.exceeds ? '#dc2626' : '';
         finalEl.style.fontWeight = p.exceeds ? '700' : '';
-        if (infoEl) {
-          infoEl.textContent = hours
-            ? `Initial hours ${p.initial_hours}h + ${hours}h extra = ${p.total_hours}h`
-            : `Initial hours: ${p.initial_hours}h`;
+        if (statusEl) {
+          statusEl.textContent = p.timer_hours_after_updation == null
+            ? unavailableReason
+            : !p.target_date
+              ? 'No original target date to compare.'
+              : p.exceeds
+                ? 'Projected employee due exceeds the target date. The date stays unchanged unless you choose a new one.'
+                : 'Projected employee due is within the target date. The date will remain unchanged.';
+          statusEl.style.color = p.timer_hours_after_updation == null
+            ? '#dc2626'
+            : !p.target_date ? '' : p.exceeds ? '#dc2626' : '#15803d';
         }
-        if (warnEl) warnEl.hidden = !p.exceeds;
+        if (infoEl) {
+          if (p.initial_hours == null || p.total_hours == null) {
+            infoEl.textContent = unavailableReason;
+          } else {
+            const overdueNote = p.remaining_work_hours_at_submission < 0
+              ? ` (overdue by ${Math.abs(p.remaining_work_hours_at_submission)}h)`
+              : '';
+            infoEl.textContent =
+              `Time left at verification submission ${p.initial_hours}h${overdueNote} + ${hours}h updation = ${p.total_hours}h timer`;
+          }
+        }
       } catch (err) {
         if (seq !== _updationPreviewSeq) return;
         const currentDue = document.getElementById('updationCurrentDue');
@@ -5728,7 +5936,10 @@ import { supabase } from '../../lib/supabase';
         finalEl.textContent = `Final target unavailable (${err.status ? `HTTP ${err.status}` : err.message || 'error'})`;
         finalEl.style.color = '';
         finalEl.style.fontWeight = '';
-        if (warnEl) warnEl.hidden = true;
+        if (statusEl) {
+          statusEl.textContent = 'Could not check the target date impact.';
+          statusEl.style.color = '#dc2626';
+        }
       }
     }
 
@@ -5741,14 +5952,27 @@ import { supabase } from '../../lib/supabase';
       const modal = document.getElementById('updationModal');
       if (note) note.value = '';
       if (msg) msg.hidden = true;
-      fillDuePrompt('updation', task);
       const currentDue = document.getElementById('updationCurrentDue');
       if (currentDue) currentDue.textContent = 'Loading current target date…';
-      // Empty = keep the current target date
+      const timeAtSubmission = document.getElementById('updationTimeAtSubmission');
+      const timeAfterExtra = document.getElementById('updationTimeAfterExtra');
+      if (timeAtSubmission) timeAtSubmission.textContent = 'Calculating…';
+      if (timeAfterExtra) timeAfterExtra.textContent = 'Calculating…';
+      const changeTarget = document.getElementById('updation-change-target');
+      if (changeTarget) changeTarget.checked = false;
+      const newDueWrap = document.getElementById('updationNewDueWrap');
+      if (newDueWrap) newDueWrap.hidden = true;
       const newDue = document.getElementById('updation-new-due');
       if (newDue) newDue.value = '';
       const extraWork = document.getElementById('updation-extra-work');
       if (extraWork) extraWork.value = '';
+      const hoursInfo = document.getElementById('updationHoursInfo');
+      if (hoursInfo) hoursInfo.textContent = 'Calculating…';
+      const status = document.getElementById('updationTargetStatus');
+      if (status) {
+        status.textContent = 'Calculating…';
+        status.style.color = '';
+      }
       refreshUpdationPreview();
       if (modal) modal.hidden = false;
     }
@@ -5759,14 +5983,30 @@ import { supabase } from '../../lib/supabase';
     }
     document.getElementById('closeUpdationModal')?.addEventListener('click', closeUpdationModal);
     document.getElementById('cancelUpdationModal')?.addEventListener('click', closeUpdationModal);
+    document.getElementById('updation-change-target')?.addEventListener('change', (e) => {
+      const wrap = document.getElementById('updationNewDueWrap');
+      const newDue = document.getElementById('updation-new-due');
+      const enabled = e.currentTarget.checked;
+      if (wrap) wrap.hidden = !enabled;
+      if (!enabled && newDue) newDue.value = '';
+    });
     document.getElementById('updationForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const note = (document.getElementById('updation-note')?.value || '').trim();
       const msgEl = document.getElementById('updationFormMsg');
+      const changeTarget = document.getElementById('updation-change-target')?.checked;
+      const newDue = document.getElementById('updation-new-due')?.value || '';
       if (msgEl) msgEl.hidden = true;
       if (!note) {
         if (msgEl) {
           msgEl.textContent = 'Please write an updation note before sending';
+          msgEl.hidden = false;
+        }
+        return;
+      }
+      if (changeTarget && !newDue) {
+        if (msgEl) {
+          msgEl.textContent = 'Choose a new target date or uncheck Change target date.';
           msgEl.hidden = false;
         }
         return;
@@ -5778,8 +6018,7 @@ import { supabase } from '../../lib/supabase';
             const payload = { note };
             // Extra hours are added to the task's hours; the target date changes only if a new one is given
             payload.extra_work_hours = document.getElementById('updation-extra-work')?.value || '';
-            const newDue = document.getElementById('updation-new-due')?.value || '';
-            if (newDue) payload.new_target_date = datetimeLocalToIso(newDue);
+            if (changeTarget && newDue) payload.new_target_date = newDue;
             return payload;
           })(),
         });
@@ -7422,9 +7661,12 @@ import { supabase } from '../../lib/supabase';
 
     async function toggleEmployeeStatus(emp) {
       try {
-        await api(`/employees/${emp.id}`, { method: 'PATCH', body: { is_active: !emp.is_active } });
-        showToast(`${emp.full_name} marked ${!emp.is_active ? 'active' : 'inactive'} ✅`, 'success');
-        loadEmployees(); refreshEmployeeDropdowns();
+        const nextActive = !emp.is_active;
+        await api(`/employees/${emp.id}`, { method: 'PATCH', body: { is_active: nextActive } });
+        emp.is_active = nextActive;
+        applyEmployeesFilter();
+        refreshEmployeeDropdowns();
+        showToast(`${emp.full_name} marked ${nextActive ? 'active' : 'inactive'} ✅`, 'success');
       } catch (err) { showToast(err.message, 'error'); }
     }
     async function toggleEmployeeVerifier(emp) {
@@ -8884,12 +9126,13 @@ import { supabase } from '../../lib/supabase';
     async function toggleSiteActive(site, btn) {
       const makeActive = site.is_active === false;
       const verb = makeActive ? 'activate' : 'deactivate';
-      if (!makeActive && !confirm(`Make "${site.name}" inactive? It will be hidden from every dropdown until it is made active again.`)) return;
       btn.disabled = true;
       try {
         await api(`/sites/${site.id}`, { method: 'PATCH', body: { is_active: makeActive } });
+        site.is_active = makeActive;
+        applySitesFilter();
+        loadMasterData();
         showToast(makeActive ? 'Site is active again' : 'Site made inactive', 'success');
-        await loadSites(); loadMasterData();
       } catch (err) {
         showToast(err.message || `Could not ${verb} site`, 'error');
         btn.disabled = false;
@@ -9138,12 +9381,13 @@ import { supabase } from '../../lib/supabase';
       const next = client.is_active === false;
       try {
         await api(`/clients/${client.id}`, { method: 'PATCH', body: { is_active: next } });
+        client.is_active = next;
+        applyClientsFilter();
         showToast(
           `${client.full_name} marked ${next ? 'active' : 'inactive'} ✅` +
           (next ? '' : ' — client portal login blocked'),
           'success'
         );
-        loadClients();
       } catch (err) { showToast(err.message, 'error'); }
     }
 
@@ -10402,177 +10646,1129 @@ import { supabase } from '../../lib/supabase';
     // ─── DRAWINGS MODULE ───────────────────────────────────────────────
     // ═══════════════════════════════════════════════════════════════════
 
-    const DRAWING_CATEGORIES = ['Architectural', 'Layout', 'MEP', 'Others', 'Presentation', 'Structural'];
+    const ADD_FOLDER_TYPE_VALUE = '__add_folder_type__';
+    let drawingFolderTypes = [];
 
-    // ─── Add Drawing View ────────────────────────────────────────────────
+    function parseDrawingFolderSelection(files, requireMetadata = true) {
+      const groups = new Map();
+      const parseDate = (value) => {
+        const match = /^(\d{2})[.-](\d{2})[.-](\d{4})$/.exec(value);
+        if (!match) return null;
+        const [, day, month, year] = match;
+        const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+        if (date.toISOString().slice(0, 10) !== `${year}-${month}-${day}`) return null;
+        return `${year}-${month}-${day}`;
+      };
+      const parseSerialDateName = (value, isFileName) => {
+        const name = isFileName ? value.replace(/\.[^.]+$/, '') : value;
+        const match = /^\s*\d+\s*\)\s*(\d{2})\.(\d{2})\.(\d{4})\s*-\s*(.+?)\s*$/.exec(name);
+        if (!match) return null;
+        const date = parseDate(`${match[1]}.${match[2]}.${match[3]}`);
+        if (!date || !match[4]) return null;
+        return { date, subCat1: match[4].trim() };
+      };
+
+      for (const entry of files) {
+        const file = entry.file || entry;
+        const relativePath = String(entry.relativePath || file.webkitRelativePath || '')
+          .replace(/\\/g, '/');
+        const pathParts = String(relativePath || file.name)
+          .replace(/\\/g, '/')
+          .split('/')
+          .filter(Boolean);
+        const folderParts = relativePath ? pathParts.slice(0, -1) : [];
+        let metadata = null;
+
+        const dateIndex = folderParts.findIndex((part) => parseDate(part));
+        if (dateIndex >= 0) {
+          const descendants = folderParts.slice(dateIndex + 1);
+          if (!descendants[0] || descendants.length > 3) {
+            return {
+              error: 'Expected folders in this order: DD.MM.YYYY / Category / Sub Category 1 / Sub Category 2 / files.',
+            };
+          }
+          metadata = {
+            date: parseDate(folderParts[dateIndex]),
+            category: descendants[0],
+            subCat1: descendants[1] || '',
+            subCat2: descendants[2] || '',
+            folderPath: folderParts
+              .slice(0, dateIndex + 1 + descendants.length)
+              .join('/'),
+          };
+        } else {
+          const namedFolderIndex = folderParts.findIndex((part) => parseSerialDateName(part, false));
+          if (namedFolderIndex >= 0) {
+            const parsedName = parseSerialDateName(folderParts[namedFolderIndex], false);
+            const folderPathParts = folderParts.slice(0, namedFolderIndex + 1);
+            if (folderParts[namedFolderIndex + 1]) {
+              folderPathParts.push(folderParts[namedFolderIndex + 1]);
+            }
+            metadata = {
+              ...parsedName,
+              category: folderParts[namedFolderIndex - 1] || null,
+              subCat2: folderParts[namedFolderIndex + 1] || '',
+              folderPath: folderPathParts.join('/'),
+            };
+          } else {
+            const parsedFileName = parseSerialDateName(pathParts[pathParts.length - 1] || '', true);
+            if (parsedFileName) {
+              metadata = {
+                ...parsedFileName,
+                category: folderParts[folderParts.length - 1] || null,
+                subCat2: '',
+                folderPath: folderParts.join('/'),
+              };
+            }
+          }
+        }
+
+        if (!metadata) {
+          if (requireMetadata) {
+            return {
+              error: `Could not detect metadata in "${relativePath || file.name}". Use a parent Category folder and folders named like "02) 23.03.2026-GROUND BEAM PLAN".`,
+            };
+          }
+          return { metadata: null };
+        }
+
+        const key = JSON.stringify([
+          metadata.folderPath,
+          metadata.date,
+          metadata.category,
+          metadata.subCat1,
+          metadata.subCat2,
+        ]);
+        if (!groups.has(key)) {
+          groups.set(key, { ...metadata, files: [], completedChunks: [] });
+        }
+        groups.get(key).files.push(file);
+      }
+
+      const parsedGroups = [...groups.values()].sort((a, b) =>
+        a.folderPath.localeCompare(b.folderPath),
+      );
+      parsedGroups.forEach((group) =>
+        group.files.sort((a, b) => a.name.localeCompare(b.name)),
+      );
+      return {
+        groups: parsedGroups,
+        metadata: parsedGroups.length === 1 ? parsedGroups[0] : null,
+      };
+    }
+
+    function readDroppedEntry(entry, parentPath = '') {
+      return new Promise((resolve, reject) => {
+        if (entry.isFile) {
+          entry.file(
+            (file) => resolve([{ file, relativePath: `${parentPath}${file.name}` }]),
+            reject,
+          );
+          return;
+        }
+        if (!entry.isDirectory) {
+          resolve([]);
+          return;
+        }
+
+        const reader = entry.createReader();
+        const children = [];
+        const readBatch = () => {
+          reader.readEntries(
+            (entries) => {
+              if (entries.length) {
+                children.push(...entries);
+                readBatch();
+                return;
+              }
+              Promise.all(
+                children.map((child) =>
+                  readDroppedEntry(child, `${parentPath}${entry.name}/`),
+                ),
+              )
+                .then((nestedFiles) => resolve(nestedFiles.flat()))
+                .catch(reject);
+            },
+            reject,
+          );
+        };
+        readBatch();
+      });
+    }
+
+    async function readDroppedHandle(handle, parentPath = '') {
+      if (handle.kind === 'file') {
+        const file = await handle.getFile();
+        return [{ file, relativePath: `${parentPath}${handle.name}` }];
+      }
+      if (handle.kind !== 'directory') return [];
+
+      const files = [];
+      for await (const [, child] of handle.entries()) {
+        files.push(...await readDroppedHandle(child, `${parentPath}${handle.name}/`));
+      }
+      return files;
+    }
+
+    // ─── Upload Files View ──────────────────────────────────────────────
     function renderDrawingAddView() {
       const view = document.getElementById('view-drawings-add');
       if (!view) return;
-
-      // Load projects for dropdown
-      api('/master/projects').then(projects => {
-        const projSel = view.querySelector('#drw-project');
-        if (projSel) fillSelect(projSel, projects || [], { placeholder: '-- Select Project --' });
-      }).catch(() => { });
-
-      // Load verifiers/heads for dropdown
-      api('/master/verifiers').then(users => {
-        const headSel = view.querySelector('#drw-head');
-        if (headSel) fillSelect(headSel, users || [], { placeholder: '-- Select Head --', labelKey: 'full_name' });
-      }).catch(() => { });
-
-      // Category change → update subcategory
-      const catSel = view.querySelector('#drw-category');
-      const sub1Sel = view.querySelector('#drw-sub1');
-      if (catSel && sub1Sel) {
-        catSel.addEventListener('change', () => {
-          sub1Sel.innerHTML = '<option value="">-- Select Sub Category --</option>';
-        });
-      }
 
       const form = view.querySelector('#drawingForm');
       const msgEl = view.querySelector('#drawingFormMsg');
       if (!form) return;
 
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        msgEl.hidden = true;
+      const typeSel = view.querySelector('#drw-folder-type');
+      const projectSel = view.querySelector('#drw-project');
+      const fileInput = view.querySelector('#drw-files');
+      const fileHint = view.querySelector('#drw-file-upload-hint');
+      const folderInput = view.querySelector('#drw-folder-input');
+      const folderPicker = view.querySelector('#drw-folder-picker');
+      const folderUploadBtn = view.querySelector('#drw-folder-upload-btn');
+      const folderStatus = view.querySelector('#drw-folder-status');
+      const batchModal = view.querySelector('#drw-batch-modal');
+      const batchList = view.querySelector('#drw-batch-list');
+      const batchSummary = view.querySelector('#drw-batch-summary');
+      const batchProgress = view.querySelector('#drw-batch-progress');
+      const batchCloseBtn = view.querySelector('#drw-batch-close');
+      const batchCancelBtn = view.querySelector('#drw-batch-cancel');
+      const batchUploadBtn = view.querySelector('#drw-batch-upload');
+      const dropZone = view.querySelector('#drw-file-upload-box');
+      const newTypeWrap = view.querySelector('#drw-new-folder-type-wrap');
+      const newTypeInput = view.querySelector('#drw-new-folder-type');
+      const addTypeBtn = view.querySelector('#drw-add-folder-type');
+      const cancelTypeBtn = view.querySelector('#drw-cancel-folder-type');
+      const drawingSubmitBtn = view.querySelector('#drawingSubmitBtn');
+      let selectedFolderFiles = null;
+      let selectedDrawingBatches = null;
+      let batchStatusEls = [];
+      let batchUploadInProgress = false;
 
-        const project_id = view.querySelector('#drw-project').value;
-        const category = view.querySelector('#drw-category').value;
-        const sub_cat_1 = view.querySelector('#drw-sub1').value;
-        const sub_cat_2 = view.querySelector('#drw-sub2').value;
-        const sub_cat_3 = view.querySelector('#drw-sub3').value;
-        const drawing_date = view.querySelector('#drw-date').value;
-        const head_id = view.querySelector('#drw-head').value;
-        const revision = view.querySelector('#drw-revision').value || 'R0';
-        const remarks = view.querySelector('#drw-remarks').value;
-        const fileInput = view.querySelector('#drw-files');
+      const setFolderStatus = (message, isError = false) => {
+        if (!folderStatus) return;
+        folderStatus.textContent = message;
+        folderStatus.classList.toggle('is-error', isError);
+      };
 
-        if (!project_id || !category || !drawing_date || !head_id) {
-          msgEl.textContent = 'Please fill in all required fields';
-          msgEl.hidden = false;
+      const showDrawingSavePopup = (message) => {
+        let popup = document.getElementById('drawing-save-popup');
+        if (!popup) {
+          popup = document.createElement('div');
+          popup.id = 'drawing-save-popup';
+          popup.setAttribute('role', 'status');
+          popup.setAttribute('aria-live', 'polite');
+          document.body.appendChild(popup);
+        }
+        popup.className = 'drawing-save-popup';
+        popup.textContent = message;
+        popup.hidden = false;
+        clearTimeout(popup._hideTimer);
+        popup._hideTimer = window.setTimeout(() => {
+          popup.hidden = true;
+        }, 5000);
+      };
+
+      const applyFolderMetadata = (metadata, fileCount, source) => {
+        if (metadata.category) {
+          const categorySelect = view.querySelector('#drw-category');
+          const match = Array.from(categorySelect.options).find(
+            (option) =>
+              option.value.trim().toLowerCase() === metadata.category.toLowerCase() ||
+              option.textContent.trim().toLowerCase() === metadata.category.toLowerCase(),
+          );
+          if (match) {
+            categorySelect.value = match.value;
+          } else {
+            const option = new Option(metadata.category, metadata.category);
+            categorySelect.add(option);
+            categorySelect.value = option.value;
+          }
+        }
+        view.querySelector('#drw-sub1').value = metadata.subCat1;
+        view.querySelector('#drw-sub2').value = metadata.subCat2;
+        view.querySelector('#drw-date').value = metadata.date;
+
+        const categoryMessage = metadata.category
+          ? `Category: ${metadata.category}`
+          : 'Category is not in the folder name; select it manually.';
+        setFolderStatus(
+          `Detected from ${source}: ${metadata.date} · ${metadata.subCat1} · ${categoryMessage} · ${fileCount} file${fileCount === 1 ? '' : 's'}. Review fields before uploading.`,
+        );
+      };
+
+      const setBatchProgress = (message) => {
+        if (batchProgress) batchProgress.textContent = message;
+      };
+
+      const setBatchGroupStatus = (index, message) => {
+        const status = batchStatusEls[index];
+        if (status) status.textContent = message;
+      };
+
+      const openBatchPreview = (groups) => {
+        if (!groups.length) {
+          setFolderStatus('No uploadable folders were found.', true);
           return;
         }
+        selectedDrawingBatches = groups;
+        selectedFolderFiles = groups.flatMap((group) => group.files);
+        const fileCount = selectedFolderFiles.length;
+        const firstGroup = groups[0];
+        const fallbackCategory = view.querySelector('#drw-category').value;
+        groups.forEach((group) => {
+          if (!group.category && fallbackCategory) group.category = fallbackCategory;
+        });
+        if (firstGroup) {
+          applyFolderMetadata(firstGroup, fileCount, 'folder names');
+          setFolderStatus(
+            `${groups.length} folder${groups.length === 1 ? '' : 's'} · ${fileCount} files selected. Review the folder list in the popup before uploading.`,
+          );
+        }
+
+        if (!batchModal || !batchList) return;
+        batchList.replaceChildren();
+        batchStatusEls = [];
+        groups.forEach((group, index) => {
+          const details = document.createElement('details');
+          details.className = 'drw-batch-folder';
+          details.open = true;
+
+          const summary = document.createElement('summary');
+          const folderName = document.createElement('span');
+          folderName.className = 'drw-batch-folder-name';
+          folderName.textContent = group.folderPath || `Folder ${index + 1}`;
+          const fileCountLabel = document.createElement('span');
+          fileCountLabel.className = 'drw-batch-folder-count';
+          fileCountLabel.textContent = `${group.files.length} file${group.files.length === 1 ? '' : 's'}`;
+          summary.append(folderName, fileCountLabel);
+          details.appendChild(summary);
+
+          const metadata = document.createElement('p');
+          metadata.className = 'drw-batch-folder-meta';
+          metadata.textContent = [
+            group.date,
+            group.category || 'Category not detected',
+            group.subCat1,
+            group.subCat2,
+          ].filter(Boolean).join(' · ');
+          details.appendChild(metadata);
+
+          const status = document.createElement('p');
+          status.className = 'drw-batch-folder-status';
+          status.textContent = 'Ready to upload';
+          batchStatusEls.push(status);
+          details.appendChild(status);
+
+          const fileList = document.createElement('ul');
+          fileList.className = 'drw-batch-file-list';
+          group.files.forEach((file) => {
+            const item = document.createElement('li');
+            item.textContent = file.name;
+            fileList.appendChild(item);
+          });
+          details.appendChild(fileList);
+          batchList.appendChild(details);
+        });
+        if (batchSummary) {
+          batchSummary.textContent =
+            `${groups.length} folder${groups.length === 1 ? '' : 's'} selected · ${fileCount} file${fileCount === 1 ? '' : 's'} total`;
+        }
+        setBatchProgress('');
+        batchModal.hidden = false;
+        updateFolderMode();
+      };
+
+      const getDrawingStoragePath = (siteName, drawingDate, category, fileName) => {
+        const [year, month, day] = String(drawingDate || '').split('-');
+        if (!year || !month || !day) throw new Error('Please select a valid drawing date.');
+        const site = String(siteName || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 63) || 'site';
+        const safeCategory = String(category || 'Uncategorised')
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]+/g, '_')
+          .replace(/^_+|_+$/g, '') || 'files';
+        const safeName = String(fileName || 'file').replace(/[^a-zA-Z0-9_.-]/g, '_');
+        return sanitizeStorageKey(
+          `${site}/drawings/${year}/${month}/${day}/${safeCategory}/${safeName}`,
+        );
+      };
+
+      const uploadDrawingFiles = async ({
+        projectId,
+        siteName,
+        category,
+        subCat1,
+        subCat2,
+        subCat3 = '',
+        drawingDate,
+        headId,
+        revision,
+        remarks,
+        files,
+        uploadState,
+        onFileUploading,
+        onFileUploaded,
+        onSavingRecord,
+        onRecordCreated,
+      }) => {
+        uploadState.uploadedPaths ||= [];
+        const uploaded = new Set(uploadState.uploadedPaths);
+        for (const file of files) {
+          const path = getDrawingStoragePath(siteName, drawingDate, category, file.name);
+          if (uploaded.has(path)) continue;
+          if (onFileUploading) onFileUploading(file);
+          await uploadViaApi({
+            path,
+            blob: file,
+            contentType: file.type || 'application/octet-stream',
+            bucket: 'site-files',
+          });
+          uploaded.add(path);
+          uploadState.uploadedPaths.push(path);
+          if (onFileUploaded) onFileUploaded(file);
+        }
+
+        if (uploadState.recordCreated) return;
+        if (onSavingRecord) onSavingRecord();
+        await api('/drawings/commit', {
+          method: 'POST',
+          body: {
+            project_id: projectId,
+            category,
+            sub_cat_1: subCat1 || '',
+            sub_cat_2: subCat2 || '',
+            sub_cat_3: subCat3 || '',
+            drawing_date: drawingDate,
+            head_id: headId,
+            revision: revision || 'R0',
+            remarks: remarks || '',
+            file_paths: uploadState.uploadedPaths,
+          },
+        });
+        uploadState.recordCreated = true;
+        if (onRecordCreated) onRecordCreated();
+      };
+
+      const uploadDrawingBatches = async (projectId, siteName) => {
+        if (!selectedDrawingBatches?.length) return false;
+        const headId = view.querySelector('#drw-head').value;
+        if (!headId) {
+          msgEl.textContent = 'Please select a head / reviewer before uploading.';
+          msgEl.hidden = false;
+          return true;
+        }
+
+        const revision = view.querySelector('#drw-revision').value || 'R0';
+        const remarks = view.querySelector('#drw-remarks').value;
+        const totalOperations = selectedDrawingBatches.reduce(
+          (total, group) => total + group.files.length + 1,
+          0,
+        );
+        let completedOperations = selectedDrawingBatches.reduce(
+          (total, group) => total + (group.uploadedPaths || []).length + (group.recordCreated ? 1 : 0),
+          0,
+        );
+        let currentGroupIndex = 0;
+        batchUploadInProgress = true;
+        if (batchUploadBtn) batchUploadBtn.disabled = true;
+        if (batchCloseBtn) batchCloseBtn.disabled = true;
+        if (batchCancelBtn) batchCancelBtn.disabled = true;
+        if (drawingSubmitBtn) drawingSubmitBtn.disabled = true;
 
         try {
-          const fd = new FormData();
-          fd.append('project_id', project_id);
-          fd.append('category', category);
-          fd.append('sub_cat_1', sub_cat_1);
-          fd.append('sub_cat_2', sub_cat_2);
-          fd.append('sub_cat_3', sub_cat_3);
-          fd.append('drawing_date', drawing_date);
-          fd.append('head_id', head_id);
-          fd.append('revision', revision);
-          fd.append('remarks', remarks);
-          if (fileInput.files.length > 0) {
-            Array.from(fileInput.files).forEach(f => fd.append('files', f));
+          for (let groupIndex = 0; groupIndex < selectedDrawingBatches.length; groupIndex++) {
+            currentGroupIndex = groupIndex;
+            const group = selectedDrawingBatches[groupIndex];
+            group.uploadedPaths ||= [];
+            await uploadDrawingFiles({
+              projectId,
+              siteName,
+              category: group.category || view.querySelector('#drw-category').value,
+              subCat1: group.subCat1,
+              subCat2: group.subCat2,
+              drawingDate: group.date,
+              headId,
+              revision,
+              remarks,
+              files: group.files,
+              uploadState: group,
+              onFileUploading: (file) => {
+                setBatchGroupStatus(groupIndex, `Uploading ${file.name}`);
+                setBatchProgress(
+                  `Uploading folder ${groupIndex + 1} of ${selectedDrawingBatches.length} · file ${completedOperations + 1} of ${totalOperations}`,
+                );
+              },
+              onFileUploaded: () => { completedOperations++; },
+              onSavingRecord: () => {
+                setBatchGroupStatus(groupIndex, 'Saving drawing record…');
+                setBatchProgress(
+                  `Saving folder ${groupIndex + 1} of ${selectedDrawingBatches.length} · ${completedOperations + 1} of ${totalOperations}`,
+                );
+              },
+              onRecordCreated: () => { completedOperations++; },
+            });
+            setBatchGroupStatus(groupIndex, `Uploaded ${group.files.length} file${group.files.length === 1 ? '' : 's'}`);
           }
 
-          await api('/drawings', { method: 'POST', body: fd, isForm: true });
-          showToast('Drawing saved ✅', 'success');
-          form.reset();
-        } catch (err) {
-          msgEl.textContent = err.message || 'Failed to save drawing';
-          msgEl.hidden = false;
+          const totalFiles = selectedDrawingBatches.reduce(
+            (total, group) => total + group.files.length,
+            0,
+          );
+          batchModal.hidden = true;
+          fileInput.value = '';
+          folderInput.value = '';
+          selectedFolderFiles = null;
+          selectedDrawingBatches = null;
+          setFolderStatus('');
+          showDrawingSavePopup(
+            `Drawing saved ✅ · ${totalFiles} file${totalFiles === 1 ? '' : 's'} uploaded`,
+          );
+          return true;
+        } catch (error) {
+          setBatchGroupStatus(currentGroupIndex, 'Upload failed; retry to continue.');
+          setBatchProgress(
+            `Upload stopped: ${error?.message || 'upload failed'}. Uploaded files are retained; retry to continue.`,
+          );
+          throw error;
+        } finally {
+          batchUploadInProgress = false;
+          if (batchUploadBtn) batchUploadBtn.disabled = false;
+          if (batchCloseBtn) batchCloseBtn.disabled = false;
+          if (batchCancelBtn) batchCancelBtn.disabled = false;
+          updateFolderMode();
         }
+      };
+
+      const updateFolderMode = () => {
+        const selected = drawingFolderTypes.find((type) => type.id === typeSel.value);
+        const isDrawing = String(selected?.name || '').trim().toLowerCase() === 'drawing';
+        const showFiles = !!selected;
+        const toggle = (id, visible) => {
+          const el = view.querySelector(`#${id}`);
+          if (el) el.hidden = !visible;
+        };
+        toggle('drw-drawing-category-section', isDrawing);
+        toggle('drw-drawing-date-field', isDrawing);
+        toggle('drw-document-date-field', showFiles && !isDrawing);
+        toggle('drw-drawing-head-field', isDrawing);
+        toggle('drw-remarks-field', isDrawing);
+        toggle('drw-document-info-field', showFiles && !isDrawing);
+        toggle('drw-revision-field', isDrawing);
+        toggle('drw-files-field', showFiles);
+        if (folderPicker) folderPicker.hidden = !isDrawing;
+        if (!isDrawing && selectedFolderFiles) {
+          selectedFolderFiles = null;
+          selectedDrawingBatches = null;
+          folderInput.value = '';
+          if (batchModal) batchModal.hidden = true;
+          setFolderStatus('');
+        }
+
+        const projectLabel = view.querySelector('#drw-project-label-text');
+        if (projectLabel) projectLabel.textContent = isDrawing ? 'Project Name' : 'Site Name';
+        const fileLabel = view.querySelector('#drw-files-label');
+        if (fileLabel) fileLabel.textContent = isDrawing ? 'Upload Drawing File(s)' : 'Upload File(s)';
+        if (fileHint) {
+          fileHint.textContent = isDrawing
+            ? 'Drag files or a Category folder here, or browse below to auto-fill drawing details.'
+            : 'Drag and drop files here, or choose files using the file picker.';
+        }
+        const filesHelp = view.querySelector('#drw-files-help');
+        if (filesHelp) {
+          filesHelp.textContent = isDrawing
+            ? 'Any file type is supported. Large files upload directly to storage. Select a Category folder containing dated folders; files are previewed by folder.'
+            : 'Uploaded files and info will be available in the client portal for this site.';
+        }
+        fileInput.accept = '';
+        fileInput.required = showFiles && !isDrawing;
+        view.querySelector('#drw-category').required = isDrawing;
+        view.querySelector('#drw-date').required = isDrawing;
+        view.querySelector('#drw-document-date').required = showFiles && !isDrawing;
+        view.querySelector('#drw-head').required = isDrawing;
+        const additionalLabel = view.querySelector('#drw-additional-label');
+        if (additionalLabel) additionalLabel.textContent = isDrawing ? 'Additional Info' : 'File Details';
+        if (drawingSubmitBtn) {
+          drawingSubmitBtn.textContent = isDrawing ? '💾 Save Drawing' : 'Upload Files';
+          drawingSubmitBtn.disabled =
+            !showFiles ||
+            (isDrawing &&
+              !selectedDrawingBatches?.length &&
+              !fileInput.files?.length);
+        }
+      };
+
+      api('/master/projects').then(projects => {
+        if (projectSel) fillSelect(projectSel, projects || [], { placeholder: '-- Select Site --' });
+      }).catch(() => { });
+
+      api('/master/verifiers').then(users => {
+        const headSel = view.querySelector('#drw-head');
+        if (headSel) fillSelect(headSel, users || [], { placeholder: '-- Select Head --', labelKey: 'full_name' });
+      }).catch(() => { });
+
+      api('/drawings/folder-types').then((types) => {
+        drawingFolderTypes = Array.isArray(types) ? types : [];
+        fillSelect(typeSel, drawingFolderTypes, {
+          placeholder: '-- Select Folder Type --',
+          extraOption: { value: ADD_FOLDER_TYPE_VALUE, label: '+ Add new folder type…' },
+        });
+        updateFolderMode();
+      }).catch((err) => {
+        msgEl.textContent = err.message || 'Could not load folder types';
+        msgEl.hidden = false;
       });
 
-      // Reset button
-      const resetBtn = view.querySelector('#drawingResetBtn');
-      if (resetBtn) resetBtn.addEventListener('click', () => { form.reset(); msgEl.hidden = true; });
-    }
+      if (form.dataset.tfDrawingBound !== '1') {
+        form.dataset.tfDrawingBound = '1';
+        const closeBatchPreview = () => {
+          if (!batchUploadInProgress && batchModal) batchModal.hidden = true;
+        };
+        batchCloseBtn?.addEventListener('click', closeBatchPreview);
+        batchCancelBtn?.addEventListener('click', closeBatchPreview);
+        batchModal?.addEventListener('click', (event) => {
+          if (event.target === batchModal) closeBatchPreview();
+        });
+        batchUploadBtn?.addEventListener('click', () => {
+          if (!form.reportValidity()) return;
+          form.requestSubmit();
+        });
+        if (dropZone) {
+          const clearDragState = () => dropZone.classList.remove('is-drag-over');
+          dropZone.addEventListener('dragenter', (event) => {
+            event.preventDefault();
+            dropZone.classList.add('is-drag-over');
+          });
+          dropZone.addEventListener('dragover', (event) => {
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+            dropZone.classList.add('is-drag-over');
+          });
+          dropZone.addEventListener('dragleave', (event) => {
+            if (!dropZone.contains(event.relatedTarget)) clearDragState();
+          });
+          dropZone.addEventListener('drop', async (event) => {
+            event.preventDefault();
+            clearDragState();
+            const dataTransfer = event.dataTransfer;
+            const items = Array.from(dataTransfer?.items || []);
+            const entries = items
+              .map((item) => item.webkitGetAsEntry?.())
+              .filter(Boolean);
+            const directoryEntries = entries.filter((entry) => entry.isDirectory);
+            const directoryHandles = [];
+            let handleError = null;
+            if (!directoryEntries.length) {
+              for (const item of items) {
+                if (typeof item.getAsFileSystemHandle !== 'function') continue;
+                try {
+                  const handle = await item.getAsFileSystemHandle();
+                  if (handle?.kind === 'directory') directoryHandles.push(handle);
+                } catch (error) {
+                  handleError = error;
+                  console.error('Could not inspect dropped drawing item:', error);
+                }
+              }
+            }
 
-    // ─── All Drawings View ───────────────────────────────────────────────
-    let allDrawingsCache = [];
+            if (directoryEntries.length || directoryHandles.length) {
+              const selectedType = drawingFolderTypes.find((type) => type.id === typeSel.value);
+              if (String(selectedType?.name || '').trim().toLowerCase() !== 'drawing') {
+                setFolderStatus('Folder drag-and-drop is available for Drawing uploads.', true);
+                return;
+              }
+              selectedFolderFiles = null;
+              selectedDrawingBatches = null;
+              fileInput.value = '';
+              folderInput.value = '';
+              updateFolderMode();
+              setFolderStatus('Reading dropped folder…');
+              try {
+                const nestedFiles = (await Promise.all(
+                  directoryEntries.map((entry) => readDroppedEntry(entry))
+                    .concat(directoryHandles.map((handle) => readDroppedHandle(handle))),
+                )).flat();
+                if (!nestedFiles.length) {
+                  setFolderStatus('The dropped folder contains no files.', true);
+                  updateFolderMode();
+                  return;
+                }
+                const result = parseDrawingFolderSelection(
+                  nestedFiles.map(({ file, relativePath }) => ({
+                    file,
+                    name: file.name,
+                    relativePath,
+                  })),
+                );
+                if (result.error) {
+                  setFolderStatus(result.error, true);
+                  updateFolderMode();
+                  return;
+                }
+                selectedFolderFiles = nestedFiles.map(({ file }) => file);
+                openBatchPreview(result.groups);
+              } catch (error) {
+                console.error('Could not read dropped drawing folder:', error);
+                setFolderStatus(
+                  error?.message || 'Could not read the dropped folder. Try the folder picker instead.',
+                  true,
+                );
+                updateFolderMode();
+              }
+              return;
+            }
 
-    async function loadAllDrawings() {
-      const view = document.getElementById('view-drawings-all');
-      if (!view) return;
-      const tbody = view.querySelector('#drawingsTableBody');
-      tbody.innerHTML = `<tr><td colspan="11" class="empty-state">Loading drawings…</td></tr>`;
-
-      try {
-        allDrawingsCache = await api('/drawings');
-        // Populate project filter
-        const filterSel = view.querySelector('#drwFilterProject');
-        if (filterSel) {
-          const projects = [...new Map(allDrawingsCache.map(d => [d.project?.id, d.project?.name])).entries()]
-            .filter(([id]) => id).sort((a, b) => a[1].localeCompare(b[1]));
-          filterSel.innerHTML = '<option value="">All Projects</option>';
-          projects.forEach(([id, name]) => {
-            const opt = document.createElement('option');
-            opt.value = id; opt.textContent = name;
-            filterSel.appendChild(opt);
+            const droppedFiles = Array.from(dataTransfer?.files || []);
+            if (!droppedFiles.length) {
+              const details = handleError?.message ? ` ${handleError.message}` : '';
+              setFolderStatus(
+                `Could not read the dropped folder. Try Choose Category Folder (Auto-fill) instead.${details}`,
+                true,
+              );
+              return;
+            }
+            selectedFolderFiles = null;
+            selectedDrawingBatches = null;
+            folderInput.value = '';
+            setFolderStatus('');
+            const transfer = new DataTransfer();
+            [...Array.from(fileInput.files || []), ...droppedFiles]
+              .forEach((file) => transfer.items.add(file));
+            fileInput.files = transfer.files;
+            fileInput.dispatchEvent(new Event('change', { bubbles: true }));
           });
         }
-        renderDrawingsTable(allDrawingsCache);
-      } catch (err) {
-        tbody.innerHTML = `<tr><td colspan="11" class="empty-state">Failed to load drawings</td></tr>`;
-        showToast(err.message, 'error');
+        folderInput.setAttribute('webkitdirectory', '');
+        folderInput.setAttribute('directory', '');
+        folderUploadBtn.addEventListener('click', () => folderInput.click());
+        folderInput.addEventListener('change', () => {
+          const files = Array.from(folderInput.files || []);
+          if (!files.length) return;
+          folderInput.value = '';
+          selectedFolderFiles = null;
+          selectedDrawingBatches = null;
+          fileInput.value = '';
+
+          const result = parseDrawingFolderSelection(files);
+          if (result.error) {
+            setFolderStatus(result.error, true);
+            updateFolderMode();
+            return;
+          }
+
+          selectedFolderFiles = files;
+          openBatchPreview(result.groups);
+        });
+        fileInput.addEventListener('change', () => {
+          selectedFolderFiles = null;
+          selectedDrawingBatches = null;
+          if (batchModal) batchModal.hidden = true;
+          folderInput.value = '';
+          const files = Array.from(fileInput.files || []);
+          if (!files.length) {
+            setFolderStatus('');
+            updateFolderMode();
+            return;
+          }
+          const result = parseDrawingFolderSelection(files, false);
+          if (result.error) {
+            fileInput.value = '';
+            setFolderStatus(result.error, true);
+            updateFolderMode();
+            return;
+          }
+          if (result.groups?.length > 1) {
+            fileInput.value = '';
+            setFolderStatus('Choose the parent Category folder to upload multiple dated folders together.', true);
+            updateFolderMode();
+            return;
+          }
+          if (result.metadata) {
+            applyFolderMetadata(result.metadata, files.length, 'file name');
+          } else {
+            setFolderStatus('No folder metadata detected. Fill the drawing fields manually.');
+          }
+          updateFolderMode();
+        });
+        typeSel.addEventListener('change', () => {
+          if (typeSel.value === ADD_FOLDER_TYPE_VALUE) {
+            typeSel.value = '';
+            newTypeWrap.hidden = false;
+            newTypeInput.focus();
+          }
+          updateFolderMode();
+        });
+
+        addTypeBtn.addEventListener('click', async () => {
+          const name = newTypeInput.value.trim();
+          if (!name) {
+            msgEl.textContent = 'Enter a folder type name';
+            msgEl.hidden = false;
+            return;
+          }
+          addTypeBtn.disabled = true;
+          msgEl.hidden = true;
+          try {
+            const created = await api('/drawings/folder-types', {
+              method: 'POST',
+              body: { name },
+            });
+            drawingFolderTypes = [...drawingFolderTypes, created];
+            fillSelect(typeSel, drawingFolderTypes, {
+              placeholder: '-- Select Folder Type --',
+              extraOption: { value: ADD_FOLDER_TYPE_VALUE, label: '+ Add new folder type…' },
+            });
+            typeSel.value = created.id;
+            newTypeInput.value = '';
+            newTypeWrap.hidden = true;
+            updateFolderMode();
+          } catch (err) {
+            msgEl.textContent = err.message || 'Could not add folder type';
+            msgEl.hidden = false;
+          } finally {
+            addTypeBtn.disabled = false;
+          }
+        });
+
+        cancelTypeBtn.addEventListener('click', () => {
+          newTypeInput.value = '';
+          newTypeWrap.hidden = true;
+          typeSel.value = '';
+          updateFolderMode();
+        });
+
+        typeSel.addEventListener('change', updateFolderMode);
+        const resetBtn = view.querySelector('#drawingResetBtn');
+        if (resetBtn) resetBtn.addEventListener('click', () => {
+          form.reset();
+          selectedFolderFiles = null;
+          selectedDrawingBatches = null;
+          folderInput.value = '';
+          if (batchModal) batchModal.hidden = true;
+          setFolderStatus('');
+          newTypeWrap.hidden = true;
+          msgEl.hidden = true;
+          updateFolderMode();
+        });
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          msgEl.hidden = true;
+
+          const folderType = drawingFolderTypes.find((type) => type.id === typeSel.value);
+          const project_id = projectSel.value;
+          const siteName = projectSel.selectedOptions[0]?.textContent.trim() || '';
+          if (!folderType || !project_id) {
+            msgEl.textContent = 'Please select a folder type and site';
+            msgEl.hidden = false;
+            return;
+          }
+
+          const isDrawing = folderType.name.trim().toLowerCase() === 'drawing';
+          try {
+            if (isDrawing && selectedDrawingBatches?.length) {
+              const handled = await uploadDrawingBatches(project_id, siteName);
+              if (handled) return;
+            }
+            const fd = new FormData();
+            if (isDrawing) {
+              const files = selectedFolderFiles || Array.from(fileInput.files || []);
+              if (!files.length) {
+                msgEl.textContent = 'Select at least one drawing file before uploading.';
+                msgEl.hidden = false;
+                return;
+              }
+              fd.append('project_id', project_id);
+              fd.append('category', view.querySelector('#drw-category').value);
+              fd.append('sub_cat_1', view.querySelector('#drw-sub1').value);
+              fd.append('sub_cat_2', view.querySelector('#drw-sub2').value);
+              fd.append('sub_cat_3', view.querySelector('#drw-sub3').value);
+              fd.append('drawing_date', view.querySelector('#drw-date').value);
+              fd.append('head_id', view.querySelector('#drw-head').value);
+              fd.append('revision', view.querySelector('#drw-revision').value || 'R0');
+              fd.append('remarks', view.querySelector('#drw-remarks').value);
+              await uploadDrawingFiles({
+                projectId: project_id,
+                siteName,
+                category: view.querySelector('#drw-category').value,
+                subCat1: view.querySelector('#drw-sub1').value,
+                subCat2: view.querySelector('#drw-sub2').value,
+                subCat3: view.querySelector('#drw-sub3').value,
+                drawingDate: view.querySelector('#drw-date').value,
+                headId: view.querySelector('#drw-head').value,
+                revision: view.querySelector('#drw-revision').value || 'R0',
+                remarks: view.querySelector('#drw-remarks').value,
+                files,
+                uploadState: {},
+              });
+              showDrawingSavePopup('Drawing saved ✅');
+            } else {
+              const documentDate = view.querySelector('#drw-document-date').value;
+              if (!documentDate) {
+                msgEl.textContent = 'Please select the date received';
+                msgEl.hidden = false;
+                return;
+              }
+              fd.append('site_name', siteName);
+              fd.append('folder_type_id', folderType.id);
+              fd.append('document_date', documentDate);
+              fd.append('info', view.querySelector('#drw-document-info').value);
+              Array.from(fileInput.files || []).forEach((file) => fd.append('files', file));
+              await api('/drawings/site-documents', { method: 'POST', body: fd, isForm: true });
+              showToast(`${folderType.name} files uploaded ✅`, 'success');
+            }
+            fileInput.value = '';
+            folderInput.value = '';
+            selectedFolderFiles = null;
+            selectedDrawingBatches = null;
+            setFolderStatus('');
+            updateFolderMode();
+          } catch (err) {
+            msgEl.textContent = err.message || 'Failed to upload files';
+            msgEl.hidden = false;
+          }
+        });
       }
+
+      updateFolderMode();
     }
 
-    function renderDrawingsTable(drawings) {
-      const view = document.getElementById('view-drawings-all');
-      const tbody = view.querySelector('#drawingsTableBody');
-      const countEl = view.querySelector('#drawingsCount');
-      if (countEl) countEl.textContent = `${drawings.length} total`;
+    // ─── All Files View ──────────────────────────────────────────────────
+    let allFilesCache = [];
 
-      if (!drawings.length) {
-        tbody.innerHTML = `<tr><td colspan="11" class="empty-state"><span class="emoji">📐</span>No drawings found</td></tr>`;
-        return;
+    function normalizeAllFileUrls(raw) {
+      let files = raw;
+      if (typeof files === 'string') {
+        try { files = JSON.parse(files); } catch { files = [files]; }
       }
-      tbody.innerHTML = '';
-      drawings.forEach((d, i) => {
-        const tr = document.createElement('tr');
-        const fileUrls = Array.isArray(d.file_urls) ? d.file_urls : (d.file_url ? [d.file_url] : []);
-        const previewHtml = fileUrls.length
-          ? fileUrls.map(u => `<a href="${escapeHtml(u)}" target="_blank" class="media-link drw-view-btn">View</a>`).join(' ')
-          : `<span class="media-none">—</span>`;
+      if (!Array.isArray(files)) files = files ? [files] : [];
+      const seen = new Set();
+      return files.map((file, index) => {
+        const url = typeof file === 'string' ? file : file?.url || file?.publicUrl || file?.public_url;
+        if (!url) return null;
+        const name = typeof file === 'string'
+          ? file.split('/').pop()?.replace(/^\d+[-_]/, '') || `File ${index + 1}`
+          : file.name || `File ${index + 1}`;
+        const key = String(name).trim().toLowerCase();
+        if (seen.has(key)) return null;
+        seen.add(key);
+        return { url, name };
+      }).filter(Boolean);
+    }
 
-        tr.innerHTML = `
-          <td><span class="sr-number">${i + 1}</span></td>
-          <td><strong style="font-weight:600">${escapeHtml(d.project?.name ?? '—')}</strong></td>
-          <td><span class="ticket-category-chip">${escapeHtml(d.category ?? '—')}</span></td>
-          <td>${escapeHtml(d.sub_cat_1 || '—')}</td>
-          <td>${escapeHtml(d.sub_cat_2 || '—')}</td>
-          <td>${escapeHtml(d.sub_cat_3 || '—')}</td>
-          <td style="white-space:nowrap">${d.drawing_date ? fmtDate(d.drawing_date) : '—'}</td>
-          <td>${escapeHtml(d.head_user?.full_name ?? '—')}</td>
-          <td><span class="pill pill-Pending" style="font-size:0.72rem;padding:2px 8px">${escapeHtml(d.revision ?? 'R0')}</span></td>
-          <td style="font-size:0.8rem">${escapeHtml(d.remarks || '—')}</td>
-          <td style="text-align:center">${previewHtml}</td>
-          <td>${escapeHtml(d.added_by_user?.full_name ?? '—')}</td>
-          <td class="row-actions"><button class="action-btn action-delete drw-delete-btn" data-id="${d.id}">🗑 Delete</button></td>
-        `;
-        tbody.appendChild(tr);
-      });
-
-      // Delete listeners
-      tbody.querySelectorAll('.drw-delete-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          if (!confirm('Delete this drawing?')) return;
-          try {
-            await api(`/drawings/${btn.dataset.id}`, { method: 'DELETE' });
-            showToast('Drawing deleted', 'success');
-            loadAllDrawings();
-          } catch (err) { showToast(err.message, 'error'); }
+    function removeDuplicateFileRecords(records) {
+      const unique = new Map();
+      records.forEach((record) => {
+        const dateKey = String(record.date || '').slice(0, 10);
+        const attachmentKey = record.files
+          .map((file) => file.name.trim().toLowerCase())
+          .sort()
+          .join('|');
+        const key = [
+          record.recordType,
+          record.siteName.trim().toLowerCase(),
+          record.folderType.trim().toLowerCase(),
+          dateKey,
+          record.info.trim().toLowerCase(),
+          record.detail.trim().toLowerCase(),
+          record.uploadedBy.trim().toLowerCase(),
+          attachmentKey,
+        ].join('::');
+        const existing = unique.get(key);
+        if (!existing) {
+          record.recordIds = [record.id];
+          unique.set(key, record);
+          return;
+        }
+        existing.recordIds.push(record.id);
+        const knownFiles = new Set(existing.files.map((file) => file.name.trim().toLowerCase()));
+        record.files.forEach((file) => {
+          const fileKey = file.name.trim().toLowerCase();
+          if (!knownFiles.has(fileKey)) {
+            knownFiles.add(fileKey);
+            existing.files.push(file);
+          }
         });
       });
+      return [...unique.values()];
     }
 
-    // Filter by project
-    document.addEventListener('change', (e) => {
-      if (e.target.id === 'drwFilterProject') {
-        const val = e.target.value;
-        const filtered = val
-          ? allDrawingsCache.filter(d => String(d.project?.id) === val)
-          : allDrawingsCache;
-        renderDrawingsTable(filtered);
+    async function loadAllFiles() {
+      const view = document.getElementById('view-drawings-all');
+      if (!view) return;
+      const tbody = view.querySelector('#allFilesBody');
+      tbody.innerHTML = '<tr><td colSpan="7" class="all-files-state">Loading files…</td></tr>';
+
+      try {
+        const [drawings, siteDocuments] = await Promise.all([
+          api('/drawings'),
+          api('/drawings/site-documents'),
+        ]);
+        allFilesCache = removeDuplicateFileRecords([
+          ...(Array.isArray(drawings) ? drawings : []).map((drawing) => ({
+            id: drawing.id,
+            recordType: 'drawing',
+            siteName: drawing.project?.name || '—',
+            siteKey: drawing.project?.name || '',
+            folderType: 'Drawing',
+            date: drawing.drawing_date || drawing.created_at,
+            info: drawing.remarks || '',
+            detail: [
+              drawing.category,
+              drawing.sub_cat_1,
+              drawing.sub_cat_2,
+              drawing.sub_cat_3,
+              drawing.revision ? `Rev ${drawing.revision}` : '',
+            ].filter(Boolean).join(' · '),
+            uploadedBy: drawing.added_by_user?.full_name || '',
+            files: normalizeAllFileUrls(drawing.file_urls || (drawing.file_url ? [drawing.file_url] : [])),
+          })),
+          ...(Array.isArray(siteDocuments) ? siteDocuments : []).map((document) => ({
+            id: document.id,
+            recordType: 'site-document',
+            siteName: document.site_name || '—',
+            siteKey: document.site_name || '',
+            folderType: document.folder_type || 'File',
+            date: document.document_date || document.created_at,
+            info: document.info || '',
+            detail: '',
+            uploadedBy: document.uploaded_by || '',
+            files: normalizeAllFileUrls(document.file_urls),
+          })),
+        ].sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)));
+
+        const siteFilter = view.querySelector('#drwFilterProject');
+        const selectedSite = siteFilter.value;
+        const sites = [...new Map(allFilesCache
+          .filter((file) => file.siteKey)
+          .map((file) => [file.siteKey.toLowerCase(), file.siteKey])).values()]
+          .sort((a, b) => a.localeCompare(b));
+        siteFilter.innerHTML = '<option value="">All Sites</option>';
+        sites.forEach((site) => {
+          const option = document.createElement('option');
+          option.value = site;
+          option.textContent = site;
+          siteFilter.appendChild(option);
+        });
+        if (sites.some((site) => site.toLowerCase() === selectedSite.toLowerCase())) {
+          siteFilter.value = sites.find((site) => site.toLowerCase() === selectedSite.toLowerCase());
+        }
+
+        const typeFilter = view.querySelector('#allFilesTypeFilter');
+        const selectedType = typeFilter.value;
+        const types = [...new Set(allFilesCache.map((file) => file.folderType))]
+          .sort((a, b) => a.localeCompare(b));
+        typeFilter.innerHTML = '<option value="">All Types</option>';
+        types.forEach((type) => {
+          const option = document.createElement('option');
+          option.value = type;
+          option.textContent = type;
+          typeFilter.appendChild(option);
+        });
+        if (types.includes(selectedType)) typeFilter.value = selectedType;
+
+        renderAllFiles();
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colSpan="7" class="all-files-state is-error">${escapeHtml(err.message || 'Could not load files')}</td></tr>`;
+        showToast(err.message || 'Could not load files', 'error');
       }
-    });
+    }
+
+    function renderAllFiles() {
+      const view = document.getElementById('view-drawings-all');
+      if (!view) return;
+      const tbody = view.querySelector('#allFilesBody');
+      const countEl = view.querySelector('#drawingsCount');
+      const site = view.querySelector('#drwFilterProject').value.trim().toLowerCase();
+      const type = view.querySelector('#allFilesTypeFilter').value;
+      const query = view.querySelector('#allFilesSearch').value.trim().toLowerCase();
+      const files = allFilesCache.filter((file) => {
+        if (site && file.siteName.toLowerCase() !== site) return false;
+        if (type && file.folderType !== type) return false;
+        const searchable = [
+          file.siteName, file.folderType, file.info, file.detail, file.uploadedBy,
+          ...file.files.map((attached) => attached.name),
+        ].join(' ').toLowerCase();
+        return !query || searchable.includes(query);
+      });
+
+      if (countEl) countEl.textContent = `${files.length} ${files.length === 1 ? 'record' : 'records'}`;
+      if (!files.length) {
+        tbody.innerHTML = `<tr><td colSpan="7" class="all-files-state">
+          <strong>${allFilesCache.length ? 'No matching files' : 'No files uploaded yet'}</strong>
+          <span>${allFilesCache.length ? 'Try changing your search or filters.' : 'Uploaded drawings and site documents will appear here.'}</span>
+        </td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = files.map((file) => {
+        const fileLinks = file.files.map((attached) => `
+          <a href="${escapeHtmlAttribute(attached.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtmlAttribute(attached.name)}">
+            ${escapeHtml(attached.name)}
+          </a>`).join('');
+        const attachments = file.files.length === 0
+          ? '<span class="all-files-muted">No attachment</span>'
+          : file.files.length === 1
+            ? `<div class="all-files-link-list">${fileLinks}</div>`
+            : `<details class="all-files-attachment-details">
+                <summary>${file.files.length} files <span>View attachments</span></summary>
+                <div class="all-files-link-list">${fileLinks}</div>
+              </details>`;
+        const dateLabel = file.date ? fmtDate(file.date) : 'Date not set';
+        const detail = [file.detail, file.info].filter(Boolean).join(' · ');
+        const uploadedBy = file.uploadedBy || '—';
+        const ids = file.recordIds.map((id) => encodeURIComponent(id)).join(',');
+        return `<tr>
+          <td><span class="all-files-type">${escapeHtml(file.folderType)}</span></td>
+          <td><strong class="all-files-site">${escapeHtml(file.siteName)}</strong></td>
+          <td class="all-files-detail-cell">${detail ? escapeHtml(detail) : '<span class="all-files-muted">—</span>'}</td>
+          <td>${attachments}</td>
+          <td>${escapeHtml(uploadedBy)}</td>
+          <td class="all-files-date">${escapeHtml(dateLabel)}</td>
+          <td class="all-files-actions-cell">
+            <button type="button" class="all-file-delete" data-file-ids="${ids}" data-file-kind="${file.recordType}">Delete</button>
+          </td>
+        </tr>`;
+      }).join('');
+    }
+
+    const allFilesBody = document.getElementById('allFilesBody');
+    if (allFilesBody && allFilesBody.dataset.tfBound !== '1') {
+      allFilesBody.dataset.tfBound = '1';
+      allFilesBody.addEventListener('click', async (event) => {
+        const button = event.target.closest('.all-file-delete');
+        if (!button) return;
+        const isDrawing = button.dataset.fileKind === 'drawing';
+        const recordIds = button.dataset.fileIds.split(',').filter(Boolean).map(decodeURIComponent);
+        if (!confirm(`Delete this ${isDrawing ? 'drawing' : 'file'} record${recordIds.length === 1 ? '' : 's'}?`)) return;
+        button.disabled = true;
+        try {
+          const results = await Promise.all(recordIds.map((id) => {
+            const path = isDrawing ? `/drawings/${encodeURIComponent(id)}` : `/drawings/site-documents/${encodeURIComponent(id)}`;
+            return api(path, { method: 'DELETE' });
+          }));
+          await loadAllFiles();
+          const warning = results.find((result) => result?.cleanupWarning)?.cleanupWarning;
+          if (warning) showToast(warning, 'error');
+          else showToast('File record deleted', 'success');
+        } catch (err) {
+          await loadAllFiles();
+          showToast(err.message || 'Could not delete file', 'error');
+        }
+      });
+    }
+
+    const allFilesSearch = document.getElementById('allFilesSearch');
+    if (allFilesSearch && allFilesSearch.dataset.tfBound !== '1') {
+      allFilesSearch.dataset.tfBound = '1';
+      allFilesSearch.addEventListener('input', renderAllFiles);
+      document.getElementById('drwFilterProject')?.addEventListener('change', renderAllFiles);
+      document.getElementById('allFilesTypeFilter')?.addEventListener('change', renderAllFiles);
+    }
 
     // ═══════════════════════════════════════════════════════════════════
     // ─── DAILY REPORT MODULE ──────────────────────────────────────────
@@ -13011,12 +14207,21 @@ import { supabase } from '../../lib/supabase';
       } catch (_) { /* ignore */ }
     }
 
+    function empReportDeadlineLabel(row) {
+      const label = String(row.deadline_label || '');
+      const hasReschedule = /\(rescheduled plan due/i.test(label)
+        || Number(row.reschedule_count) > 0
+        || (Array.isArray(row.rescheduled_to_dates) && row.rescheduled_to_dates.length > 0);
+      if (!hasReschedule) return label;
+      return `${label.replace(/\s*\([^)]*\)/g, '').trim()} (rescheduled plan due)`;
+    }
+
     function renderEmpReportTable(data) {
       const rows = data.rows || [];
       const showEmp = !document.getElementById('erEmployee')?.value;
       const s = data.summary || {};
       const headEmp = showEmp ? '<th>Employee</th>' : '';
-      const colSpan = showEmp ? 13 : 12;
+      const colSpan = showEmp ? 14 : 13;
       const body = rows.map((r, i) => {
         const statusClass =
           r.status === 'Delayed' ? 'dr-delayed' : r.status === 'On Time' ? 'dr-ontime' : 'dr-na';
@@ -13034,10 +14239,11 @@ import { supabase } from '../../lib/supabase';
           <td class="dr-c">${escapeHtml(r.hours_label)}</td>
           <td class="dr-hold">${escapeHtml(r.hold_resume_label || '—')}</td>
           <td class="dr-c">${escapeHtml(r.total_hold_label || '—')}</td>
-          <td>${escapeHtml(r.deadline_label)}</td>
+          <td>${escapeHtml(empReportDeadlineLabel(r))}</td>
           <td>${escapeHtml(r.submitted_label || '—')}</td>
           <td class="${statusClass}">${escapeHtml(r.status)}</td>
           <td>${escapeHtml(r.timing_label || '—')}</td>
+          <td class="dr-c" style="color:#f5a623;white-space:nowrap">${r.rating != null ? ratingStarsHtml(r.rating) : '—'}</td>
         </tr>`;
       }).join('') || `<tr><td colspan="${colSpan}" class="empty-state">No tasks in this range</td></tr>`;
 
@@ -13053,7 +14259,7 @@ import { supabase } from '../../lib/supabase';
               <th>SR</th>${headEmp}<th>Project</th><th>Task description</th><th>Timestamp (Assigned)</th>
               <th>Emp Acceptance Time</th><th>Hrs to Complete</th><th>Hold / Resume</th>
               <th>Total Hold</th><th>Due</th><th>Submitted</th><th>Status</th>
-              <th>Early / Delay (d h m)</th>
+              <th>Early / Delay (d h m)</th><th>Rating</th>
             </tr></thead>
             <tbody>${body}</tbody>
           </table>
@@ -13078,10 +14284,11 @@ import { supabase } from '../../lib/supabase';
             { label: 'Hrs to Complete', value: r.hours_label },
             { label: 'Hold / Resume', value: r.hold_resume_label },
             { label: 'Total Hold', value: r.total_hold_label },
-            { label: 'Due', value: r.deadline_label },
+            { label: 'Due', value: empReportDeadlineLabel(r) },
             { label: 'Submitted', value: r.submitted_label },
             { label: 'Status', value: r.status, cls: r.status === 'Delayed' ? 'dr-delayed' : r.status === 'On Time' ? 'dr-ontime' : '' },
             { label: 'Early / Delay', value: r.timing_label },
+            { label: 'Rating', value: r.rating != null ? ratingStarsText(r.rating) : '—' },
           );
           showDrPopup(r.description, fields);
         });
@@ -13212,7 +14419,14 @@ import { supabase } from '../../lib/supabase';
       try {
         const qs = new URLSearchParams({ from, to });
         if (emp) qs.set('employee_id', emp);
-        const data = await api(`/delay-report/emp?${qs}`);
+        const response = await api(`/delay-report/emp?${qs}`);
+        const data = {
+          ...response,
+          rows: (response.rows || []).map((row) => ({
+            ...row,
+            deadline_label: empReportDeadlineLabel(row),
+          })),
+        };
         _erLast = data;
         body.innerHTML = renderEmpReportTable(data);
       } catch (err) {
@@ -13228,7 +14442,7 @@ import { supabase } from '../../lib/supabase';
       if (showEmp) head.push('Employee');
       head.push(
         'Project', 'Task description', 'Timestamp (Assigned)', 'Emp Acceptance Time',
-        'Hrs to Complete', 'Hold / Resume', 'Total Hold', 'Due', 'Submitted', 'Status', 'Early / Delay'
+        'Hrs to Complete', 'Hold / Resume', 'Total Hold', 'Due', 'Submitted', 'Status', 'Early / Delay', 'Rating'
       );
       const body = data.rows.map((r) => {
         const row = [pdfCell(r.sr)];
@@ -13239,7 +14453,8 @@ import { supabase } from '../../lib/supabase';
         row.push(
           project, pdfCell(r.description), pdfCell(r.assigned_label), pdfCell(r.accepted_label),
           pdfCell(r.hours_label), pdfCell(r.hold_resume_label), pdfCell(r.total_hold_label),
-          pdfCell(r.deadline_label), pdfCell(r.submitted_label), pdfCell(r.status), pdfCell(r.timing_label)
+          pdfCell(r.deadline_label), pdfCell(r.submitted_label), pdfCell(r.status),
+          pdfCell(r.timing_label), r.rating != null ? ratingStarsText(r.rating) : '—'
         );
         return row;
       });
@@ -13954,7 +15169,7 @@ import { supabase } from '../../lib/supabase';
 
     function fmsCell(step) {
       if (!step || step.status === 'NA') {
-        return `<td class="fms-na">—</td><td class="fms-na">—</td><td><span class="fms-pill fms-pill-NA">n/a</span></td><td class="fms-na">—</td>`;
+        return `<td class="fms-na">—</td><td class="fms-na">—</td><td class="fms-na">—</td><td class="fms-na">—</td>`;
       }
       const delay = step.delayHrs;
       let delayText = '—';
@@ -13967,7 +15182,7 @@ import { supabase } from '../../lib/supabase';
       }
       return `<td>${escapeHtml(fmtSheetDateTime(step.planned))}</td>
         <td>${escapeHtml(step.actual ? fmtSheetDateTime(step.actual) : '—')}</td>
-        <td><span class="fms-pill fms-pill-${escapeHtml(step.status)}">${escapeHtml(step.status)}</span>${step.actor ? `<div class="fms-actor">${escapeHtml(step.actor)}</div>` : ''
+        <td title="${escapeHtml(step.note || '')}"><span class="fms-pill fms-pill-${escapeHtml(step.status)}">${escapeHtml(step.status)}</span>${step.actor ? `<div class="fms-actor">${escapeHtml(step.actor)}</div>` : ''}${step.note ? `<div class="fms-actor fms-note">${escapeHtml(step.note)}</div>` : ''
         }</td>
         <td>${delayText}</td>`;
     }
@@ -14012,6 +15227,9 @@ import { supabase } from '../../lib/supabase';
     async function loadFms() {
       const body = document.getElementById('fmsBody');
       if (!body) return;
+      const exportButton = document.getElementById('fmsXlsBtn');
+      _fmsLastData = null;
+      if (exportButton) exportButton.disabled = true;
       const range = document.getElementById('fmsRange')?.value || 'month';
       const project = document.getElementById('fmsProject')?.value || '';
       const person = document.getElementById('fmsPerson')?.value || '';
@@ -14030,6 +15248,7 @@ import { supabase } from '../../lib/supabase';
           body.innerHTML = '<div class="empty-state">No tasks in this range</div>';
           return;
         }
+        if (exportButton) exportButton.disabled = false;
         const metaRow = (key, cls) =>
           `<th class="fms-meta-label fms-sticky">${key}</th>` +
           '<th></th><th></th><th></th><th></th><th></th>' +
@@ -14072,274 +15291,197 @@ import { supabase } from '../../lib/supabase';
         </div></div>
         <p class="td-muted" style="margin-top:10px">${escapeHtml((data.from || '').slice(0, 10))} → ${escapeHtml((data.to || '').slice(0, 10))} · ${rows.length} tasks</p>`;
       } catch (err) {
+        _fmsLastData = null;
+        if (exportButton) exportButton.disabled = true;
         body.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
       }
     }
 
-    function downloadFmsCsv(data) {
-      if (!data?.rows?.length) return showToast('Nothing to export yet', 'error');
-      const steps = data.steps || [];
-      const head = ['Timestamp', 'JOB NO.', 'PROJECT NAME', 'WORK TYPE', 'PERSON', 'LEAD TIME'];
-      steps.forEach((s) => head.push(`${s.label} Planned`, `${s.label} Actual`, `${s.label} Status`, `${s.label} Time Delay`));
-      const lines = [head.join(',')];
-      data.rows.forEach((r) => {
-        const cells = [
-          r.timestamp || '', r.job_no, r.project, r.work_type,
-          r.person, r.lead_time_hrs || 0,
-        ];
-        steps.forEach((s) => {
-          const st = r.steps?.[s.key] || {};
-          cells.push(st.planned || '', st.actual || '', st.actor ? `${st.status || ''} (${st.actor})` : (st.status || ''), st.delayHrs ?? '');
-        });
-        lines.push(cells.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','));
-      });
-      const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `fms-tracker-${(data.from || '').slice(0, 10)}.csv`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-    }
-
-    // ─── FMS Excel export ────────────────────────────────────────────────────────
     async function downloadFmsExcel(data) {
       if (!data?.rows?.length) return showToast('Nothing to export yet', 'error');
       const ExcelJS = (await import('exceljs')).default;
       const { saveAs } = await import('file-saver');
-
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'DIP TaskFlow';
+      const worksheet = workbook.addWorksheet('FMS Tracker', {
+        views: [{ state: 'frozen', xSplit: 1, ySplit: 6 }],
+      });
       const steps = data.steps || [];
-      const rows = data.rows || [];
-
-      // ── colour palette (mirrors taskflow.css exactly) ─────────────────────────
-      // Headers
-      const C_META_BG = 'FFD9E8EE'; // fms-meta-row th
-      const C_META_FG = 'FF134E4A';
-      const C_META_LBL = 'FFC5DDE6'; // fms-meta-label (sticky)
-      const C_META_LFGR = 'FF115E59';
-      const C_META_ALT = 'FFDCEBE1'; // fms-meta-cell--alt
-      const C_META_AFG = 'FF14532D';
-      const C_ID_BG = 'FFFDE9D9'; // fms-id-head
-      const C_ID_FG = 'FF7C2D12';
-      const C_STEP_ALT = 'FFDCEBE1'; // fms-step-head--alt
-      const C_STEP_AFG = 'FF14532D';
-      const C_SUB_BG = 'FFE8EEF4'; // fms-sub-head
-      const C_SUB_FG = 'FF334155';
-      // Status pills
-      const C_DONE_BG = 'FFDCFCE7'; const C_DONE_FG = 'FF15803D';
-      const C_DELAY_BG = 'FFFEE2E2'; const C_DELAY_FG = 'FFB91C1C';
-      const C_OVER_BG = 'FFFEF3C7'; const C_OVER_FG = 'FFB45309';
-      const C_PEND_BG = 'FFE5E7EB'; const C_PEND_FG = 'FF4B5563';
-      const C_NA_FG = 'FF9CA3AF';
-      // Delay text
-      const C_LATE_FG = 'FFB91C1C';
-      const C_EARLY_FG = 'FF15803D';
-      // Sticky / data cell defaults
-      const C_STICKY_BG = 'FFFAFBFF';
-      const C_WHITE = 'FFFFFFFF';
-      const C_ACTOR_FG = 'FF1D4ED8';
-
-      const wb = new ExcelJS.Workbook();
-      wb.creator = 'DIP TaskFlow';
-      const ws = wb.addWorksheet('FMS Tracker', { views: [{ state: 'frozen', xSplit: 1, ySplit: 6 }] });
-
-      // ── column widths ─────────────────────────────────────────────────────────
-      // Col 1 = Timestamp (sticky), cols 2-6 = identity, then 4 per step
-      ws.getColumn(1).width = 20;
-      ws.getColumn(2).width = 10; // JOB NO.
-      ws.getColumn(3).width = 22; // PROJECT NAME
-      ws.getColumn(4).width = 18; // WORK TYPE
-      ws.getColumn(5).width = 18; // PERSON
-      ws.getColumn(6).width = 12; // LEAD TIME
-      steps.forEach((_, i) => {
-        const base = 7 + i * 4;
-        ws.getColumn(base).width = 18; // Planned
-        ws.getColumn(base + 1).width = 18; // Actual
-        ws.getColumn(base + 2).width = 14; // Status
-        ws.getColumn(base + 3).width = 12; // Time Delay
-      });
-
-      // ── helpers ───────────────────────────────────────────────────────────────
-      const totalCols = 6 + steps.length * 4;
-
-      /** Return an ExcelJS cell-style object. */
-      function style(bg, fg, { bold = false, wrap = false, hAlign = 'center', vAlign = 'middle', border = true } = {}) {
-        const base = {
-          font: { name: 'Calibri', size: 10, bold, color: { argb: fg || 'FF111827' } },
-          alignment: { horizontal: hAlign, vertical: vAlign, wrapText: wrap },
-          fill: bg ? { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } } : undefined,
-        };
-        if (border) {
-          base.border = {
-            top: { style: 'thin', color: { argb: 'FFE5E7EF' } },
-            left: { style: 'thin', color: { argb: 'FFE5E7EF' } },
-            bottom: { style: 'thin', color: { argb: 'FFE5E7EF' } },
-            right: { style: 'thin', color: { argb: 'FFE5E7EF' } },
-          };
-        }
-        return base;
-      }
-
-      function applyStyle(cell, bg, fg, opts) {
-        Object.assign(cell, style(bg, fg, opts));
-      }
-
-      function setCell(row, col, value, bg, fg, opts) {
-        const cell = row.getCell(col);
-        cell.value = value ?? '';
-        applyStyle(cell, bg, fg, opts);
-      }
-
-      function mergeCols(rowObj, startCol, endCol, value, bg, fg, opts) {
-        ws.mergeCells(rowObj.number, startCol, rowObj.number, endCol);
-        setCell(rowObj, startCol, value, bg, fg, opts);
-        // fill merged cells with same style so borders look right
-        for (let c = startCol + 1; c <= endCol; c++) {
-          applyStyle(rowObj.getCell(c), bg, fg, opts);
-        }
-      }
-
-      // ── Row 1-4: What / Who / How / Why meta rows ─────────────────────────────
-      const metaKeys = ['What', 'Who', 'How', 'Why'];
-      metaKeys.forEach((key) => {
-        const r = ws.addRow([]);
-        r.height = 28;
-        // Sticky label cell (col 1)
-        setCell(r, 1, key, C_META_LBL, C_META_LFGR, { bold: true, hAlign: 'left', wrap: true });
-        // Identity cols 2-6 blank but styled
-        for (let c = 2; c <= 6; c++) setCell(r, c, '', C_META_BG, C_META_FG);
-        // Step meta cells
-        steps.forEach((s, i) => {
-          const base = 7 + i * 4;
-          const isAlt = i % 2 === 1;
-          const bg = isAlt ? C_META_ALT : C_META_BG;
-          const fg = isAlt ? C_META_AFG : C_META_FG;
-          const val = s[key.toLowerCase()] || s.label;
-          mergeCols(r, base, base + 3, val, bg, fg, { bold: false, wrap: true });
-        });
-      });
-
-      // ── Row 5: identity column headers + step group headers ──────────────────
-      const r5 = ws.addRow([]);
-      r5.height = 22;
-      const idLabels = ['Timestamp', 'JOB NO.', 'PROJECT NAME', 'WORK TYPE', 'PERSON', 'LEAD TIME'];
-      idLabels.forEach((lbl, i) => {
-        setCell(r5, i + 1, lbl, C_ID_BG, C_ID_FG, { bold: true });
-      });
-      steps.forEach((s, i) => {
-        const base = 7 + i * 4;
-        const isAlt = i % 2 === 1;
-        const bg = isAlt ? C_STEP_ALT : C_ID_BG;
-        const fg = isAlt ? C_STEP_AFG : C_ID_FG;
-        mergeCols(r5, base, base + 3, s.label, bg, fg, { bold: true });
-      });
-      // Merge identity headers vertically with row 6
-      for (let c = 1; c <= 6; c++) {
-        ws.mergeCells(5, c, 6, c);
-      }
-
-      // ── Row 6: sub-column headers (Planned / Actual / Status / Time Delay) ────
-      const r6 = ws.addRow([]);
-      r6.height = 22;
-      // Identity cells 1-6 are merged into row 5 — just style them
-      for (let c = 1; c <= 6; c++) {
-        applyStyle(r6.getCell(c), C_ID_BG, C_ID_FG, { bold: true });
-      }
-      steps.forEach((_, i) => {
-        const base = 7 + i * 4;
-        ['Planned', 'Actual', 'Status', 'Time Delay'].forEach((lbl, j) => {
-          setCell(r6, base + j, lbl, C_SUB_BG, C_SUB_FG, { bold: true });
-        });
-      });
-
-      // ── Row height for first 6 rows ───────────────────────────────────────────
-      ws.getRow(1).height = 40;
-      ws.getRow(2).height = 30;
-      ws.getRow(3).height = 22;
-      ws.getRow(4).height = 40;
-
-      // ── helper: format an ISO date-time string to readable form ───────────────
-      function fmtDt(iso) {
-        if (!iso) return '';
-        const d = new Date(iso);
-        if (isNaN(d)) return iso;
-        return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-      }
-
-      // ── helper: format delay hours into "+Xh" / "-Xd" style ──────────────────
-      function fmtDelay(delayHrs) {
-        if (delayHrs == null) return '';
-        const abs = Math.abs(delayHrs);
-        const label = abs >= 24 ? `${Math.round((abs / 24) * 10) / 10}d` : `${abs}h`;
-        return delayHrs > 0 ? `+${label}` : abs ? `-${label}` : 'on time';
-      }
-
-      // ── status → colours map ──────────────────────────────────────────────────
-      const STATUS_STYLE = {
-        Done: { bg: C_DONE_BG, fg: C_DONE_FG },
-        Delayed: { bg: C_DELAY_BG, fg: C_DELAY_FG },
-        Overdue: { bg: C_OVER_BG, fg: C_OVER_FG },
-        Pending: { bg: C_PEND_BG, fg: C_PEND_FG },
-        NA: { bg: C_WHITE, fg: C_NA_FG },
+      const rows = data.rows;
+      const colors = {
+        meta: 'FFD9E8EE',
+        metaLabel: 'FFC5DDE6',
+        metaAlt: 'FFDCEBE1',
+        idHead: 'FFFDE9D9',
+        subHead: 'FFE8EEF4',
+        border: 'FFC5CAD6',
+        text: 'FF1F2937',
+        muted: 'FF9CA3AF',
+        actor: 'FF1D4ED8',
+        delay: 'FFB91C1C',
+        early: 'FF15803D',
       };
+      const border = {
+        top: { style: 'thin', color: { argb: colors.border } },
+        left: { style: 'thin', color: { argb: colors.border } },
+        bottom: { style: 'thin', color: { argb: colors.border } },
+        right: { style: 'thin', color: { argb: colors.border } },
+      };
+      const paint = (cell, fill, fontColor = colors.text, options = {}) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
+        cell.font = {
+          name: 'Calibri',
+          size: options.size || 10,
+          bold: Boolean(options.bold),
+          color: { argb: fontColor },
+        };
+        cell.alignment = {
+          vertical: options.vertical || 'middle',
+          horizontal: options.horizontal || 'left',
+          wrapText: true,
+        };
+        cell.border = border;
+      };
+      const setHeader = (row, column, value, fill, color, options = {}) => {
+        const cell = row.getCell(column);
+        cell.value = value;
+        paint(cell, fill, color, { bold: true, ...options });
+        return cell;
+      };
+      const stepColumn = (index) => 7 + index * 4;
 
-      // ── data rows ─────────────────────────────────────────────────────────────
-      rows.forEach((r) => {
-        const dr = ws.addRow([]);
-        dr.height = 18;
+      worksheet.columns = [
+        { width: 23 }, { width: 15 }, { width: 24 }, { width: 24 },
+        { width: 20 }, { width: 16 },
+        ...steps.flatMap(() => [{ width: 23 }, { width: 23 }, { width: 25 }, { width: 15 }]),
+      ];
 
-        // col 1 – Timestamp (sticky col)
-        setCell(dr, 1, fmtDt(r.timestamp), C_STICKY_BG, 'FF111827', { hAlign: 'left' });
+      [
+        ['What', 'what'],
+        ['Who', 'who'],
+        ['How', 'how'],
+        ['Why', 'why'],
+      ].forEach(([label, key]) => {
+        const row = worksheet.addRow([]);
+        row.height = 25;
+        setHeader(row, 1, label, colors.metaLabel, 'FF115E59', { horizontal: 'left', size: 9 });
+        for (let column = 2; column <= 6; column += 1) {
+          setHeader(row, column, '', colors.meta, 'FF134E4A', { size: 9 });
+        }
+        steps.forEach((step, index) => {
+          const firstColumn = stepColumn(index);
+          const fill = index % 2 ? colors.metaAlt : colors.meta;
+          const color = index % 2 ? 'FF14532D' : 'FF134E4A';
+          worksheet.mergeCells(row.number, firstColumn, row.number, firstColumn + 3);
+          setHeader(row, firstColumn, step[key] || step.label, fill, color, { size: 9 });
+          for (let column = firstColumn + 1; column <= firstColumn + 3; column += 1) {
+            paint(row.getCell(column), fill, color, { bold: true, size: 9 });
+          }
+        });
+      });
 
-        // cols 2-6 – identity
-        setCell(dr, 2, r.job_no || '', C_WHITE, 'FF111827', { hAlign: 'left' });
-        setCell(dr, 3, r.project || '', C_WHITE, 'FF111827', { hAlign: 'left' });
-        setCell(dr, 4, r.work_type || '', C_WHITE, 'FF111827', { hAlign: 'left' });
-        setCell(dr, 5, r.person || '', C_WHITE, 'FF111827', { hAlign: 'left' });
-        // Lead time: e.g. "8 +2h +1d"
-        const lt = [String(r.lead_time_hrs || 0), r.extra_hours ? `+${r.extra_hours}h` : '', r.extra_days ? `+${r.extra_days}d` : ''].filter(Boolean).join(' ');
-        setCell(dr, 6, lt, C_WHITE, 'FF111827', { hAlign: 'center' });
+      const groupRow = worksheet.addRow([]);
+      groupRow.height = 30;
+      const subRow = worksheet.addRow([]);
+      subRow.height = 25;
+      const identityHeaders = ['Timestamp', 'JOB NO.', 'PROJECT NAME', 'WORK TYPE', 'PERSON', 'LEAD TIME'];
+      identityHeaders.forEach((header, index) => {
+        worksheet.mergeCells(groupRow.number, index + 1, groupRow.number + 1, index + 1);
+        setHeader(groupRow, index + 1, header, colors.idHead, 'FF7C2D12', { horizontal: 'center' });
+        paint(worksheet.getRow(groupRow.number + 1).getCell(index + 1), colors.idHead, 'FF7C2D12', { bold: true });
+      });
+      steps.forEach((step, index) => {
+        const firstColumn = stepColumn(index);
+        const fill = index % 2 ? colors.metaAlt : colors.idHead;
+        const color = index % 2 ? 'FF14532D' : 'FF7C2D12';
+        worksheet.mergeCells(groupRow.number, firstColumn, groupRow.number, firstColumn + 3);
+        setHeader(groupRow, firstColumn, step.label, fill, color, { horizontal: 'center' });
+        for (let column = firstColumn + 1; column <= firstColumn + 3; column += 1) {
+          paint(groupRow.getCell(column), fill, color, { bold: true });
+        }
+      });
 
-        // step cells
-        steps.forEach((s) => {
-          const st = r.steps?.[s.key] || {};
-          const base = 7 + steps.indexOf(s) * 4;
-          const isNA = !st || st.status === 'NA';
+      steps.forEach((step, index) => {
+        const firstColumn = stepColumn(index);
+        ['Planned', 'Actual', 'Status', 'Time Delay'].forEach((label, offset) => {
+          setHeader(subRow, firstColumn + offset, label, colors.subHead, 'FF334155', {
+            horizontal: 'center',
+            size: 9,
+          });
+        });
+      });
 
-          // Planned
-          setCell(dr, base, isNA ? '—' : fmtDt(st.planned), C_WHITE, 'FF374151');
-          // Actual
-          setCell(dr, base + 1, isNA ? '—' : (st.actual ? fmtDt(st.actual) : '—'), C_WHITE, 'FF374151');
-
-          // Status pill
-          const sc = STATUS_STYLE[st.status] || STATUS_STYLE.Pending;
-          const statusVal = isNA ? 'n/a' : (st.actor ? `${st.status}\n${st.actor}` : st.status || '');
-          setCell(dr, base + 2, statusVal, sc.bg, sc.fg, { bold: !isNA, wrap: !!st.actor, hAlign: 'center' });
-          // Actor gets a secondary blue annotation — ExcelJS doesn't support mixed rich text per cell,
-          // so we use newline (wrap is true when actor is set) and set the whole cell to a neutral fg,
-          // then override the status colour only on the bg.
-          if (st.actor && !isNA) {
-            const stCell = dr.getCell(base + 2);
-            stCell.value = {
-              richText: [
-                { text: st.status || '', font: { bold: true, color: { argb: sc.fg.replace('FF', '') !== sc.fg ? sc.fg : sc.fg }, name: 'Calibri', size: 10 } },
-                { text: `\n${st.actor}`, font: { color: { argb: C_ACTOR_FG }, name: 'Calibri', size: 9 } },
-              ]
-            };
+      rows.forEach((item) => {
+        const row = worksheet.addRow([]);
+        const leadTime = `${item.lead_time_hrs || 0}${item.extra_hours ? ` +${item.extra_hours}h` : ''}${item.extra_days ? ` +${item.extra_days}d` : ''}`;
+        const identity = [
+          fmtSheetDateTime(item.timestamp),
+          item.job_no || '',
+          item.project || '',
+          item.work_type || '',
+          item.person || '',
+          leadTime,
+        ];
+        row.height = 40;
+        identity.forEach((value, index) => {
+          const cell = row.getCell(index + 1);
+          cell.value = value;
+          paint(cell, index === 0 ? 'FFFAFBFF' : 'FFFFFFFF', colors.text, {
+            horizontal: index === 5 ? 'center' : 'left',
+            vertical: 'top',
+          });
+        });
+        steps.forEach((step, index) => {
+          const firstColumn = stepColumn(index);
+          const value = item.steps?.[step.key];
+          if (!value || value.status === 'NA') {
+            for (let offset = 0; offset < 4; offset += 1) {
+              const cell = row.getCell(firstColumn + offset);
+              cell.value = '—';
+              paint(cell, 'FFFFFFFF', colors.muted, { horizontal: 'center' });
+            }
+            return;
           }
 
-          // Time Delay
-          const delayVal = isNA ? '' : fmtDelay(st.delayHrs);
-          const delayFg = isNA ? C_NA_FG : (st.delayHrs > 0 ? C_LATE_FG : (st.delayHrs < 0 ? C_EARLY_FG : 'FF15803D'));
-          setCell(dr, base + 3, delayVal, C_WHITE, delayFg, { bold: !isNA && delayVal !== '', hAlign: 'center' });
+          const plannedCell = row.getCell(firstColumn);
+          plannedCell.value = fmtSheetDateTime(value.planned);
+          paint(plannedCell, 'FFFFFFFF', colors.text, { vertical: 'top' });
+
+          const actualCell = row.getCell(firstColumn + 1);
+          actualCell.value = value.actual ? fmtSheetDateTime(value.actual) : '—';
+          paint(actualCell, 'FFFFFFFF', value.actual ? colors.text : colors.muted, { vertical: 'top' });
+
+          const statusColors = {
+            Done: ['FFDCFCE7', 'FF15803D'],
+            Delayed: ['FFFEE2E2', 'FFB91C1C'],
+            Overdue: ['FFFEF3C7', 'FFB45309'],
+            Pending: ['FFE5E7EB', 'FF4B5563'],
+          };
+          const [statusFill, statusColor] = statusColors[value.status] || ['FFF3F4F6', 'FF4B5563'];
+          const statusCell = row.getCell(firstColumn + 2);
+          const richText = [];
+          if (value.status) richText.push({ text: String(value.status), options: { bold: true, color: { argb: statusColor } } });
+          if (value.actor) richText.push({ text: `${richText.length ? '\n' : ''}${value.actor}`, options: { bold: true, color: { argb: colors.actor } } });
+          if (value.note) richText.push({ text: `${richText.length ? '\n' : ''}${value.note}`, options: { color: { argb: colors.actor } } });
+          statusCell.value = richText.length ? { richText } : '—';
+          paint(statusCell, statusFill, statusColor, { vertical: 'top' });
+
+          const delayCell = row.getCell(firstColumn + 3);
+          let delayText = '—';
+          let delayColor = colors.muted;
+          if (value.delayHrs != null) {
+            const abs = Math.abs(value.delayHrs);
+            const label = abs >= 24 ? `${Math.round((abs / 24) * 10) / 10}d` : `${abs}h`;
+            delayText = value.delayHrs > 0 ? `+${label}` : (abs ? `-${label}` : 'on time');
+            delayColor = value.delayHrs > 0 ? colors.delay : colors.early;
+          }
+          delayCell.value = delayText;
+          paint(delayCell, 'FFFFFFFF', delayColor, { bold: value.delayHrs != null, horizontal: 'center' });
         });
       });
 
-      // ── auto-filter on row 6 (the sub-header row) ─────────────────────────────
-      ws.autoFilter = { from: { row: 6, column: 1 }, to: { row: 6, column: totalCols } };
-
-      // ── download ──────────────────────────────────────────────────────────────
-      const buf = await wb.xlsx.writeBuffer();
-      const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
       saveAs(blob, `fms-tracker-${(data.from || '').slice(0, 10)}.xlsx`);
     }
 
@@ -14347,8 +15489,22 @@ import { supabase } from '../../lib/supabase';
     document.getElementById('fmsRange')?.addEventListener('change', () => loadFms());
     document.getElementById('fmsProject')?.addEventListener('change', () => loadFms());
     document.getElementById('fmsPerson')?.addEventListener('change', () => loadFms());
-    document.getElementById('fmsCsvBtn')?.addEventListener('click', () => downloadFmsCsv(_fmsLastData));
-    document.getElementById('fmsXlsBtn')?.addEventListener('click', () => downloadFmsExcel(_fmsLastData));
+    const fmsExportButton = document.getElementById('fmsXlsBtn');
+    if (fmsExportButton) {
+      const cleanExportButton = fmsExportButton.cloneNode(true);
+      fmsExportButton.replaceWith(cleanExportButton);
+      cleanExportButton.onclick = async () => {
+        if (cleanExportButton.disabled) return;
+        cleanExportButton.disabled = true;
+        try {
+          await downloadFmsExcel(_fmsLastData);
+        } catch (err) {
+          showToast(err.message || 'Failed to create Excel export', 'error');
+        } finally {
+          cleanExportButton.disabled = !_fmsLastData?.rows?.length;
+        }
+      };
+    }
 
     // ─── DIP AI Bot ─────────────────────────────────────────────────────────────
     // Bot answers arrive as plain text with SECTION HEADINGS, "• bullet" lines and

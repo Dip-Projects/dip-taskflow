@@ -1,7 +1,8 @@
-import { useEffect, useState, useCallback, useMemo } from "react";
+﻿import { Fragment, useEffect, useState, useCallback, useMemo } from "react";
 import Navbar from "../../components/Navbar";
 import { api } from "../../lib/api";
 import { fetchActiveSiteNames, filterActiveSiteNames } from "../../lib/siteVisibility";
+import ClientDashboard from "./ClientDashboard";
 import "./ClientPortal.css";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
@@ -316,21 +317,6 @@ const IcoRefresh = () => (
     <polyline points="23 4 23 10 17 10" />
     <polyline points="1 20 1 14 7 14" />
     <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-  </svg>
-);
-const IcoArrow = () => (
-  <svg
-    width="12"
-    height="12"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <line x1="5" y1="12" x2="19" y2="12" />
-    <polyline points="12 5 19 12 12 19" />
   </svg>
 );
 const IcoFilter = () => (
@@ -751,6 +737,13 @@ const MEDIA_TYPE_META = [
   { key: "photo", label: "Photos", Icon: IcoImg },
 ];
 
+function siteDocumentTypeKey(documentRow) {
+  const id = String(documentRow?.folder_type_id || "").trim();
+  const name = String(documentRow?.folder_type || "Files").trim().toLowerCase();
+  const suffix = id || name.replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
+  return `site-${suffix || "files"}`;
+}
+
 /** Calendar week-of-month: days 1–7 → W1, 8–14 → W2, … */
 function weekOfMonthNum(dayKey) {
   const day = Number(String(dayKey || "").slice(8, 10));
@@ -797,7 +790,7 @@ function buildBrowseTree(media) {
 
   (media.dprs || []).forEach((r) => bump(ymdKey(r.date || r.created_at), "dpr"));
   (media.wprs || []).forEach((r) =>
-    bump(ymdKey(r.created_at || r.report_date), "wpr"),
+    bump(ymdKey(r.report_date || r.created_at), "wpr"),
   );
   (media.photos || [])
     .filter((p) => p.source !== "drawing" && p.image_type !== "graphical")
@@ -827,6 +820,16 @@ function buildBrowseTree(media) {
     const cat = String(d.category || "General").trim() || "General";
     drawingCats[cat] = (drawingCats[cat] || 0) + n;
   });
+  const folderTypeMetaByKey = new Map();
+  const folderTypeCounts = {};
+  (media.siteDocuments || []).forEach((documentRow) => {
+    const key = siteDocumentTypeKey(documentRow);
+    const label = String(documentRow.folder_type || "Files").trim() || "Files";
+    folderTypeMetaByKey.set(key, { key, label, Icon: IcoDoc, flatList: true });
+    const files = parseSiteDocumentFiles(documentRow);
+    folderTypeCounts[key] = (folderTypeCounts[key] || 0) + files.length;
+  });
+  const typeMeta = [...MEDIA_TYPE_META, ...folderTypeMetaByKey.values()];
 
   const toDayList = (dayMap) =>
     Object.entries(dayMap || {})
@@ -840,7 +843,15 @@ function buildBrowseTree(media) {
         }),
       }));
 
-  return MEDIA_TYPE_META.map((meta) => {
+  return typeMeta.map((meta) => {
+    if (meta.flatList) {
+      return {
+        ...meta,
+        total: folderTypeCounts[meta.key] || 0,
+        months: [],
+      };
+    }
+
     if (meta.key === "graphical") {
       const categories = Object.keys(drawingCats)
         .sort((a, b) => a.localeCompare(b))
@@ -957,12 +968,15 @@ function MediaFolderTree({ siteName, browse, onBrowse }) {
       {tree.map((t) => {
         const Icon = t.Icon || IcoDoc;
         const typeOpen = !!openTypes[t.key];
+        const typeClass = t.key.startsWith("site-") ? "site-document" : t.key;
         return (
-          <div key={t.key}>
+          <div key={t.key} className={`cp-tree-group cp-tree-type-${typeClass}`}>
             <div
               className={`cp-tree-row cp-tree-year${isAct({ type: t.key }) && !browse?.month && !browse?.drawingCategory ? " act" : ""}`}
               onClick={() => {
-                setOpenTypes((s) => ({ ...s, [t.key]: !s[t.key] }));
+                if (!t.flatList) {
+                  setOpenTypes((s) => ({ ...s, [t.key]: !s[t.key] }));
+                }
                 onBrowse?.({
                   type: t.key,
                   month: null,
@@ -972,12 +986,12 @@ function MediaFolderTree({ siteName, browse, onBrowse }) {
                 });
               }}
             >
-              <IcoChevron open={typeOpen} />
+              {t.flatList ? <span className="cp-tree-leaf-dot" /> : <IcoChevron open={typeOpen} />}
               <Icon />
               <span className="cp-tree-label">{t.label}</span>
               <span className="cp-tree-count">{t.total}</span>
             </div>
-            {typeOpen && (
+            {typeOpen && !t.flatList && (
               <div className="cp-tree-children">
                 {t.byCategory
                   ? (t.categories || []).map((cat) => (
@@ -1101,14 +1115,6 @@ function MediaFolderTree({ siteName, browse, onBrowse }) {
     </div>
   );
 }
-function StatSkeleton() {
-  return (
-    <div
-      className="cp-skel"
-      style={{ width: 40, height: 24, marginBottom: 5 }}
-    />
-  );
-}
 function FeedSkeletonRow() {
   return (
     <div className="cp-feed-row">
@@ -1127,90 +1133,10 @@ function FeedSkeletonRow() {
   );
 }
 // ─── Overview / dashboard panel ───────────────────────────────────────────────
-function Overview({ siteName, onNavigate }) {
-  const [loading, setLoading] = useState(true);
-  const [stats, setStats] = useState({
-    dpr: 0,
-    wpr: 0,
-    photos: 0,
-  });
-
-  const load = useCallback(async () => {
-    if (!siteName) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const data = await api(`/client/overview?site=${encodeURIComponent(siteName)}`);
-      setStats({
-        dpr: data.dpr || 0,
-        wpr: data.wpr || 0,
-        photos: data.photos || 0,
-      });
-    } catch (_) {
-      setStats({ dpr: 0, wpr: 0, photos: 0 });
-    }
-    setLoading(false);
-  }, [siteName]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  return (
-    <div>
-      <div className="cp-hero">
-        <div>
-          <div className="cp-hero-label">Operational snapshot</div>
-          <div className="cp-hero-title">
-            Coordinate site decisions with a polished, focused portal.
-          </div>
-          <div className="cp-hero-sub">
-            Review project documents and stay aligned with the latest site
-            activity in one place.
-          </div>
-        </div>
-      </div>
-
-      <div className="cp-stats">
-        <div className="cp-stat">
-          <div className="cp-stat-num blue">
-            {loading ? <StatSkeleton /> : stats.dpr}
-          </div>
-          <div className="cp-stat-label">Daily Reports</div>
-        </div>
-        <div className="cp-stat">
-          <div className="cp-stat-num" style={{ color: "var(--accent)" }}>
-            {loading ? <StatSkeleton /> : stats.wpr}
-          </div>
-          <div className="cp-stat-label">Weekly Reports</div>
-        </div>
-        <div className="cp-stat">
-          <div className="cp-stat-num green">
-            {loading ? <StatSkeleton /> : stats.photos}
-          </div>
-          <div className="cp-stat-label">Site Photos</div>
-        </div>
-      </div>
-
-      <div className="cp-quick-grid">
-        <button className="cp-quick-card" onClick={() => onNavigate("media")}>
-          <div className="cp-quick-icon">
-            <IcoFolder />
-          </div>
-          <div className="cp-quick-title">Files</div>
-          <div className="cp-quick-sub">
-            Browse DPR, WPR, monthly reports, drawings and photos.
-          </div>
-          <div className="cp-quick-arrow">
-            Open <IcoArrow />
-          </div>
-        </button>
-      </div>
-    </div>
-  );
+function Overview({ siteName, clientName, onNavigate }) {
+  return <ClientDashboard siteName={siteName} clientName={clientName} onNavigate={onNavigate} />;
 }
+
 
 // ─── Material requests panel ──────────────────────────────────────────────────
 function MaterialRequests({ siteName, userName, onStatsChange }) {
@@ -1818,6 +1744,32 @@ function parseDrawingFiles(d) {
     .filter(Boolean);
 }
 
+function parseSiteDocumentFiles(documentRow) {
+  let files = documentRow?.file_urls;
+  if (typeof files === "string") {
+    try {
+      files = JSON.parse(files);
+    } catch {
+      files = [files];
+    }
+  }
+  if (!Array.isArray(files)) files = [];
+  return files
+    .map((file, index) => {
+      const url =
+        typeof file === "string"
+          ? file
+          : file?.url || file?.publicUrl || file?.public_url || null;
+      if (!url) return null;
+      const name =
+        typeof file === "string"
+          ? file.split("/").pop()?.replace(/^\d+[-_]/, "") || `File ${index + 1}`
+          : file?.name || `File ${index + 1}`;
+      return { url, name, index };
+    })
+    .filter(Boolean);
+}
+
 function formatDrawingDate(iso) {
   const key = ymdKey(iso);
   if (!key) return "—";
@@ -1832,6 +1784,7 @@ function DrawingsBrowsePanel({ drawings, browse, onOpenCategory, siteName, onVie
   const [openCat, setOpenCat] = useState(browse?.drawingCategory || null);
   const [filterDate, setFilterDate] = useState("");
   const [filterRev, setFilterRev] = useState("");
+  const [expandedGroups, setExpandedGroups] = useState(() => new Set());
 
   useEffect(() => {
     setOpenCat(browse?.drawingCategory || null);
@@ -1897,38 +1850,68 @@ function DrawingsBrowsePanel({ drawings, browse, onOpenCategory, siteName, onVie
 
   const tableRows = useMemo(() => {
     if (!activeGroup) return [];
-    let sr = 0;
-    const out = [];
+    const groups = new Map();
     const revQ = filterRev.trim().toLowerCase();
     activeGroup.rows.forEach((d) => {
       const day = ymdKey(d.drawing_date);
       if (filterDate && day !== filterDate) return;
       const revRaw = String(d.revision || "").trim();
       if (revQ && !revRaw.toLowerCase().includes(revQ)) return;
-      const files = parseDrawingFiles(d);
       const cat = String(d.category || "General").trim() || "General";
-      const rev = revRaw || "—";
-      const revised = isDrawingRevised(d.revision);
-      const fileList = files.length
-        ? files
-        : [{ index: 0, name: "—", url: null }];
-      fileList.forEach((f) => {
-        sr += 1;
-        out.push({
-          key: `${d.id || "d"}-${f.index}-${sr}`,
-          sr,
-          date: formatDrawingDate(d.drawing_date),
+      const subCat1 = String(d.sub_cat_1 || "").trim() || "—";
+      const subCat2 = String(d.sub_cat_2 || "").trim() || "—";
+      const key = JSON.stringify([cat, subCat1, subCat2]);
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          key,
           cat,
-          fileName: f.name || "—",
-          rev,
-          revised,
-          url: f.url,
-          downloadName: f.name || drawingTypeLabel(d),
+          subCat1,
+          subCat2,
+          dates: new Set(),
+          revisions: new Set(),
+          files: [],
+        };
+        groups.set(key, group);
+      }
+      if (day) group.dates.add(day);
+      group.revisions.add(revRaw || "—");
+      const files = parseDrawingFiles(d);
+      const fileList = files.length ? files : [{ index: 0, name: "—", url: null }];
+      fileList.forEach((file) => {
+        group.files.push({
+          key: `${d.id || "d"}-${file.index}-${group.files.length}`,
+          date: formatDrawingDate(d.drawing_date),
+          fileName: file.name || "—",
+          rev: revRaw || "—",
+          revised: isDrawingRevised(d.revision),
+          url: file.url,
+          downloadName: file.name || drawingTypeLabel(d),
         });
       });
     });
-    return out;
+
+    return Array.from(groups.values()).map((group, index) => {
+      const dates = Array.from(group.dates);
+      const revisions = Array.from(group.revisions);
+      return {
+        ...group,
+        sr: index + 1,
+        date: dates.length === 1 ? formatDrawingDate(dates[0]) : "Multiple dates",
+        rev: revisions.length === 1 ? revisions[0] : "Multiple",
+      };
+    });
   }, [activeGroup, filterDate, filterRev]);
+  const fileCount = tableRows.reduce((total, row) => total + row.files.length, 0);
+
+  const toggleGroup = (key) => {
+    setExpandedGroups((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   if (!filtered.length) {
     return (
@@ -1990,7 +1973,7 @@ function DrawingsBrowsePanel({ drawings, browse, onOpenCategory, siteName, onVie
         <div className="cp-draw-table-title">
           <span className="cp-draw-table-title-main">{activeGroup.label}</span>
           <span className="cp-draw-table-title-meta">
-            {tableRows.length} file{tableRows.length === 1 ? "" : "s"}
+            {fileCount} file{fileCount === 1 ? "" : "s"}
             {browse?.date ? ` · ${formatDrawingDate(browse.date)}` : ""}
           </span>
         </div>
@@ -2034,79 +2017,141 @@ function DrawingsBrowsePanel({ drawings, browse, onOpenCategory, siteName, onVie
             <col className="cp-draw-col-sr" />
             <col className="cp-draw-col-date" />
             <col className="cp-draw-col-cat" />
-            <col className="cp-draw-col-file" />
+            <col className="cp-draw-col-subcat" />
+            <col className="cp-draw-col-subcat" />
             <col className="cp-draw-col-rev" />
-            <col className="cp-draw-col-actions" />
+            <col className="cp-draw-col-expand" />
           </colgroup>
           <thead>
             <tr>
               <th>Sr.</th>
               <th>Date</th>
               <th>Categories</th>
-              <th>Filename</th>
+              <th>Sub Category 1</th>
+              <th>Sub Category 2</th>
               <th>Revision</th>
-              <th>Actions</th>
+              <th aria-label="Expand or collapse"></th>
             </tr>
           </thead>
           <tbody>
             {!tableRows.length ? (
               <tr>
-                <td colSpan={6} className="cp-draw-empty-row">
+                <td colSpan={7} className="cp-draw-empty-row">
                   No drawings match these filters.
                 </td>
               </tr>
             ) : (
-              tableRows.map((row) => (
-                <tr key={row.key}>
-                  <td className="cp-draw-sr">{row.sr}</td>
-                  <td className="cp-draw-date">{row.date}</td>
-                  <td className="cp-draw-cat">{row.cat}</td>
-                  <td className="cp-draw-filename" title={row.fileName}>
-                    {row.fileName}
-                  </td>
-                  <td className="cp-draw-rev">
-                    <div className="cp-draw-rev-inner">
-                      <span className="cp-draw-rev-text">{row.rev}</span>
-                      {row.revised && (
-                        <span className="cp-rev-pill">Revised</span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="cp-draw-actions-cell">
-                    {row.url ? (
-                      <div className="cp-draw-btn-row">
-                        <button
-                          type="button"
-                          className="cp-draw-btn cp-draw-btn--icon"
-                          title="View"
-                          aria-label="View"
-                          onClick={() =>
-                            openForView(row.url, {
-                              isImage: isImageFile(row.url),
-                              onViewer,
-                            })
-                          }
-                        >
-                          <IcoEye />
-                        </button>
-                        <button
-                          type="button"
-                          className="cp-draw-btn cp-draw-btn--dl cp-draw-btn--icon"
-                          title="Download"
-                          aria-label="Download"
-                          onClick={() =>
-                            forceDownload(row.url, row.downloadName)
-                          }
-                        >
-                          <IcoDl />
-                        </button>
-                      </div>
-                    ) : (
-                      <span className="cp-draw-nofile">No file</span>
+              tableRows.map((row) => {
+                const isExpanded = expandedGroups.has(row.key);
+                return (
+                  <Fragment key={row.key}>
+                    <tr
+                      className="cp-draw-group-row"
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleGroup(row.key)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          toggleGroup(row.key);
+                        }
+                      }}
+                    >
+                      <td className="cp-draw-sr">{row.sr}</td>
+                      <td className="cp-draw-date">{row.date}</td>
+                      <td className="cp-draw-cat">{row.cat}</td>
+                      <td className="cp-draw-subcat">{row.subCat1}</td>
+                      <td className="cp-draw-subcat">{row.subCat2}</td>
+                      <td className="cp-draw-rev">
+                        <div className="cp-draw-rev-inner">
+                          <span className="cp-draw-rev-text">{row.rev}</span>
+                        </div>
+                      </td>
+                      <td className="cp-draw-expand-cell">
+                        <span className="cp-draw-group-toggle" aria-hidden="true">
+                          {isExpanded ? "↑" : "↓"}
+                        </span>
+                      </td>
+                    </tr>
+                    {isExpanded && (
+                      <tr className="cp-draw-expanded-row" key={`${row.key}-files`}>
+                        <td colSpan={7}>
+                          <div className="cp-draw-files-panel">
+                            <div className="cp-draw-files-heading">
+                              <span>Drawing files</span>
+                              <span>
+                                {row.files.length} file{row.files.length === 1 ? "" : "s"}
+                              </span>
+                            </div>
+                            <table className="cp-draw-files-table">
+                              <thead>
+                                <tr>
+                                  <th>Filename</th>
+                                  <th>Date</th>
+                                  <th>Revision</th>
+                                  <th>Actions</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {row.files.map((file) => (
+                                  <tr key={file.key}>
+                                    <td className="cp-draw-filename" title={file.fileName}>
+                                      {file.fileName}
+                                    </td>
+                                    <td className="cp-draw-date">{file.date}</td>
+                                    <td className="cp-draw-rev">
+                                      <div className="cp-draw-rev-inner">
+                                        <span className="cp-draw-rev-text">{file.rev}</span>
+                                        {file.revised && (
+                                          <span className="cp-rev-pill">Revised</span>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="cp-draw-actions-cell">
+                                      {file.url ? (
+                                        <div className="cp-draw-btn-row">
+                                          <button
+                                            type="button"
+                                            className="cp-draw-btn cp-draw-btn--icon"
+                                            title="Open"
+                                            aria-label={`Open ${file.fileName}`}
+                                            onClick={() =>
+                                              openForView(file.url, {
+                                                isImage: isImageFile(file.url),
+                                                onViewer,
+                                              })
+                                            }
+                                          >
+                                            <IcoEye />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="cp-draw-btn cp-draw-btn--dl cp-draw-btn--icon"
+                                            title="Download"
+                                            aria-label={`Download ${file.fileName}`}
+                                            onClick={() =>
+                                              forceDownload(file.url, file.downloadName)
+                                            }
+                                          >
+                                            <IcoDl />
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <span className="cp-draw-nofile">No file</span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
                     )}
-                  </td>
-                </tr>
-              ))
+                  </Fragment>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -2321,6 +2366,7 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
   const [photos, setPhotos] = useState([]);
   const [officeDrawings, setOfficeDrawings] = useState([]);
   const [drawingRecords, setDrawingRecords] = useState([]);
+  const [siteDocuments, setSiteDocuments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [viewMode, setViewMode] = useState("recent"); // recent | day | month | year
@@ -2355,6 +2401,8 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
   const [rangeStart, setRangeStart] = useState("");
   const [rangeEnd, setRangeEnd] = useState("");
   const [selectedMonth, setSelectedMonth] = useState(null);
+  const [siteDocumentDateFilter, setSiteDocumentDateFilter] = useState("");
+  const [siteDocumentNameFilter, setSiteDocumentNameFilter] = useState("");
 
   useEffect(() => {
     if (!browse?.type) return;
@@ -2364,6 +2412,11 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
       browse.date ? "day" : browse.week || browse.month ? "month" : "recent",
     );
   }, [browse]);
+
+  useEffect(() => {
+    setSiteDocumentDateFilter("");
+    setSiteDocumentNameFilter("");
+  }, [typeFilter]);
 
   const load = useCallback(async () => {
     if (!siteName) {
@@ -2382,9 +2435,11 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
       const dprData = allDprs.filter((report) => !isMorningDpr(report));
       const wprData = data.wprs || [];
       const drawingData = data.drawings || [];
+      const siteDocumentData = data.siteDocuments || [];
       setDprs(dprData);
       setWprs(wprData);
       setDrawingRecords(drawingData);
+      setSiteDocuments(siteDocumentData);
       const monthlyRows = [...(data.monthlies || [])].sort(
         (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0),
       );
@@ -2455,6 +2510,7 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
       setMonthlyFiles([]);
       setOfficeDrawings([]);
       setDrawingRecords([]);
+      setSiteDocuments([]);
       setPhotos([]);
     }
     setLoading(false);
@@ -2479,8 +2535,8 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
       })),
     ...wprs.map((r) => ({
       type: "wpr",
-      date: r.created_at || r.report_date,
-      displayDate: r.created_at || r.report_date,
+      date: r.report_date || r.created_at,
+      displayDate: r.report_date || r.created_at,
       title: `Weekly Report #${r.report_number || ""}`,
       meta: r.engineer_name,
       url: r.presentation_url,
@@ -2525,6 +2581,19 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
       revised: p.revised,
       remarks: p.remarks,
     })),
+    ...siteDocuments.flatMap((documentRow) =>
+      parseSiteDocumentFiles(documentRow).map((file) => ({
+        type: siteDocumentTypeKey(documentRow),
+        folderType: documentRow.folder_type || "Files",
+        info: documentRow.info || "",
+        date: documentRow.document_date || documentRow.created_at,
+        displayDate: documentRow.document_date || documentRow.created_at,
+        title: file.name,
+        url: file.url,
+        kind: isImageFile(file.url) ? "image" : "doc",
+        isOffice: isOfficeFile(file.url),
+      })),
+    ),
     ...photos.map((p) => ({
       type: "photo",
       date: p.created_at,
@@ -2537,6 +2606,44 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
     })),
   ].sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
   const ofType = (type) => unified.filter((it) => it.type === type);
+  const dynamicFolderTypes = useMemo(
+    () => [
+      ...new Map(
+        siteDocuments.map((documentRow) => [
+          siteDocumentTypeKey(documentRow),
+          {
+            key: siteDocumentTypeKey(documentRow),
+            label: documentRow.folder_type || "Files",
+          },
+        ]),
+      ).values(),
+    ],
+    [siteDocuments],
+  );
+  const activeSiteDocumentType = dynamicFolderTypes.find(
+    (folderType) => folderType.key === typeFilter,
+  );
+  const siteDocumentTableRows = activeSiteDocumentType
+    ? siteDocuments
+        .filter((documentRow) => siteDocumentTypeKey(documentRow) === typeFilter)
+        .flatMap((documentRow) =>
+          parseSiteDocumentFiles(documentRow).map((file) => ({
+            date: ymdKey(documentRow.document_date || documentRow.created_at),
+            info: documentRow.info || "",
+            name: file.name || "File",
+            url: file.url,
+          })),
+        )
+        .filter((file) => {
+          if (siteDocumentDateFilter && file.date !== siteDocumentDateFilter) return false;
+          return !siteDocumentNameFilter
+            || file.name.toLowerCase().includes(siteDocumentNameFilter.trim().toLowerCase());
+        })
+        .sort((a, b) => {
+          const dateOrder = b.date.localeCompare(a.date);
+          return dateOrder || a.name.localeCompare(b.name);
+        })
+    : [];
 
   const forType = (type) => {
     let rows = ofType(type);
@@ -2591,19 +2698,33 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
     mpr: forType("mpr").length,
     photo: forType("photo").length,
     graphical: forType("graphical").length,
+    ...Object.fromEntries(
+      dynamicFolderTypes.map((folderType) => [
+        folderType.key,
+        forType(folderType.key).length,
+      ]),
+    ),
   };
+
+  const selectedTypeHasItems = counts[typeFilter] > 0;
+  const defaultTypeFilter = [
+    "photo",
+    "dpr",
+    "wpr",
+    "mpr",
+    "graphical",
+    ...dynamicFolderTypes.map((type) => type.key),
+  ].find((key) => counts[key] > 0);
 
   useEffect(() => {
     if (loading || tabPicked) return;
-    const order = ["photo", "dpr", "wpr", "mpr", "graphical"];
-    if (counts[typeFilter] > 0) {
+    if (selectedTypeHasItems) {
       setTabPicked(true);
       return;
     }
-    const next = order.find((key) => counts[key] > 0);
-    if (next) setTypeFilter(next);
+    if (defaultTypeFilter) setTypeFilter(defaultTypeFilter);
     setTabPicked(true);
-  }, [loading, tabPicked, typeFilter, counts.photo, counts.dpr, counts.wpr, counts.mpr, counts.graphical]);
+  }, [loading, tabPicked, selectedTypeHasItems, defaultTypeFilter]);
 
   const scoped = forType(typeFilter).filter((it) => {
     if (viewMode !== "range") return true;
@@ -2651,6 +2772,12 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
       cls: "type-graphical",
       icon: <IcoBluePrint />,
     },
+    ...dynamicFolderTypes.map((folderType) => ({
+      key: folderType.key,
+      label: `${folderType.label} (${counts[folderType.key] || 0})`,
+      cls: "type-site-document",
+      icon: <IcoDoc />,
+    })),
   ];
 
   const activeTypeLabel =
@@ -2659,7 +2786,9 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
   const browseLabel = (() => {
     if (!browse?.type) return null;
     const typeName =
-      MEDIA_TYPE_META.find((t) => t.key === browse.type)?.label || browse.type;
+      MEDIA_TYPE_META.find((t) => t.key === browse.type)?.label ||
+      dynamicFolderTypes.find((t) => t.key === browse.type)?.label ||
+      browse.type;
     const parts = [typeName];
     if (browse.month) {
       const [yy, mm] = browse.month.split("-").map(Number);
@@ -2705,7 +2834,14 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
                 onClick={() => {
                   setTypeFilter(f.key);
                   setTabPicked(true);
-                  if (browse) onClearBrowse?.();
+                  if (browse) {
+                    onBrowse?.({
+                      ...browse,
+                      type: f.key,
+                      drawingCategory:
+                        f.key === "graphical" ? browse.drawingCategory || null : null,
+                    });
+                  }
                   scrollToTop();
                 }}
               >
@@ -2757,6 +2893,77 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
           siteName={siteName}
           onViewer={openViewer}
         />
+      ) : activeSiteDocumentType ? (
+        <section className="cp-site-documents">
+          <div className="cp-site-documents-filters">
+            <label>
+              <span>Date</span>
+              <input
+                type="date"
+                value={siteDocumentDateFilter}
+                onChange={(event) => setSiteDocumentDateFilter(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>File name</span>
+              <input
+                type="search"
+                placeholder="Search file name…"
+                value={siteDocumentNameFilter}
+                onChange={(event) => setSiteDocumentNameFilter(event.target.value)}
+              />
+            </label>
+          </div>
+          <div className="cp-site-documents-table-wrap">
+            <table className="cp-site-documents-table">
+              <thead>
+                <tr>
+                  <th>Sr. No.</th>
+                  <th>Date</th>
+                  <th>Info</th>
+                  <th>Filename</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {siteDocumentTableRows.length ? (
+                  siteDocumentTableRows.map((file, index) => {
+                    const openFile = () => openForView(file.url, {
+                      isOffice: isOfficeFile(file.url),
+                      isImage: isImageFile(file.url),
+                      onViewer: openViewer,
+                      onImage: (url) => openViewer({ kind: "image", src: url }),
+                    });
+                    return (
+                      <tr key={`${file.url || file.name}-${index}`}>
+                        <td>{index + 1}</td>
+                        <td>{file.date ? parseYmd(file.date).toLocaleDateString("en-IN") : "—"}</td>
+                        <td className="cp-site-documents-info">{file.info || "—"}</td>
+                        <td className="cp-site-documents-name">{file.name}</td>
+                        <td>
+                          {file.url ? (
+                            <div className="cp-site-documents-actions">
+                              <button type="button" onClick={openFile}>View</button>
+                              <button type="button" onClick={() => forceDownload(file.url, file.name)}>Download</button>
+                            </div>
+                          ) : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })
+                ) : (
+                  <tr>
+                    <td colSpan={5} className="cp-site-documents-empty">
+                      {siteDocuments.some((documentRow) => siteDocumentTypeKey(documentRow) === typeFilter)
+                        ? "No files match these filters."
+                        : `No ${activeSiteDocumentType.label} files for ${siteName}.`}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
       ) : !scoped.length ? (
         <div className="cp-empty">
           <IcoBox />
@@ -2764,7 +2971,7 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
             {`No ${activeTypeLabel.replace(/\s*\(\d+\)\s*$/, "").trim()} for ${siteName}`}
           </div>
           <div className="cp-empty-sub">
-            {counts.graphical || counts.mpr || counts.dpr || counts.wpr || counts.photo
+            {Object.values(counts).some((count) => count > 0)
               ? "This site has files in another tab above."
               : "Nothing uploaded for this site yet."}
           </div>
@@ -2930,7 +3137,7 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
                   )}
                   <div className="cp-media-body">
                     <span className={`cp-media-badge ${it.type}`}>
-                      {it.type === "dpr" || it.type === "wpr" || it.type === "mpr" ? (
+                      {it.type === "dpr" || it.type === "wpr" || it.type === "mpr" || it.folderType ? (
                         <IcoDoc />
                       ) : (
                         <IcoImg />
@@ -2943,7 +3150,7 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
                             ? "Monthly Report"
                             : it.type === "graphical"
                               ? "Drawing"
-                              : "Site Photo"}
+                              : it.folderType || "Site Photo"}
                     </span>
                     {it.revised && (
                       <span className="cp-rev-pill" title={it.revision || "Revised"}>
@@ -2953,8 +3160,14 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
                     <div className="cp-media-title">{it.title}</div>
                     <div className="cp-media-meta">
                       <IcoClock /> {fmtDateTime(it.displayDate || it.date)}
+                      {it.folderType ? ` · ${siteName} · ${it.folderType}` : ""}
                       {it.category ? ` · ${it.category}` : ""}
                     </div>
+                    {it.info && (
+                      <div style={{ marginTop: 6, color: "var(--ink2)", fontSize: 12, whiteSpace: "pre-wrap" }}>
+                        {it.info}
+                      </div>
+                    )}
                     {canViewDownload ? (
                         <div className="cp-media-actions">
                           <button
@@ -3035,7 +3248,7 @@ const SECTIONS = {
   overview: { title: "Overview", sub: "" },
   media: {
     title: "Files",
-    sub: "DPR, WPR, monthly reports, drawings and site photos.",
+    sub: "DPR, WPR, monthly reports, drawings, site documents and photos.",
   },
   profile: { title: "My Profile", sub: "" },
 };
@@ -3928,6 +4141,7 @@ export default function ClientPortal() {
                   {section === "overview" && (
                     <Overview
                       siteName={activeSite}
+                      clientName={user.name || user.username}
                       onNavigate={goToSection}
                     />
                   )}

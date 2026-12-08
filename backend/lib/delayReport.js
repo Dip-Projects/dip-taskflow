@@ -68,6 +68,13 @@ function numOrNull(v) {
   return Number.isNaN(n) ? null : n;
 }
 
+function ratingStarsText(v) {
+  const rating = Math.max(0, Math.min(5, numOrNull(v) ?? 0));
+  const full = Math.floor(rating);
+  const half = rating - full >= 0.5 ? 1 : 0;
+  return '★'.repeat(full) + (half ? '½' : '') + '☆'.repeat(5 - full - half);
+}
+
 /** Plan dates are calendar days — keep them as YYYY-MM-DD, not shifted UTC. */
 function localDayString(d) {
   if (!d) return null;
@@ -95,6 +102,34 @@ function rescheduledTargetDates(t) {
     if (currentDate) dates.push(String(currentDate).slice(0, 10));
   }
   return dates;
+}
+
+function rescheduleTimeLabel(t) {
+  const events = Array.isArray(t.task_events) ? t.task_events : [];
+  const latest = events
+    .filter((event) => event && ['rescheduled_by_admin', 'reschedule_approved'].includes(event.action))
+    .sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0))[0];
+  const approvedHours = numOrNull(latest?.additional_hours_approved);
+  if (approvedHours > 0) return `added ${formatWorkingDuration(approvedHours)}`;
+
+  const from = latest?.from_target_date || originalPlanDate(t);
+  const to = latest?.to_target_date || activePlanDate(t);
+  if (!from || !to) return '';
+  const fromDate = new Date(from);
+  const toDate = new Date(to);
+  if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) return '';
+  const durationMs = toDate - fromDate;
+  if (durationMs <= 0) return '';
+
+  const totalMinutes = Math.round(durationMs / 60000);
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const minutes = totalMinutes % 60;
+  const parts = [];
+  if (days) parts.push(`${days}d`);
+  if (hours) parts.push(`${hours}h`);
+  if (minutes) parts.push(`${minutes}m`);
+  return parts.length ? `plan extended ${parts.join(' ')}` : '';
 }
 
 /** Hours used for live deadline after accept / resume. */
@@ -140,14 +175,15 @@ function buildDelayReportRows(tasks, opts = {}) {
       let status = 'N/A';
       let delayLabel = 'Due starts after acceptance';
       let delayMs = null;
-      const hasRescheduledPlanDue = wasRescheduled(t) && !!activePlanDate(t);
+      const hasRescheduledPlanDue = awaitingReaccept && wasRescheduled(t) && !!activePlanDate(t);
 
       if (hasRescheduledPlanDue) {
         const planDue = endOfPlanDay(activePlanDate(t));
         if (planDue) {
           deadlineIso = planDue.toISOString();
-          const suffix = awaitingReaccept ? ' (awaiting re-accept)' : '';
-          deadlineLabel = `${fmtDelayStamp(planDue)} (rescheduled plan due${suffix})`;
+          const suffix = awaitingReaccept ? '; awaiting re-accept' : '';
+          const extension = rescheduleTimeLabel(t);
+          deadlineLabel = `${fmtDelayStamp(planDue)} (rescheduled plan due${extension ? `; ${extension}` : ''}${suffix})`;
         }
         acceptedLabel = fmtDelayStamp(firstAcceptedAt) || 'Not yet accepted';
       } else if (awaitingReaccept) {
@@ -159,6 +195,11 @@ function buildDelayReportRows(tasks, opts = {}) {
         if (due) {
           deadlineIso = due.toISOString();
           deadlineLabel = fmtDelayStamp(due) || '—';
+          if (wasRescheduled(t) && activePlanDate(t)) {
+            const planDue = endOfPlanDay(activePlanDate(t));
+            const extension = rescheduleTimeLabel(t);
+            deadlineLabel += ` (rescheduled plan due${planDue ? ` ${fmtDelayStamp(planDue)}` : ''}${extension ? `; ${extension}` : ''})`;
+          }
         } else {
           deadlineLabel = '—';
         }
@@ -300,6 +341,7 @@ function buildDelayReportRows(tasks, opts = {}) {
         verify_due_label: verifyDueLabel,
         verify_status: verifyStatus,
         verify_delay_label: verifyDelayLabel,
+        rating: numOrNull(t.rating),
       };
     })
     .sort((a, b) => (a.sr || 0) - (b.sr || 0));
@@ -397,6 +439,14 @@ function delayReportTextSummary(rows, employeeName) {
  */
 function buildEmpReportRows(tasks, opts = {}) {
   return buildDelayReportRows(tasks, opts).map((r) => {
+    const rawDeadlineLabel = String(r.deadline_label || '');
+    const hasReschedule = /\(rescheduled plan due/i.test(rawDeadlineLabel)
+      || Number(r.reschedule_count) > 0
+      || (Array.isArray(r.rescheduled_to_dates) && r.rescheduled_to_dates.length > 0);
+    const deadlineLabel = hasReschedule
+      ? `${rawDeadlineLabel.replace(/\s*\([^)]*\)/g, '').trim()} (rescheduled plan due)`
+      : rawDeadlineLabel;
+
     let timingLabel = '—';
     const raw = String(r.delay_label || '').trim();
     if (r.status === 'Delayed') {
@@ -421,7 +471,7 @@ function buildEmpReportRows(tasks, opts = {}) {
       hours_label: r.hours_label,
       hold_resume_label: r.hold_resume_label,
       total_hold_label: r.total_hold_label,
-      deadline_label: r.deadline_label,
+      deadline_label: deadlineLabel,
       submitted_label: r.submitted_label,
       status: r.status,
       timing_label: timingLabel,
@@ -430,6 +480,7 @@ function buildEmpReportRows(tasks, opts = {}) {
       active_target_date: r.active_target_date,
       rescheduled_to_dates: r.rescheduled_to_dates,
       reschedule_count: r.reschedule_count,
+      rating: numOrNull(r.rating),
     };
   });
 }
@@ -455,9 +506,10 @@ function empReportHtml(rows, { title = 'Emp Report', subtitle = '', showEmployee
       <td>${esc(r.submitted_label || '—')}</td>
       <td style="color:${statusColor};font-weight:700">${esc(r.status)}</td>
       <td>${esc(r.timing_label)}</td>
+      <td style="color:#F59E0B;text-align:center;white-space:nowrap">${r.rating != null ? ratingStarsText(r.rating) : '—'}</td>
     </tr>`;
   }).join('');
-  const colCount = showEmployee ? 13 : 12;
+  const colCount = showEmployee ? 14 : 13;
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"/><title>${esc(title)}</title>
 <style>
@@ -475,7 +527,7 @@ function empReportHtml(rows, { title = 'Emp Report', subtitle = '', showEmployee
       <th>SR</th>${headExtra}<th>Project</th><th>Task description</th><th>Timestamp (Assigned)</th>
       <th>Emp Acceptance Time</th><th>Hrs to Complete</th><th>Hold / Resume</th>
       <th>Total Hold</th><th>Due</th><th>Submitted</th><th>Status</th>
-      <th>Early / Delay (d h m)</th>
+      <th>Early / Delay (d h m)</th><th>Rating</th>
     </tr></thead>
     <tbody>${body || `<tr><td colspan="${colCount}" style="text-align:center;padding:20px;color:#888">No tasks</td></tr>`}</tbody>
   </table>

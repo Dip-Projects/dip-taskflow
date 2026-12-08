@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const supabase = require('../lib/supabaseClient');
 const { requireAuth } = require('../middleware/auth');
 
@@ -9,6 +9,18 @@ function isClientUser(user) {
   const role = String(user?.role || '').toLowerCase().trim();
   const dept = String(user?.department || '').toLowerCase().trim();
   return role === 'client' || dept === 'client';
+}
+
+function isSiteHeadContact(user) {
+  if (!user || isClientUser(user)) return false;
+  const role = String(user.role || '').toLowerCase().trim();
+  const department = String(user.department || '').toLowerCase().trim();
+  const designation = String(user.designation || '').toLowerCase().trim();
+  const blob = `${role} ${department} ${designation}`;
+  if (/\bmdo\b/.test(blob) || blob.includes('mdo office')) return false;
+  if (role === 'head' || user.is_head) return true;
+  if (['head', 'project head', 'site head'].includes(designation)) return true;
+  return /project head|site head/.test(blob);
 }
 
 async function requireClient(req, res, next) {
@@ -271,27 +283,54 @@ router.get('/overview', async (req, res) => {
     await assertSite(req, siteName);
     const { aliases } = await resolveSiteScope(siteName);
 
-    const { data: matAll } = await supabase
+    const { data: matAll, error: matErr } = await supabase
       .from('material_requirements')
       .select('id, status, material_name, quantity, unit_name, created_at, actioned_at, site_name')
       .order('created_at', { ascending: false });
+    if (matErr) throw matErr;
     const matRows = (matAll || []).filter((r) => rowMatchesSite(r.site_name, aliases));
 
-    const { data: dprAll } = await supabase.from('dpr_reports').select('id, site, report_type');
-    const dprCount = (dprAll || []).filter(
+    const { data: dprAll, error: dprErr } = await supabase
+      .from('dpr_reports')
+      .select('id, site, report_type');
+    if (dprErr) throw dprErr;
+    const dprRows = (dprAll || []).filter(
       (r) => rowMatchesSite(r.site, aliases) && !isMorningDpr(r)
-    ).length;
+    );
+    let dprPhotoCount = 0;
+    if (dprRows.length) {
+      const { data: dprPayloads, error: dprPayloadErr } = await supabase
+        .from('dpr_reports')
+        .select('id, payload')
+        .in('id', dprRows.map((r) => r.id));
+      if (dprPayloadErr) throw dprPayloadErr;
+      const payloadById = Object.fromEntries(
+        (dprPayloads || []).map((r) => [r.id, r.payload]),
+      );
+      dprPhotoCount = dprRows.reduce(
+        (count, row) => count + extractDprPhotos(payloadById[row.id]).length,
+        0,
+      );
+    }
 
-    const { data: wprAll } = await supabase.from('wpr_reports').select('id, site_name');
+    const { data: wprAll, error: wprErr } = await supabase
+      .from('wpr_reports')
+      .select('id, site_name');
+    if (wprErr) throw wprErr;
     const wprRows = (wprAll || []).filter((r) => rowMatchesSite(r.site_name, aliases));
     const wprIds = (wprRows || []).map((w) => w.id);
-    let photoCount = 0;
+    let wprPhotoCount = 0;
     if (wprIds.length) {
-      const { count } = await supabase
+      const { data: wprImages, error: wprImagesErr } = await supabase
         .from('wpr_images')
-        .select('id', { count: 'exact', head: true })
+        .select('image_type, public_url, storage_path')
         .in('wpr_report_id', wprIds);
-      photoCount = count || 0;
+      if (wprImagesErr) throw wprImagesErr;
+      wprPhotoCount = (wprImages || []).filter(
+        (image) =>
+          !isWprDrawingImage(image.image_type) &&
+          (image.public_url || image.storage_path),
+      ).length;
     }
 
     const rows = matRows || [];
@@ -299,9 +338,9 @@ router.get('/overview', async (req, res) => {
       pending: rows.filter((r) => r.status === 'pending').length,
       accepted: rows.filter((r) => r.status === 'received').length,
       rejected: rows.filter((r) => r.status === 'rejected').length,
-      dpr: dprCount || 0,
+      dpr: dprRows.length,
       wpr: wprIds.length,
-      photos: photoCount,
+      photos: dprPhotoCount + wprPhotoCount,
       recent: rows.slice(0, 6),
     });
   } catch (err) {
@@ -400,6 +439,11 @@ router.get('/media-tree', async (req, res) => {
       const photos = extractDprPhotos(r.payload);
       return photos.length ? photos.map(() => r.created_at || r.date) : [];
     });
+    const { data: siteDocuments, error: siteDocumentsError } = await supabase
+      .from('site_documents')
+      .select('site_name, document_date, created_at');
+    if (siteDocumentsError) throw siteDocumentsError;
+    const siteDocumentRows = (siteDocuments || []).filter((r) => rowMatchesSite(r.site_name, aliases));
     const dates = [
       ...(dprRows || []).map((r) => r.date),
       ...(wprRows || []).map((r) => r.created_at || r.report_date),
@@ -407,6 +451,7 @@ router.get('/media-tree', async (req, res) => {
       ...dprPhotoDates,
       ...(drawingRows || []).map((d) => d.created_at),
       ...(monthlyRows || []).map((r) => r.created_at),
+      ...siteDocumentRows.map((r) => r.document_date || r.created_at),
     ].filter(Boolean);
     res.json({ dates });
   } catch (err) {
@@ -417,7 +462,7 @@ router.get('/media-tree', async (req, res) => {
 router.get('/media', async (req, res) => {
   try {
     const siteName = String(req.query.site || '').trim();
-    if (!siteName) return res.json({ dprs: [], wprs: [], photos: [], drawings: [], monthlies: [] });
+    if (!siteName) return res.json({ dprs: [], wprs: [], photos: [], drawings: [], monthlies: [], siteDocuments: [] });
     await assertSite(req, siteName);
     const { aliases, projectIds } = await resolveSiteScope(siteName);
 
@@ -483,6 +528,13 @@ router.get('/media', async (req, res) => {
 
     const drawingData = await loadDrawingsForScope(projectIds, aliases);
 
+    const { data: siteDocumentRows, error: siteDocumentsError } = await supabase
+      .from('site_documents')
+      .select('id, site_name, folder_type_id, folder_type, document_date, info, file_urls, uploaded_by, created_at')
+      .order('created_at', { ascending: false });
+    if (siteDocumentsError) throw siteDocumentsError;
+    const siteDocuments = (siteDocumentRows || []).filter((r) => rowMatchesSite(r.site_name, aliases));
+
     let monthlies = [];
     try {
       const { data: monthlyAll, error: monthlyErr } = await supabase
@@ -504,6 +556,7 @@ router.get('/media', async (req, res) => {
       photos: [...wprPhotoRows, ...dprPhotoRows],
       drawings: drawingData || [],
       monthlies,
+      siteDocuments,
     });
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });
@@ -515,30 +568,174 @@ router.get('/site-profile', async (req, res) => {
     const siteName = String(req.query.site || '').trim();
     if (!siteName) return res.json(null);
     await assertSite(req, siteName);
-    const { data } = await supabase
+    const { data: details, error: detailsError } = await supabase
       .from('site_details')
       .select(
         'site_name, client_name, head_name, head_contact_no, incharge_name, incharge_contact_no, pc_name, pc_contact_no, status, site_image_url, job_no'
       )
       .ilike('site_name', siteName)
       .maybeSingle();
-    if (data) return res.json(data);
-    const { data: proj } = await supabase
+
+    if (detailsError) throw detailsError;
+
+    const projectColumns =
+      'name, client_name, location, status, team_leader_id, coordinator_id, site_incharge_id, pc_id';
+    let { data: project, error: projectError } = await supabase
       .from('projects')
-      .select('name, client_name, location, status')
+      .select(projectColumns)
       .neq('is_active', false)
       .ilike('name', siteName)
       .maybeSingle();
-    if (!proj) return res.json(null);
+    if (projectError && /pc_id/i.test(projectError.message || '')) {
+      ({ data: project, error: projectError } = await supabase
+        .from('projects')
+        .select('name, client_name, location, status, team_leader_id, coordinator_id, site_incharge_id')
+        .neq('is_active', false)
+        .ilike('name', siteName)
+        .maybeSingle());
+    }
+    if (projectError) throw projectError;
+
+    if (!details && !project) return res.json(null);
+
+    let contacts = {};
+    if (project) {
+      const ids = [...new Set([
+        project.site_incharge_id,
+        project.team_leader_id,
+        project.coordinator_id,
+        project.pc_id,
+      ].filter(Boolean))];
+      let usersById = new Map();
+      if (ids.length) {
+        const { data: people, error: peopleError } = await supabase
+          .from('users')
+          .select('id, full_name, username, designation, role, department, is_head, whatsapp_number')
+          .in('id', ids);
+        if (peopleError) throw peopleError;
+        usersById = new Map((people || []).map((person) => [person.id, person]));
+      }
+
+      const head = [project.site_incharge_id, project.team_leader_id]
+        .map((id) => usersById.get(id))
+        .find(isSiteHeadContact);
+      const coordinator = usersById.get(project.coordinator_id);
+      const processController = usersById.get(project.pc_id);
+      contacts = {
+        head_name: head?.full_name || head?.username || null,
+        head_contact_no: head?.whatsapp_number || null,
+        head_designation: head?.designation || head?.role || null,
+        incharge_name: coordinator?.full_name || coordinator?.username || details?.incharge_name,
+        incharge_contact_no: coordinator?.whatsapp_number || details?.incharge_contact_no,
+        incharge_designation: coordinator?.designation || coordinator?.role || null,
+        pc_name: processController?.full_name || processController?.username || details?.pc_name,
+        pc_contact_no: processController?.whatsapp_number || details?.pc_contact_no,
+        pc_designation: processController?.designation || processController?.role || null,
+      };
+    }
+
     res.json({
-      site_name: proj.name,
-      client_name: proj.client_name,
-      status: proj.status,
-      location: proj.location,
+      ...(details || {}),
+      ...(project
+        ? {
+            site_name: details?.site_name || project.name,
+            client_name: details?.client_name || project.client_name,
+            location: project.location,
+            status: project.status || details?.status,
+          }
+        : {}),
+      ...contacts,
     });
   } catch (err) {
+    console.error('client site profile:', err.message);
     res.status(err.status || 500).json({ error: err.message });
   }
 });
+
+router.get('/site-team', async (req, res) => {
+  try {
+    const siteName = String(req.query.site || '').trim();
+    if (!siteName) return res.json({ date: null, engineers: [] });
+    await assertSite(req, siteName);
+    const { aliases } = await resolveSiteScope(siteName);
+
+    const { data: users, error: usersError } = await supabase
+      .from('users')
+      .select('id, username, full_name, role, department, designation, is_head, site_name, site_names, is_active')
+      .eq('is_active', true);
+    if (usersError) throw usersError;
+
+    const team = (users || []).filter((user) => {
+      if (isClientUser(user)) return false;
+      const assignedSites = uniqueSiteNames([
+        user.site_name,
+        ...parseSiteNames(user.site_names),
+      ]);
+      return assignedSites.some((assignedSite) => rowMatchesSite(assignedSite, aliases));
+    });
+
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    const fromDate = new Date(`${today}T00:00:00.000Z`);
+    fromDate.setUTCDate(fromDate.getUTCDate() - 6);
+    const from = fromDate.toISOString().slice(0, 10);
+    const usernames = [...new Set(team.map((user) => user.username).filter(Boolean))];
+
+    let attendance = [];
+    if (usernames.length) {
+      const { data, error } = await supabase
+        .from('attendance')
+        .select('user_name, date, clock_in, clock_out, status, clock_in_status')
+        .in('user_name', usernames)
+        .gte('date', from)
+        .lte('date', today)
+        .order('date', { ascending: false });
+      if (error) throw error;
+      attendance = data || [];
+    }
+
+    const attendanceByUser = new Map();
+    attendance.forEach((row) => {
+      const key = String(row.user_name || '').trim().toLowerCase();
+      if (!key) return;
+      if (!attendanceByUser.has(key)) attendanceByUser.set(key, []);
+      attendanceByUser.get(key).push(row);
+    });
+
+    const engineers = team.map((user) => {
+      const rows = attendanceByUser.get(String(user.username || '').trim().toLowerCase()) || [];
+      const todayRow = rows.find((row) => String(row.date).slice(0, 10) === today);
+      const checkedInDays = new Set(rows.filter((row) => !!row.clock_in).map((row) => String(row.date).slice(0, 10)));
+      const lateDays = new Set(rows.filter(
+        (row) => !!row.clock_in && String(row.clock_in_status || '').toLowerCase() === 'late'
+      ).map((row) => String(row.date).slice(0, 10)));
+      return {
+        name: user.full_name || user.username || 'Site staff',
+        designation: user.designation || user.role || user.department || 'Site staff',
+        is_head: !!user.is_head,
+        attendance_status: !todayRow
+          ? 'not_checked_in'
+          : !todayRow.clock_in
+            ? 'no_check_in'
+            : String(todayRow.clock_in_status || '').toLowerCase() === 'late'
+              ? 'late'
+              : 'present',
+        clock_in: todayRow?.clock_in || null,
+        checked_in_days: checkedInDays.size,
+        late_days: lateDays.size,
+      };
+    }).sort((a, b) => Number(b.is_head) - Number(a.is_head) || a.name.localeCompare(b.name));
+
+    res.json({ date: today, from, engineers });
+  } catch (err) {
+    console.error('client site team:', err.message);
+    res.status(err.status || 500).json({ error: err.message || 'Could not load site team' });
+  }
+});
+
 
 module.exports = router;

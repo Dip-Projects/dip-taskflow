@@ -9,8 +9,14 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 
 const SHARED_BUCKET = 'site-files';
 /** Preferred per-file limit (requires project global Storage limit ≥ this). */
 const BUCKET_FILE_SIZE_LIMIT = 5 * 1024 * 1024 * 1024; // 5 GiB
-/** Hosted projects default global cap is often 50 MB — use as fallback. */
-const BUCKET_FILE_SIZE_FALLBACK = 50 * 1024 * 1024;
+/** Fall back to the largest limit accepted by the project-wide Storage cap. */
+const BUCKET_FILE_SIZE_LIMITS = [
+  BUCKET_FILE_SIZE_LIMIT,
+  1024 * 1024 * 1024,
+  500 * 1024 * 1024,
+  100 * 1024 * 1024,
+  50 * 1024 * 1024,
+];
 
 /** Match Supabase Storage isValidKey (ASCII / S3-safe). */
 function sanitizeStorageKey(path) {
@@ -32,9 +38,7 @@ function sanitizeStorageKey(path) {
 }
 
 async function applyBucketFileSizeLimit(bucketName) {
-  const attempts = [BUCKET_FILE_SIZE_LIMIT, BUCKET_FILE_SIZE_FALLBACK];
-  let lastErr = null;
-  for (const limit of attempts) {
+  for (const limit of BUCKET_FILE_SIZE_LIMITS) {
     const { error } = await supabase.storage.updateBucket(bucketName, {
       public: true,
       fileSizeLimit: limit,
@@ -47,9 +51,10 @@ async function applyBucketFileSizeLimit(bucketName) {
       }
       return limit;
     }
-    lastErr = error;
   }
-  console.warn(`[storage] ${bucketName}: could not set fileSizeLimit:`, lastErr?.message || lastErr);
+  console.warn(
+    `[storage] ${bucketName}: could not configure a bucket file-size limit; check the project-wide Storage limit.`,
+  );
   return null;
 }
 
@@ -62,7 +67,7 @@ async function ensurePublicBucket(bucketName) {
 
   const { error: createErr } = await supabase.storage.createBucket(bucketName, {
     public: true,
-    fileSizeLimit: BUCKET_FILE_SIZE_FALLBACK,
+    fileSizeLimit: BUCKET_FILE_SIZE_LIMITS[BUCKET_FILE_SIZE_LIMITS.length - 1],
   });
 
   if (createErr && !/already exists/i.test(createErr.message || '')) {
