@@ -9570,7 +9570,7 @@ import { supabase } from '../../lib/supabase';
 
     function renderCurrentRecurringView() {
       if (state.user.role === 'admin') {
-        const rows = applyRecurringViewFilters(adminRecurringRows, true);
+        const rows = applyAdminRecurringFilters(applyRecurringViewFilters(adminRecurringRows, true));
         renderAdminRecurringTable(rows);
         renderAdminRecurringCards(rows);
       } else {
@@ -9578,6 +9578,47 @@ import { supabase } from '../../lib/supabase';
         renderEmployeeRecurringList(rows);
         renderEmployeeRecurringTable(rows);
       }
+    }
+
+    function syncAdminRecurringFilterDropdowns() {
+      const departmentSelect = document.getElementById('admin-rec-filter-department');
+      const employeeSelect = document.getElementById('admin-rec-filter-employee');
+      const departments = state.master?.departments || [];
+      const employees = state.master?.employees || [];
+      const previousDepartment = departmentSelect?.value || '';
+      const previousEmployee = employeeSelect?.value || '';
+
+      if (departmentSelect) {
+        fillSelect(departmentSelect, departments, { placeholder: 'All departments' });
+        if (previousDepartment && departments.some((item) => String(item.id) === previousDepartment)) {
+          departmentSelect.value = previousDepartment;
+        }
+      }
+
+      const departmentId = departmentSelect?.value || '';
+      const employeeOptions = departmentId ? employeesForDepartmentId(departmentId) : employees;
+      if (employeeSelect) {
+        fillSelect(employeeSelect, employeeOptions, {
+          placeholder: 'All employees',
+          labelKey: 'full_name',
+        });
+        if (previousEmployee && employeeOptions.some((item) => String(item.id) === previousEmployee)) {
+          employeeSelect.value = previousEmployee;
+        }
+      }
+    }
+
+    function applyAdminRecurringFilters(tasks) {
+      const departmentId = document.getElementById('admin-rec-filter-department')?.value || '';
+      const employeeId = document.getElementById('admin-rec-filter-employee')?.value || '';
+      const frequency = document.getElementById('admin-rec-filter-frequency')?.value || '';
+
+      return tasks.filter((task) => {
+        if (departmentId && String(task.department_id || task.department?.id || '') !== departmentId) return false;
+        if (employeeId && String(task.assigned_to_user?.id || task.assigned_to || '') !== employeeId) return false;
+        if (frequency && task.frequency !== frequency) return false;
+        return true;
+      });
     }
 
     function syncRecurringFreqFields() {
@@ -10256,6 +10297,7 @@ import { supabase } from '../../lib/supabase';
       try {
         const tasks = await api('/recurring-tasks/all');
         adminRecurringRows = Array.isArray(tasks) ? tasks : [];
+        syncAdminRecurringFilterDropdowns();
         renderCurrentRecurringView();
       } catch (err) { showToast(err.message, 'error'); }
     }
@@ -10672,6 +10714,22 @@ import { supabase } from '../../lib/supabase';
     __tfReadyFns.push(() => {
       initRecurringModal();
       const applyFilters = () => renderCurrentRecurringView();
+      const adminRecurringFilterPanel = document.getElementById('adminRecurringFilters');
+      adminRecurringFilterPanel?.addEventListener('change', (event) => {
+        if (event.target?.id === 'admin-rec-filter-department') {
+          syncAdminRecurringFilterDropdowns();
+        }
+        applyFilters();
+      });
+      document.getElementById('clearAdminRecurringFilters')?.addEventListener('click', () => {
+        ['admin-rec-filter-department', 'admin-rec-filter-employee', 'admin-rec-filter-frequency']
+          .forEach((id) => {
+            const control = document.getElementById(id);
+            if (control) control.value = '';
+          });
+        syncAdminRecurringFilterDropdowns();
+        applyFilters();
+      });
       document.getElementById('recurring-filter-apply')?.addEventListener('click', applyFilters);
       document.getElementById('clearRecurringFilters')?.addEventListener('click', () => {
         ['q', 'project', 'type', 'status', 'from', 'to'].forEach((field) => {

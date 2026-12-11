@@ -1924,6 +1924,29 @@ export default function TaskflowDom() {
                 </div>
               </div>
               <div id="adminRecurringWrap" hidden={true}>
+                <div id="adminRecurringFilters" className="filter-panel" style={{ marginTop: 20 }}>
+                  <div className="filter-row">
+                    <div className="filter-field">
+                      <label className="filter-label" htmlFor="admin-rec-filter-department">Department</label>
+                      <select id="admin-rec-filter-department"><option value="">All departments</option></select>
+                    </div>
+                    <div className="filter-field">
+                      <label className="filter-label" htmlFor="admin-rec-filter-employee">Employee</label>
+                      <select id="admin-rec-filter-employee"><option value="">All employees</option></select>
+                    </div>
+                    <div className="filter-field">
+                      <label className="filter-label" htmlFor="admin-rec-filter-frequency">Frequency</label>
+                      <select id="admin-rec-filter-frequency">
+                        <option value="">All frequencies</option>
+                        <option value="Daily">Daily</option>
+                        <option value="Weekly">Weekly</option>
+                        <option value="Monthly">Monthly</option>
+                        <option value="Yearly">Yearly</option>
+                      </select>
+                    </div>
+                    <button type="button" id="clearAdminRecurringFilters" className="clear-btn">✕ Clear</button>
+                  </div>
+                </div>
                 <div className="table-card view-desktop-only" style={{ marginTop: 20 }}>
                   <div className="table-scroll">
                     <table className="data-table tf-hist-table">
