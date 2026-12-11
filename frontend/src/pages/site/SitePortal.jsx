@@ -31,7 +31,14 @@ import {
 } from "./leaveUtils.js";
 import { supabase, supabaseUrl, supabaseAnonKey, fromMaybe, tableExists } from '../../lib/supabase';
 import { useAuth } from '../../auth/AuthContext';
-import { api, syncSiteUser, isSiteHead, isOfficeSiteViewer, canSeeTeamSubmissions } from '../../lib/api';
+import {
+  api,
+  syncSiteUser,
+  isSiteHead,
+  isSiteDashboardHead,
+  isOfficeSiteViewer,
+  canSeeTeamSubmissions,
+} from '../../lib/api';
 import { fetchActiveSiteNames, filterActiveSiteNames, normalizeSiteName } from '../../lib/siteVisibility';
 import {
   buildLeaveWhatsAppMessage,
@@ -614,7 +621,9 @@ function buildNav(user, visMap) {
 
   if (isOfficeSiteViewer(user)) {
     const items = [
-      { key: "dashboard", label: "Dashboard", icon: Ico.home },
+      ...(isSiteDashboardHead(user)
+        ? [{ key: "dashboard", label: "Dashboard", icon: Ico.home }]
+        : []),
       ...(showMaterialReceived(user, visMap)
         ? [{ key: "material-received", label: "Material Received", icon: Ico.materialRequirement }]
         : []),
@@ -670,7 +679,9 @@ function buildNav(user, visMap) {
   });
 
   return [
-    ...(isSiteHead(user) ? [{ key: "dashboard", label: "Dashboard", icon: Ico.home }] : []),
+    ...(isSiteDashboardHead(user)
+      ? [{ key: "dashboard", label: "Dashboard", icon: Ico.home }]
+      : []),
     ...(showMaterialReceived(user, visMap)
       ? [{ key: "material-received", label: "Material Received", icon: Ico.materialRequirement }]
       : []),
@@ -784,10 +795,7 @@ function MyLeave({ user, onApply }) {
   }
 
   const canCancel = (l) => {
-    if (computeLeaveStatus(l) !== "pending") return false;
-    // Once either approver has responded, disallow self-cancel
-    if (l.level_approved !== null || l.head_approved !== null) return false;
-    return true;
+    return ["pending", "approved"].includes(computeLeaveStatus(l));
   };
 
   const requestCancel = (l, e) => {
@@ -798,10 +806,12 @@ function MyLeave({ user, onApply }) {
   const confirmCancel = async () => {
     if (!confirmLeave) return;
     setCancellingId(confirmLeave.id);
-    const { error } = await supabase
-      .from("site_leaves")
-      .delete()
-      .eq("id", confirmLeave.id);
+    let error = null;
+    try {
+      await api(`/leaves/site/${confirmLeave.id}`, { method: "DELETE" });
+    } catch (err) {
+      error = err;
+    }
     setCancellingId(null);
     if (error) {
       alert("Failed to cancel leave: " + error.message);
@@ -2274,6 +2284,10 @@ const markLeavesSeen = useCallback(async (u) => {
     localStorage.setItem("theme", val);
   };
 
+  const syncSiteUser = (u) => {
+    if(!u) return;
+  }
+
   const handleLogout = () => {
     authLogout();
     navigate("/login", { replace: true });
@@ -2440,7 +2454,17 @@ useEffect(() => {
       department: authUser?.department || user.department,
     };
     if (isOfficeSiteViewer(viewer)) {
-      setActiveTab((tab) => (OFFICE_SITE_TABS.has(tab) ? tab : "dashboard"));
+      setActiveTab((tab) =>
+        isSiteDashboardHead(viewer) && OFFICE_SITE_TABS.has(tab)
+          ? tab
+          : isSiteDashboardHead(viewer)
+            ? "dashboard"
+            : tab === "dashboard"
+              ? "clock-in"
+              : OFFICE_SITE_TABS.has(tab)
+                ? tab
+                : "clock-in"
+      );
       return;
     }
   }, [user, authUser]);
@@ -2459,10 +2483,20 @@ useEffect(() => {
     if (headDashboardDefaulted.current || !user) return;
     headDashboardDefaulted.current = true;
     const viewer = { ...user, ...authUser, is_head: !!(user?.is_head || authUser?.is_head) };
-    if (!isSiteHead(viewer)) return;
+    if (!isSiteDashboardHead(viewer)) return;
     if (new URLSearchParams(window.location.search).get("tab")) return;
     setActiveTab("dashboard");
   }, [user, authUser]);
+
+  useEffect(() => {
+    if (!user || activeTab !== "dashboard") return;
+    const viewer = {
+      ...user,
+      ...authUser,
+      is_head: !!(user?.is_head || authUser?.is_head),
+    };
+    if (!isSiteDashboardHead(viewer)) setActiveTab("clock-in");
+  }, [user, authUser, activeTab]);
 
   const nav = (key) => {
     const viewer = {
@@ -2601,7 +2635,7 @@ useEffect(() => {
           />
         );
       case "dashboard":
-        if (!isSiteHead(navUser)) return null;
+        if (!isSiteDashboardHead(navUser)) return null;
         return (
           <Suspense fallback={<Loading />}>
             <HeadDashboard

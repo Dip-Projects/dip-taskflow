@@ -113,6 +113,7 @@ create table if not exists tasks (
   target_date timestamptz not null,
   priority text not null default 'Medium' check (priority in ('Low', 'Medium', 'High')),
   rescheduling_possible boolean not null default false,
+  updation_allowed boolean not null default true,
   attachment_url text,
   voice_note_url text,
   status text not null default 'Pending' check (status in ('Pending', 'In Progress', 'Completed', 'Rejected')),

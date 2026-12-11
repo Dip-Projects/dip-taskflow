@@ -2154,14 +2154,14 @@ router.patch('/:id/reject', requireAdminOrHr, async (req, res) => {
   }
 });
 
-// ----------------------------- cancel own pending request -----------------------------
+// ----------------------------- cancel a leave request -----------------------------
 router.delete('/:id', async (req, res) => {
   try {
     const { id } = req.params;
 
     const { data: existing, error: fetchErr } = await supabase
       .from('leaves')
-      .select('id, user_id, status')
+      .select('id, user_id, buddy_id, status')
       .eq('id', id)
       .maybeSingle();
     if (fetchErr) throw fetchErr;
@@ -2171,8 +2171,14 @@ router.delete('/:id', async (req, res) => {
     if (!isOwn && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'You can only cancel your own leave requests' });
     }
-    if (existing.status !== 'Pending') {
-      return res.status(400).json({ error: 'Only pending requests can be cancelled' });
+    if (!['Pending', 'Approved'].includes(existing.status)) {
+      return res.status(400).json({ error: 'Only pending or approved requests can be cancelled' });
+    }
+
+    try {
+      await revertTasksFromBuddy(existing);
+    } catch (revertErr) {
+      console.warn('Leave cancellation task revert skip:', revertErr.message);
     }
 
     const { error } = await supabase.from('leaves').delete().eq('id', id);
@@ -2181,6 +2187,41 @@ router.delete('/:id', async (req, res) => {
   } catch (err) {
     console.error('Cancel leave error:', err.message);
     res.status(500).json({ error: err.message || 'Could not cancel leave request' });
+  }
+});
+
+router.delete('/site/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { data: existing, error: fetchErr } = await supabase
+      .from('site_leaves')
+      .select('id, user_name, status, level_approved, head_approved')
+      .eq('id', id)
+      .maybeSingle();
+    if (fetchErr) throw fetchErr;
+    if (!existing) return res.status(404).json({ error: 'Leave request not found' });
+
+    const ownUsername = [req.user.username, req.user.full_name, req.user.name]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase() === String(existing.user_name || '').toLowerCase());
+    if (!ownUsername && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'You can only cancel your own leave requests' });
+    }
+
+    const status = String(existing.status || '').toLowerCase();
+    const approved = status === 'approved' || (
+      existing.level_approved === true && existing.head_approved === true
+    );
+    if (!approved && status !== 'pending') {
+      return res.status(400).json({ error: 'Only pending or approved requests can be cancelled' });
+    }
+
+    const { error } = await supabase.from('site_leaves').delete().eq('id', id);
+    if (error) throw error;
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Cancel site leave error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not cancel site leave request' });
   }
 });
 

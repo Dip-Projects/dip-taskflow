@@ -86,7 +86,7 @@ function isMorningDpr(report) {
   return String(report?.report_type || '').trim().toLowerCase() === 'morning';
 }
 
-/** Assigned client site + project / site_details name variants. */
+/** Resolve only the selected project and its explicitly linked child projects. */
 async function resolveSiteScope(siteName) {
   const aliases = uniqueSiteNames([
     siteName,
@@ -108,11 +108,6 @@ async function resolveSiteScope(siteName) {
       aliases.push(project.id);
       projectIds.push(project.id);
     }
-  });
-
-  const { data: details } = await supabase.from('site_details').select('site_name');
-  (details || []).forEach((d) => {
-    if (aliases.some((a) => namesMatch(d.site_name, a))) aliases.push(d.site_name);
   });
 
   return {
@@ -160,17 +155,16 @@ async function loadDrawingsForScope(projectIds, aliases) {
       .select('id, project_id, drawing_date, file_urls, file_paths, created_at, category, sub_cat_1, sub_cat_2, sub_cat_3, remarks, revision')
       .order('created_at', { ascending: false });
     if (error) throw error;
-    const idSet = new Set(projectIds || []);
-    let rows = (data || []).filter((d) => idSet.has(d.project_id));
-    if (rows.length || !idSet.size) {
-      if (rows.length) return rows;
-    }
+    const idSet = new Set((projectIds || []).map(String));
+    const rows = (data || []).filter((d) => idSet.has(String(d.project_id)));
+    if (idSet.size) return rows;
+
     const { data: withProj } = await supabase
       .from('drawings')
       .select('id, project_id, drawing_date, file_urls, file_paths, created_at, category, sub_cat_1, sub_cat_2, sub_cat_3, remarks, revision, project:projects!drawings_project_id_fkey(id, name)')
       .order('created_at', { ascending: false });
     return (withProj || []).filter(
-      (d) => idSet.has(d.project_id) || rowMatchesSite(d.project?.name, aliases)
+      (d) => rowMatchesSite(d.project?.name, aliases)
     );
   } catch (err) {
     console.error('client drawings:', err.message);
@@ -265,16 +259,9 @@ router.get('/portal', async (req, res) => {
 router.get('/overview', async (req, res) => {
   try {
     const siteName = String(req.query.site || '').trim();
-    if (!siteName) return res.json({ pending: 0, accepted: 0, rejected: 0, dpr: 0, wpr: 0, photos: 0, recent: [] });
+    if (!siteName) return res.json({ dpr: 0, wpr: 0, photos: 0 });
     await assertSite(req, siteName);
     const { aliases } = await resolveSiteScope(siteName);
-
-    const { data: matAll, error: matErr } = await supabase
-      .from('material_requirements')
-      .select('id, status, material_name, quantity, unit_name, created_at, actioned_at, site_name')
-      .order('created_at', { ascending: false });
-    if (matErr) throw matErr;
-    const matRows = (matAll || []).filter((r) => rowMatchesSite(r.site_name, aliases));
 
     const { data: dprAll, error: dprErr } = await supabase
       .from('dpr_reports')
@@ -319,67 +306,11 @@ router.get('/overview', async (req, res) => {
       ).length;
     }
 
-    const rows = matRows || [];
     res.json({
-      pending: rows.filter((r) => r.status === 'pending').length,
-      accepted: rows.filter((r) => r.status === 'received').length,
-      rejected: rows.filter((r) => r.status === 'rejected').length,
       dpr: dprRows.length,
       wpr: wprIds.length,
       photos: dprPhotoCount + wprPhotoCount,
-      recent: rows.slice(0, 6),
     });
-  } catch (err) {
-    res.status(err.status || 500).json({ error: err.message });
-  }
-});
-
-router.get('/materials', async (req, res) => {
-  try {
-    const siteName = String(req.query.site || '').trim();
-    if (!siteName) return res.json([]);
-    await assertSite(req, siteName);
-    const { aliases } = await resolveSiteScope(siteName);
-    const { data: matAll, error: matErr } = await supabase
-      .from('material_requirements')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (matErr) throw matErr;
-    let data = (matAll || []).filter((r) => rowMatchesSite(r.site_name, aliases));
-    if (req.query.status) data = data.filter((r) => r.status === req.query.status);
-    return res.json(data);
-  } catch (err) {
-    res.status(err.status || 500).json({ error: err.message });
-  }
-});
-
-router.patch('/materials/:id', async (req, res) => {
-  try {
-    const { status } = req.body || {};
-    if (!['received', 'rejected', 'pending'].includes(status)) {
-      return res.status(400).json({ error: 'Invalid status' });
-    }
-    const { data: row, error: findErr } = await supabase
-      .from('material_requirements')
-      .select('id, site_name')
-      .eq('id', req.params.id)
-      .maybeSingle();
-    if (findErr) throw findErr;
-    if (!row) return res.status(404).json({ error: 'Request not found' });
-    await assertSite(req, row.site_name);
-
-    const { data, error } = await supabase
-      .from('material_requirements')
-      .update({
-        status,
-        actioned_at: new Date().toISOString(),
-        actioned_by: req.user.full_name || req.user.username || 'Client',
-      })
-      .eq('id', req.params.id)
-      .select('*')
-      .single();
-    if (error) throw error;
-    res.json(data);
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });
   }
@@ -625,19 +556,41 @@ router.get('/site-profile', async (req, res) => {
           phone: user?.whatsapp_number || null,
         };
       };
-      const head = personFor(project.site_incharge_id) || personFor(project.team_leader_id);
-      const coordinator = personFor(project.coordinator_id);
+      const teamLeader    = personFor(project.team_leader_id);
+      const siteIncharge  = personFor(project.site_incharge_id);
+      const coordinator   = personFor(project.coordinator_id);
       const processController = personFor(project.pc_id);
+
+      // Deduplicate: if the same person holds multiple roles, keep only the
+      // first occurrence in priority order (Head → Site Incharge → Coordinator → PC).
+      const usedIds = new Set();
+      const pickPerson = (id, person) => {
+        if (!id || !person || usedIds.has(id)) return null;
+        usedIds.add(id);
+        return person;
+      };
+      const pickedHead       = pickPerson(project.team_leader_id,   teamLeader);
+      const pickedIncharge   = pickPerson(project.site_incharge_id, siteIncharge);
+      const pickedCoord      = pickPerson(project.coordinator_id,   coordinator);
+      const pickedPc         = pickPerson(project.pc_id,            processController);
+
       contacts = {
-        head_name: head?.name || details?.head_name || null,
-        head_contact_no: head?.phone || details?.head_contact_no || null,
-        head_designation: head?.designation || null,
-        incharge_name: coordinator?.name || details?.incharge_name || null,
-        incharge_contact_no: coordinator?.phone || details?.incharge_contact_no || null,
-        incharge_designation: coordinator?.designation || null,
-        pc_name: processController?.name || details?.pc_name || null,
-        pc_contact_no: processController?.phone || details?.pc_contact_no || null,
-        pc_designation: processController?.designation || null,
+        // Head (team leader)
+        head_name:        pickedHead?.name        || details?.head_name        || null,
+        head_contact_no:  pickedHead?.phone       || details?.head_contact_no  || null,
+        head_designation: pickedHead?.designation || null,
+        // Site Incharge
+        incharge_name:        pickedIncharge?.name        || details?.incharge_name        || null,
+        incharge_contact_no:  pickedIncharge?.phone       || details?.incharge_contact_no  || null,
+        incharge_designation: pickedIncharge?.designation || null,
+        // Coordinator
+        coordinator_name:        pickedCoord?.name        || null,
+        coordinator_contact_no:  pickedCoord?.phone       || null,
+        coordinator_designation: pickedCoord?.designation || null,
+        // PC
+        pc_name:        pickedPc?.name        || details?.pc_name        || null,
+        pc_contact_no:  pickedPc?.phone       || details?.pc_contact_no  || null,
+        pc_designation: pickedPc?.designation || null,
       };
     }
 
@@ -676,7 +629,7 @@ router.get('/site-team', async (req, res) => {
 
     const { data: users, error: usersError } = await supabase
       .from('users')
-      .select('id, username, full_name, role, department, designation, is_head, site_name, site_names, is_active')
+      .select('id, username, full_name, role, department, designation, is_head, site_name, site_names, is_active, whatsapp_number')
       .eq('is_active', true);
     if (usersError) throw usersError;
 
@@ -737,6 +690,7 @@ router.get('/site-team', async (req, res) => {
       return {
         name: user.full_name || user.username || 'Site staff',
         designation: user.designation || user.role || user.department || 'Site staff',
+        phone: user.whatsapp_number || null,
         is_head: !!user.is_head,
         attendance_status: !todayRow
           ? 'not_checked_in'

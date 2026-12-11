@@ -1924,29 +1924,6 @@ export default function TaskflowDom() {
                 </div>
               </div>
               <div id="adminRecurringWrap" hidden={true}>
-                <div id="adminRecurringFilters" className="filter-panel" style={{ marginTop: 20 }}>
-                  <div className="filter-row">
-                    <div className="filter-field">
-                      <label className="filter-label" htmlFor="admin-rec-filter-department">Department</label>
-                      <select id="admin-rec-filter-department"><option value="">All departments</option></select>
-                    </div>
-                    <div className="filter-field">
-                      <label className="filter-label" htmlFor="admin-rec-filter-employee">Employee</label>
-                      <select id="admin-rec-filter-employee"><option value="">All employees</option></select>
-                    </div>
-                    <div className="filter-field">
-                      <label className="filter-label" htmlFor="admin-rec-filter-frequency">Frequency</label>
-                      <select id="admin-rec-filter-frequency">
-                        <option value="">All frequencies</option>
-                        <option value="Daily">Daily</option>
-                        <option value="Weekly">Weekly</option>
-                        <option value="Monthly">Monthly</option>
-                        <option value="Yearly">Yearly</option>
-                      </select>
-                    </div>
-                    <button type="button" id="clearAdminRecurringFilters" className="clear-btn">✕ Clear</button>
-                  </div>
-                </div>
                 <div className="table-card view-desktop-only" style={{ marginTop: 20 }}>
                   <div className="table-scroll">
                     <table className="data-table tf-hist-table">
@@ -2473,6 +2450,31 @@ export default function TaskflowDom() {
               <div id="erBody"></div>
             </section>
 
+            {/* EMP REPORT 2 — compact FMS-style employee performance view */}
+            <section id="view-emp-report-2" className="view" hidden={true}>
+              <div className="view-header-row" style={{ flexWrap: 'wrap', gap: 12 }}>
+                <div className="view-heading" style={{ marginBottom: 0 }}>
+                  <h2 className="view-title">Emp Report 2</h2>
+                  <p className="view-sub">FMS-style employee timeline with planned/actual dates, lead time, delay, overdue, early, and pending status.</p>
+                </div>
+                <div className="mis-toolbar">
+                  <label className="mis-field"><span>From</span><input type="date" id="er2From" /></label>
+                  <label className="mis-field"><span>To</span><input type="date" id="er2To" /></label>
+                  <label className="mis-field">
+                    <span>Employee</span>
+                    <select id="er2Employee"><option value="">All employees</option></select>
+                  </label>
+                  <label className="mis-field">
+                    <span>Project</span>
+                    <select id="er2Project"><option value="">All projects</option></select>
+                  </label>
+                  <button type="button" id="er2GenBtn" className="primary-btn primary-btn-inline">🔄 Generate</button>
+                  <button type="button" id="er2XlsBtn" className="ghost-btn" disabled={true}>⬇️ Excel</button>
+                </div>
+              </div>
+              <div id="er2Body"></div>
+            </section>
+
             {/* RATING REPORT — verifier ratings, employee-wise average */}
             <section id="view-rating-report" className="view" hidden={true}>
               <div className="view-header-row" style={{ flexWrap: 'wrap', gap: 12 }}>
@@ -2992,7 +2994,7 @@ export default function TaskflowDom() {
               <label>Original target date</label>
               <p id="updationCurrentDue" className="form-note" style={{ margin: 0 }}>Loading current target date…</p>
               <p className="form-note" role="status" style={{ margin: '6px 0 0' }}>
-                Time left at verification submission: <strong id="updationTimeAtSubmission">Calculating…</strong>
+                Time left when employee submitted: <strong id="updationTimeAtSubmission">Calculating…</strong>
                 <br />
                 Timer after updation: <strong id="updationTimeAfterExtra">Calculating…</strong>
               </p>
@@ -3000,7 +3002,7 @@ export default function TaskflowDom() {
             <div className="field-grid">
               <div className="field">
                 <label htmlFor="updation-extra-work">Extra hours to work</label>
-                <input id="updation-extra-work" type="number" min="0" step="0.5" placeholder="Hours" />
+                <input id="updation-extra-work" type="number" min="0" step="any" placeholder="Hours" />
                 <p id="updationHoursInfo" className="form-note" style={{ marginTop: 4 }}></p>
               </div>
               <div className="field">
@@ -3526,6 +3528,38 @@ export default function TaskflowDom() {
               <p id="correctionCurrentDue" className="form-note" aria-live="polite">
                 Time left and actual target date will appear here.
               </p>
+            </div>
+            <div className="field">
+              <p className="form-note" role="status" style={{ margin: 0 }}>
+                Time left when employee submitted: <strong id="correctionTimeAtSubmission">Calculating…</strong>
+                <br />
+                Timer after correction: <strong id="correctionTimeAfterExtra">Calculating…</strong>
+              </p>
+            </div>
+            <div className="field-grid">
+              <div className="field">
+                <label htmlFor="correction-extra-work">Extra hours to work</label>
+                <input id="correction-extra-work" type="number" min="0" step="any" placeholder="Hours" />
+                <p id="correctionHoursInfo" className="form-note" style={{ marginTop: 4 }}></p>
+              </div>
+              <div className="field">
+                <label>Target date impact</label>
+                <p id="correctionTargetStatus" className="form-note" role="status" style={{ margin: 0, fontWeight: 700 }}>
+                  Calculating…
+                </p>
+              </div>
+            </div>
+            <p id="correctionFinalTarget" className="form-note" style={{ marginTop: -8 }}></p>
+            <div className="field">
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                <input id="correction-change-target" type="checkbox" style={{ width: 'auto', margin: 0 }} />
+                Change target date
+              </label>
+            </div>
+            <div className="field" id="correctionNewDueWrap" hidden={true}>
+              <label htmlFor="correction-new-due">New target date <span className="optional">(optional)</span></label>
+              <input id="correction-new-due" type="date" />
+              <p className="form-note">The employee timer is based only on the extra work hours granted.</p>
             </div>
             <p id="correctionFormMsg" className="form-error" hidden={true}></p>
             <div className="modal-actions">

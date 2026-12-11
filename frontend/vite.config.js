@@ -25,8 +25,8 @@ export default defineConfig(({ mode }) => {
       host: '0.0.0.0',
       port: 5173,
       proxy: {
-        '/api': { target: env.TF_API_TARGET || 'http://localhost:4000', changeOrigin: true },
-        '/legacy': { target: env.TF_API_TARGET || 'http://localhost:4000', changeOrigin: true },
+        '/api': { target: 'http://localhost:4000', changeOrigin: true },
+        '/legacy': { target: 'http://localhost:4000', changeOrigin: true },
       },
     },
     build: {

@@ -224,8 +224,7 @@ function uniqueSites(...lists) {
 }
 
 function isSiteDeptUser(u) {
-  const blob = [u.department, u.designation, u.role].map((s) => String(s || '').toLowerCase()).join(' ');
-  return /site engineer|site incharge|site coordinator/.test(blob);
+  return String(u.department || '').trim().toLowerCase() === 'site engineer';
 }
 
 async function loadHeadTeam(headId, jwtUser) {
@@ -243,7 +242,9 @@ async function loadHeadTeam(headId, jwtUser) {
   if (usersError) throw usersError;
 
   const users = all || [];
-  const direct = users.filter((u) => String(u.reporting_head_id || '') === String(headId));
+  const direct = users.filter((u) =>
+    isSiteDeptUser(u) && String(u.reporting_head_id || '') === String(headId)
+  );
   const idSet = new Set(direct.map((u) => u.id));
   users.forEach((u) => {
     if (u.reporting_head_id && idSet.has(u.reporting_head_id) && !idSet.has(u.id)) {

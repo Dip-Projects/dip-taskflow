@@ -1,0 +1,206 @@
+const { elapsedWorkingHours } = require('./workingHours');
+
+const WORK_START_ACTIONS = new Set([
+  'start_task',
+  'reaccept_task',
+  'resume',
+  'correction',
+  'updation',
+  'verification_rejected',
+]);
+const WORK_STOP_ACTIONS = new Set([
+  'send_for_verification',
+  'hold',
+  'rescheduled_by_admin',
+]);
+const WORK_GRANT_ACTIONS = new Set(['correction', 'updation', 'verification_rejected']);
+
+function eventsOf(task) {
+  if (Array.isArray(task?.task_events)) return task.task_events;
+  if (typeof task?.task_events !== 'string') return [];
+  try {
+    const parsed = JSON.parse(task.task_events);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function timestamp(value) {
+  if (!value) return null;
+  const parsed = new Date(value).getTime();
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function numberOrNull(value) {
+  if (value == null || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function roundHoursToMinute(hours) {
+  return Math.round(hours * 60) / 60;
+}
+
+function verifierGrantHours(events, fallback = 0) {
+  let total = 0;
+  for (const event of events) {
+    if (!WORK_GRANT_ACTIONS.has(event?.action)) continue;
+    const amount = numberOrNull(event.extra_work_hours ?? event.extra_hours);
+    if (amount == null) continue;
+    total += Math.max(0, amount);
+  }
+  return Math.max(total, Math.max(0, numberOrNull(fallback) || 0));
+}
+
+function fmsTotalHoursAssigned(task) {
+  const events = eventsOf(task)
+    .filter((event) => event?.at)
+    .sort((a, b) => new Date(a.at) - new Date(b.at));
+  const grants = verifierGrantHours(events, task?.extra_hours);
+  const taskHours = numberOrNull(task?.original_hours_to_complete ?? task?.hours_to_complete) || 0;
+
+  return roundHoursToMinute(Math.max(0, taskHours) + grants);
+}
+
+function fmsEmployeeHoursTaken(task, now = new Date()) {
+  const events = eventsOf(task)
+    .filter((event) => event?.at && timestamp(event.at) != null)
+    .sort((a, b) => timestamp(a.at) - timestamp(b.at));
+  const submissions = events.filter((event) => event.action === 'send_for_verification');
+  const firstWorkStart = events.find((event) => WORK_START_ACTIONS.has(event.action));
+  const firstSubmission = submissions[0];
+  const acceptedAt = timestamp(task?.accepted_at);
+  const firstWorkStartAt = timestamp(firstWorkStart?.at);
+  const firstSubmissionAt = timestamp(firstSubmission?.at);
+  let activeStart = null;
+  if (
+    acceptedAt != null
+    && (
+      firstWorkStartAt == null
+      || (firstSubmissionAt != null && firstSubmissionAt < firstWorkStartAt)
+      || firstWorkStart?.action === 'resume'
+    )
+  ) {
+    activeStart = acceptedAt;
+  }
+
+  let total = 0;
+  const addActiveDuration = (endAt) => {
+    const end = timestamp(endAt);
+    if (activeStart != null && end != null && end > activeStart) {
+      total += elapsedWorkingHours(new Date(activeStart), new Date(end));
+    }
+    activeStart = null;
+  };
+
+  for (const event of events) {
+    if (WORK_START_ACTIONS.has(event.action)) {
+      if (activeStart != null) addActiveDuration(event.at);
+      activeStart = timestamp(event.at);
+    } else if (event.action === 'reschedule_approved' && !event.planned_work_due_at) {
+      addActiveDuration(event.at);
+    } else if (WORK_STOP_ACTIONS.has(event.action)) {
+      addActiveDuration(event.at);
+    }
+  }
+
+  const status = String(task?.status || '').toLowerCase();
+  const verificationStatus = String(task?.verification_status || '').toLowerCase();
+  const isFinished = ['completed', 'rejected'].includes(status) || verificationStatus === 'verified';
+  if (activeStart != null && !task?.is_on_hold && !isFinished && verificationStatus !== 'pending verification') {
+    total += elapsedWorkingHours(new Date(activeStart), now);
+  }
+
+  return roundHoursToMinute(total);
+}
+
+function fmsOverdueOrEarlyHours(steps) {
+  const employeeStepKeys = ['submit', 'updation', 'correction_1'];
+  const total = employeeStepKeys.reduce((sum, key) => {
+    const delay = numberOrNull(steps?.[key]?.delayHrs);
+    return sum + (delay == null ? 0 : delay);
+  }, 0);
+  return roundHoursToMinute(total);
+}
+
+function fmsHistoricalEmployeeOverdueHours(task) {
+  const events = eventsOf(task)
+    .filter((event) => event?.at && timestamp(event.at) != null)
+    .sort((a, b) => timestamp(a.at) - timestamp(b.at));
+  let total = 0;
+  let currentDue = null;
+
+  for (const event of events) {
+    if (['start_task', 'reaccept_task', 'resume'].includes(event.action)) {
+      currentDue = event.work_due_at || null;
+    } else if (WORK_GRANT_ACTIONS.has(event.action)) {
+      currentDue = event.planned_work_due_at || currentDue;
+    } else if (event.action === 'reschedule_approved') {
+      currentDue = event.planned_work_due_at || currentDue;
+    } else if (event.action === 'rescheduled_by_admin') {
+      currentDue = null;
+    } else if (event.action === 'overdue_extend') {
+      currentDue = event.extended_until || currentDue;
+    } else if (event.action === 'send_for_verification') {
+      const recorded = numberOrNull(event.employee_overdue_work_hours);
+      if (recorded != null) {
+        total += Math.max(0, recorded);
+      } else {
+        const due = timestamp(currentDue);
+        const sent = timestamp(event.at);
+        if (due != null && sent != null && sent > due) {
+          total += elapsedWorkingHours(new Date(due), new Date(sent));
+        }
+
+      }
+    }
+  }
+  return roundHoursToMinute(total);
+}
+
+function fmsEmployeeDeadline(task) {
+  const events = eventsOf(task)
+    .filter((event) => event?.at)
+    .sort((a, b) => new Date(a.at) - new Date(b.at));
+  const latest = events
+    .filter((event) =>
+      ['start_task', 'reaccept_task', 'resume', 'reschedule_approved', 'updation', 'correction', 'overdue_extend'].includes(event.action)
+    )
+    .slice(-1)[0];
+  if (!latest) return null;
+  return latest.action === 'overdue_extend'
+    ? latest.extended_until || null
+    : latest.work_due_at || latest.planned_work_due_at || null;
+}
+
+function fmsOriginalTargetDate(task) {
+  if (task?.original_target_date) return task.original_target_date;
+  const firstReschedule = eventsOf(task)
+    .filter((event) => (
+      event?.from_target_date
+      && ['reschedule_approved', 'rescheduled_by_admin'].includes(event.action)
+    ))
+    .sort((a, b) => timestamp(a.at) - timestamp(b.at))[0];
+  return firstReschedule?.from_target_date || task?.target_date || null;
+}
+
+function fmsCompletedOn(task) {
+  if (task?.verified_at || task?.first_verified_at) {
+    return task.verified_at || task.first_verified_at;
+  }
+  const verifiedEvent = eventsOf(task)
+    .filter((event) => event?.action === 'verified' && timestamp(event.at) != null)
+    .sort((a, b) => timestamp(b.at) - timestamp(a.at))[0];
+  return verifiedEvent?.at || null;
+}
+
+module.exports = {
+  fmsTotalHoursAssigned,
+  fmsEmployeeHoursTaken,
+  fmsEmployeeDeadline,
+  fmsOverdueOrEarlyHours,
+  fmsHistoricalEmployeeOverdueHours,
+  fmsOriginalTargetDate,
+  fmsCompletedOn,
+};

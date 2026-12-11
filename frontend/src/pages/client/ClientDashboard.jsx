@@ -83,7 +83,6 @@ function buildRecentActivity(data) {
   add(media.siteDocuments, (row) => row.document_date || row.created_at, "document", "Site document uploaded", (row) => row.folder_type || row.info || "");
   add((media.photos || []).filter((row) => row.source !== "drawing" && row.image_type !== "graphical"),
     (row) => row.actual_created_at || row.created_at, "photo", "Site photo added", (row) => row.caption || "");
-  add(data?.overview?.recent, (row) => row.created_at, "material", "Material request", (row) => row.material_name || "");
   return events
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
     .slice(0, 6);
@@ -148,22 +147,21 @@ export default function ClientDashboard({ siteName, clientName, onNavigate }) {
     const site = encodeURIComponent(siteName);
     Promise.allSettled([
       api(`/client/media?site=${site}`),
-      api(`/client/overview?site=${site}`),
       api(`/client/site-profile?site=${site}`),
       api(`/client/site-team?site=${site}`),
     ]).then((results) => {
       if (cancelled) return;
-      const labels = ["site files", "site summary", "site profile", "attendance"];
+      const labels = ["site files", "site profile", "attendance"];
       setErrors(results.flatMap((result, index) =>
         result.status === "rejected"
           ? [`Could not load ${labels[index]}: ${result.reason?.message || "Please try again."}`]
           : [],
       ));
+      const media = results[0].status === "fulfilled" ? results[0].value : null;
       setDashboard({
-        media: results[0].status === "fulfilled" ? results[0].value : null,
-        overview: results[1].status === "fulfilled" ? results[1].value : null,
-        profile: results[2].status === "fulfilled" ? results[2].value : null,
-        team: results[3].status === "fulfilled" ? results[3].value : null,
+        media,
+        profile: results[1].status === "fulfilled" ? results[1].value : null,
+        team: results[2].status === "fulfilled" ? results[2].value : null,
       });
       setLoading(false);
     });
@@ -178,11 +176,40 @@ export default function ClientDashboard({ siteName, clientName, onNavigate }) {
   const lateCount = team.filter((person) => person.attendance_status === "late").length;
   const maxActivity = Math.max(1, ...activityDays.map((day) => day.dpr + day.wpr + day.files));
   const profile = dashboard?.profile;
-  const contacts = [
-    { role: profile?.head_designation || "Project head", name: profile?.head_name, phone: profile?.head_contact_no },
-    { role: profile?.incharge_designation || "Site coordinator", name: profile?.incharge_name, phone: profile?.incharge_contact_no },
-    { role: profile?.pc_designation || "Process controller", name: profile?.pc_name, phone: profile?.pc_contact_no },
-  ].filter((contact) => contact.name || contact.phone);
+
+  // Site contacts: Head, then ONE middle contact (first present of: Incharge → Coordinator → Engineer), then PC.
+  // No duplicates — once a name is used it's skipped.
+  const seenNames = new Set();
+  const pickContact = (role, name, phone) => {
+    if (!name && !phone) return null;
+    const key = String(name || "").trim().toLowerCase();
+    if (key && seenNames.has(key)) return null;
+    if (key) seenNames.add(key);
+    return { role, name, phone };
+  };
+
+  // Head (always first if present)
+  const headContact = pickContact(
+    profile?.head_designation || "Head",
+    profile?.head_name,
+    profile?.head_contact_no,
+  );
+
+  // Middle: first available of Site Incharge → Coordinator → Engineer from site-team
+  const topEngineer = team[0];
+  const middleContact =
+    pickContact(profile?.incharge_designation || "Site Incharge", profile?.incharge_name, profile?.incharge_contact_no) ||
+    pickContact(profile?.coordinator_designation || "Coordinator", profile?.coordinator_name, profile?.coordinator_contact_no) ||
+    (topEngineer ? pickContact(topEngineer.designation || "Site Engineer", topEngineer.name, topEngineer.phone || null) : null);
+
+  // PC (always last if present)
+  const pcContact = pickContact(
+    profile?.pc_designation || "PC",
+    profile?.pc_name,
+    profile?.pc_contact_no,
+  );
+
+  const contacts = [headContact, middleContact, pcContact].filter(Boolean);
   const metrics = [
     { label: "Daily reports", value: media ? (media.dprs || []).filter((row) => String(row.report_type || "").toLowerCase() !== "morning").length : null, icon: "report", tone: "blue" },
     { label: "Weekly reports", value: media ? (media.wprs || []).length : null, icon: "weekly", tone: "purple" },
@@ -261,7 +288,7 @@ export default function ClientDashboard({ siteName, clientName, onNavigate }) {
 
           <section className="cp-dashboard-card">
             <div className="cp-dashboard-card-head">
-              <div><h2>Recent site activity</h2><p>Latest reports, documents and material requests</p></div>
+              <div><h2>Recent site activity</h2><p>Latest reports and documents</p></div>
               <button type="button" className="cp-dashboard-link" onClick={() => onNavigate("media")}>
                 See all <DashboardIcon name="arrow" />
               </button>

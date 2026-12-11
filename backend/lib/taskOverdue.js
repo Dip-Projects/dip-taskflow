@@ -64,7 +64,6 @@ function isFinishedTask(t) {
     st === 'completed'
     || st === 'rejected'
     || vs === 'verified'
-    || vs === 'verification rejected'
   );
 }
 
@@ -175,6 +174,47 @@ function assignedWorkDeadline(t) {
 function employeeWorkDueDate(t) {
   if (needsReaccept(t)) return null;
   if (!t?.accepted_at) return null;
+  const events = eventsOf(t)
+    .filter((event) => event?.at)
+    .sort((a, b) => new Date(a.at) - new Date(b.at));
+  const latestGrant = events
+    .filter((event) => ['updation', 'correction', 'verification_rejected'].includes(event.action))
+    .slice(-1)[0];
+  const latestSubmission = events
+    .filter((event) => event.action === 'send_for_verification')
+    .slice(-1)[0];
+  const activeGrant = latestGrant
+    && (!latestSubmission || new Date(latestGrant.at) > new Date(latestSubmission.at))
+    ? latestGrant
+    : null;
+  const latestExtension = events
+    .filter((event) => event.action === 'overdue_extend' && event.extended_until)
+    .slice(-1)[0];
+  const latestResume = events
+    .filter((event) => event.action === 'resume' && event.work_due_at)
+    .slice(-1)[0];
+  const latestDeadlineEvent = [activeGrant, latestExtension, latestResume]
+    .filter(Boolean)
+    .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+  if (latestDeadlineEvent) {
+    const due = latestDeadlineEvent.action === 'overdue_extend'
+      ? latestDeadlineEvent.extended_until
+      : latestDeadlineEvent.planned_work_due_at || latestDeadlineEvent.work_due_at;
+    if (due) return toDate(due);
+  }
+  if (
+    activeGrant
+  ) {
+    const plannedDue = toDate(activeGrant.planned_work_due_at);
+    if (plannedDue) return plannedDue;
+  }
+  if (['Updation Required', 'Verification Rejected'].includes(t.verification_status)) {
+    const grantStart = toDate(t.resumed_at);
+    const grantHours = num(t.hold_remaining_hours);
+    if (grantStart && grantHours != null && grantHours >= 0) {
+      return grantHours > 0 ? addWorkingHours(grantStart, grantHours) : grantStart;
+    }
+  }
   const stored = toDate(t.work_due_at);
   if (stored) return stored;
   const anchor = toDate(workTimerAnchor(t));
@@ -186,6 +226,8 @@ function employeeWorkDueDate(t) {
         let dueAt = null;
         if (['start_task', 'reaccept_task', 'resume'].includes(event.action)) {
           dueAt = toDate(event.work_due_at);
+        } else if (event.action === 'overdue_extend') {
+          dueAt = toDate(event.extended_until);
         } else if (['reschedule_approved', 'updation', 'correction'].includes(event.action)) {
           dueAt = toDate(event.planned_work_due_at);
         }
@@ -206,6 +248,19 @@ function employeeWorkDueDate(t) {
  */
 function employeeDueDate(t) {
   return employeeWorkDueDate(t) || assignedWorkDeadline(t);
+}
+
+function resumeWorkDueAt(t, resumedAt, heldSeconds = 0) {
+  const resumed = toDate(resumedAt);
+  if (!resumed) return null;
+  const latestHold = eventsOf(t)
+    .filter((event) => event?.action === 'hold' && event?.at)
+    .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+  const heldDue = toDate(latestHold?.work_due_at_at_hold);
+  const due = heldDue || toDate(t?.work_due_at) || employeeDueDate(t);
+  const heldHours = Math.max(0, num(heldSeconds) || 0) / 3600;
+  if (due && heldHours > 0) return addWorkingHours(due, heldHours);
+  return due || resumed;
 }
 
 const RESCHEDULE_ACTIONS = ['reschedule_approved', 'rescheduled_by_admin'];
@@ -270,6 +325,13 @@ function isAssignmentOverdue(t, now = new Date()) {
   const due = employeeWorkDueDate(t);
   if (!due) return false;
   return now > due;
+}
+
+function employeeOverdueWorkingHoursAt(t, now = new Date()) {
+  const due = employeeDueDate(t);
+  const end = toDate(now);
+  if (!due || !end || end <= due) return 0;
+  return Math.max(0, elapsedWorkingHours(due, end));
 }
 
 /** A plan date with no time means "by close of business" on that day. */
@@ -479,6 +541,7 @@ module.exports = {
   overdueSince,
   overdueCalendarDays,
   overdueWorkingHours,
+  employeeOverdueWorkingHoursAt,
   originalPlanDate,
   activePlanDate,
   wasRescheduled,
@@ -490,6 +553,7 @@ module.exports = {
   assignedWorkDeadline,
   employeeWorkDueDate,
   employeeDueDate,
+  resumeWorkDueAt,
   workTimerAnchor,
   workTimerBudgetHours,
   holdSecondsBetween,

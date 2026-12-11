@@ -15,6 +15,8 @@ const WprReport = lazy(() => import("../mdo/WprReport.jsx"));
 
 const pad = (n) => String(n).padStart(2, "0");
 const norm = (v) => String(v || "").trim().toLowerCase();
+const isSiteEngineerDepartment = (user) =>
+  norm(user?.department) === "site engineer";
 const istToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const istDate = (ts) => {
   if (!ts) return "";
@@ -167,7 +169,9 @@ export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveAp
         api("/master/my-team"),
         fetchActiveSiteNames(),
       ]);
-      const team = (packed?.team || []).filter((u) => u?.username);
+      const team = (packed?.team || []).filter((u) =>
+        u?.username && isSiteEngineerDepartment(u)
+      );
       const usernames = [...new Set(team.map((u) => u.username).filter(Boolean))];
       let attRows = [];
       let leaveRows = [];

@@ -26,8 +26,7 @@ function isFinishedTask(t) {
   return (
     st === 'completed' ||
     st === 'rejected' ||
-    vs === 'verified' ||
-    vs === 'verification rejected'
+    vs === 'verified'
   );
 }
 

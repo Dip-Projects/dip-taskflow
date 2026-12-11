@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+const API_BASE = import.meta.env?.VITE_API_BASE || '/api';
 
 export function getToken() {
   return localStorage.getItem('tf_token');
@@ -264,6 +264,20 @@ export function isSiteHead(user) {
     .map((s) => String(s || '').toLowerCase())
     .join(' ');
   return /site incharge|project head|site head/.test(blob);
+}
+
+/** The Head Dashboard is restricted to the site head, not other site oversight roles. */
+export function isSiteDashboardHead(user) {
+  if (!user) return false;
+
+  const role = String(user.role || '').toLowerCase().trim();
+  const designation = String(user.designation || user.site_role || '').toLowerCase().trim();
+  const blob = `${role} ${designation}`;
+
+  if (/incharge|co-?ordinator/.test(blob)) return false;
+  if (user.is_head) return true;
+  return ['head', 'project head', 'site head'].includes(role)
+    || ['head', 'project head', 'site head'].includes(designation);
 }
 
 export function canToggleSite(user) {

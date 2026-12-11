@@ -1129,6 +1129,37 @@ function buildPendingMaterialsHtml(rows) {
   </div>`;
 }
 
+function mergeMaterialRequirements(payloadRequirements, pendingRows) {
+  const merged = new Map();
+  const add = (name, quantity, unit, requestedBy, requestedAt) => {
+    const normalizedName = String(name || "").trim();
+    if (!normalizedName) return;
+    const normalizedUnit = String(unit || "").trim().toLowerCase();
+    const key = `${normalizedName.toLowerCase()}::${normalizedUnit}`;
+    const existing = merged.get(key);
+    const nextQuantity = Number(quantity) || 0;
+    if (existing) {
+      existing.quantity = (Number(existing.quantity) || 0) + nextQuantity;
+      return;
+    }
+    merged.set(key, {
+      material_name: normalizedName,
+      quantity: nextQuantity,
+      unit_name: String(unit || "").trim(),
+      requested_by: requestedBy || "—",
+      created_at: requestedAt || "",
+    });
+  };
+
+  (payloadRequirements || []).forEach((item) =>
+    add(item.name, item.qty, item.unit, item.requested_by, item.created_at)
+  );
+  (pendingRows || []).forEach((item) =>
+    add(item.material_name, item.quantity, item.unit_name, item.requested_by, item.created_at)
+  );
+  return [...merged.values()];
+}
+
 // ─── Full PDF HTML builder (preview/legacy, non-paginated) ──────────────────
 function buildEveningPdfHtml(payload, pendingMaterials) {
   _secNum = 0;
@@ -1171,7 +1202,8 @@ function buildEveningPdfHtml(payload, pendingMaterials) {
     buildPlanningHtml(payload.planning),
   );
 
-  const pendingMaterialsHtml = buildPendingMaterialsHtml(pendingMaterials);
+  const requirementRows = mergeMaterialRequirements(payload.materialRequirement, pendingMaterials);
+  const pendingMaterialsHtml = buildPendingMaterialsHtml(requirementRows);
 
   const genTime = new Date().toLocaleString("en-IN", {
     day: "2-digit",
@@ -1871,7 +1903,8 @@ async function generateEveningPdf(payload, onProgress) {
 
   onProgress("Fetching pending materials…");
   const pendingMaterials = await fetchPendingMaterials(payload.site);
-  const pmHtml = buildPendingMaterialsHtml(pendingMaterials);
+  const requirementRows = mergeMaterialRequirements(payload.materialRequirement, pendingMaterials);
+  const pmHtml = buildPendingMaterialsHtml(requirementRows);
 
   const sectionDefs = [
     ["TODAY'S WORK SUMMARY", buildSummaryHtml(payload.summary)],
@@ -5121,6 +5154,133 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
     return msg;
   }
 
+  function buildEveningWhatsAppText(payload, requirementRows = []) {
+    const RULE = "━━━━━━━━━━━━━━━━━━";
+    const formatDate = (value) => {
+      if (!value) return "—";
+      const [year, month, day] = String(value).slice(0, 10).split("-");
+      return year && month && day ? `${day}-${month}-${year}` : String(value);
+    };
+    const cleanLines = (value) =>
+      String(value || "")
+        .split("\n")
+        .map((line) => line.replace(/^\s*[•◦*-]\s*/, "").trim())
+        .filter(Boolean);
+    const itemLabel = (item) => {
+      const name = String(item?.name || item?.material_name || item?.labour || "—").trim();
+      const qty = item?.qty ?? item?.quantity ?? item?.count;
+      const unit = String(item?.unit || item?.unit_name || "").trim();
+      return `${name} – ${qty || 0}${unit ? ` ${unit}` : ""}`;
+    };
+    const lines = [
+      "*📋 EVENING DAILY PROGRESS REPORT (DPR)*",
+      "",
+      `*🏗️ Project:* ${payload.site || "—"}`,
+      `*📅 Date:* ${formatDate(payload.date)}`,
+      `*👷 Site Engineer:* ${payload.employeeName || payload.engineer || "—"}`,
+      "*📄 Report Type:* Evening DPR",
+      "",
+      RULE,
+      "",
+      "*1. 📝 TODAY'S WORK PROGRESS*",
+      "",
+    ];
+
+    const summaryLines = cleanLines(payload.summary);
+    if (summaryLines.length) {
+      summaryLines.forEach((line) => lines.push(`• ${line}`));
+    } else {
+      lines.push("• —");
+    }
+
+    lines.push("", RULE, "", "*2. 👷 MANPOWER DETAILS*", "");
+    const manpower = (payload.manpower || []).filter((item) =>
+      item?.labour || item?.category
+    );
+    if (manpower.length) {
+      const groups = new Map();
+      manpower.forEach((item) => {
+        const scope = String(item.displayScope || item.scope || "Contractor Manpower").trim();
+        if (!groups.has(scope)) groups.set(scope, []);
+        groups.get(scope).push(item);
+      });
+      groups.forEach((items, scope) => {
+        lines.push(`*${scope}*`);
+        items.forEach((item) => {
+          const skill = item.skill && item.skill !== "—" ? ` (${item.skill})` : "";
+          lines.push(`• ${item.labour || item.category || "Worker"}${skill} – ${Number(item.count) || 0}`);
+        });
+        lines.push("");
+      });
+      const total = manpower.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
+      lines.push(`*Total Manpower: ${total}*`);
+    } else {
+      lines.push("• —");
+    }
+
+    lines.push("", RULE, "", "*3. 🧱 MATERIAL CONSUMPTION*", "");
+    const material = (payload.material || []).filter((item) => item?.name);
+    if (material.length) material.forEach((item) => lines.push(`• ${itemLabel(item)}`));
+    else lines.push("• —");
+
+    lines.push("", RULE, "", "*4. 📦 MATERIAL REQUIREMENT*", "");
+    const requirements = (requirementRows || []).filter((item) =>
+      item?.name || item?.material_name
+    );
+    if (requirements.length) requirements.forEach((item) => lines.push(`• ${itemLabel(item)}`));
+    else lines.push("• —");
+
+    lines.push("", RULE, "", "*5. 🏗️ CEMENT DETAILS*", "");
+    lines.push(`• Opening Available: ${payload.cementAvailable || 0} Bags`);
+    lines.push(`• Received Today: ${payload.cementReceived || 0} Bags`);
+    lines.push(`• Used Today: ${payload.cementUsed || 0} Bags`);
+    lines.push(`• Closing Balance: ${payload.cementBalance || 0} Bags`);
+    if (payload.cementUsedDesc) lines.push("", `*Consumption Description:* ${payload.cementUsedDesc}`);
+
+    lines.push("", RULE, "", "*6. 🧪 CONCRETE DETAILS*", "");
+    lines.push(`• Concrete at Site: ${payload.concreteOnsite || 0} m³`);
+    lines.push(`• Theoretical Quantity: ${payload.concreteTheoretical || 0} m³`);
+    if (payload.concreteDescription) {
+      lines.push("", `*Description:* ${payload.concreteDescription}`);
+    }
+
+    lines.push("", RULE, "", "*7. 👥 SITE VISITORS*", "");
+    const visitors = (payload.visitors || []).filter((item) => item?.name);
+    if (visitors.length) {
+      visitors.forEach((visitor, index) => {
+        lines.push(`*${index + 1}. ${visitor.name}*`);
+        if (visitor.instruction) lines.push(`• ${visitor.instruction}`);
+      });
+    } else {
+      lines.push("• —");
+    }
+
+    lines.push("", RULE, "", "*8. 🚜 EQUIPMENT DETAILS*", "");
+    const equipment = (payload.equipment || []).filter((item) => item?.name);
+    if (equipment.length) equipment.forEach((item) => lines.push(`• ${itemLabel(item)}`));
+    else lines.push("• —");
+
+    lines.push("", RULE, "", "*9. 📅 NEXT DAY'S WORK PLAN*", "");
+    const planning = cleanLines(payload.planning);
+    if (planning.length) planning.forEach((item, index) => lines.push(`${index + 1}. ${item}`));
+    else lines.push("• —");
+
+    if (payload.cube) {
+      lines.push("", RULE, "", "*10. 🧪 CUBE TEST RESULTS*", "");
+      cleanLines(payload.cube).forEach((item) => lines.push(`• ${item}`));
+    }
+    if ((payload.customFields || []).some((item) => item?.title && item?.value)) {
+      lines.push("", RULE, "", "*11. ℹ️ ADDITIONAL INFORMATION*", "");
+      payload.customFields
+        .filter((item) => item?.title && item?.value)
+        .forEach((item) => lines.push(`*${item.title}:* ${item.value}`));
+    }
+
+    lines.push("", RULE, "", `*Submitted By:* ${payload.employeeName || payload.engineer || "—"}`);
+    lines.push(`*Report:* Evening DPR`);
+    return lines.join("\n");
+  }
+
   function openWhatsAppShare(messageText) {
     const encodedMessage = encodeURIComponent(messageText);
     const mobileDeepLink = `whatsapp://send?text=${encodedMessage}`;
@@ -5170,7 +5330,6 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
           title: `Evening DPR - ${site} - ${fmtDate(date)}`,
-          text: `Please find attached the Evening DPR for ${site} dated ${fmtDate(date)}.`,
           files: [file],
         });
       } else {
@@ -5183,15 +5342,26 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
         a.href = URL.createObjectURL(blob);
         a.download = fileName;
         a.click();
-        setTimeout(() => {
-          window.open("https://web.whatsapp.com", "_blank");
-        }, 1000);
+        window.open("https://web.whatsapp.com", "_blank", "noopener,noreferrer");
       }
     } catch (err) {
       if (err.name !== "AbortError") {
         showToast("err", "Could not share: " + err.message);
       }
     }
+  };
+  const handleShareEveningMessage = async () => {
+    if (!site || !engineer || !summary.trim()) {
+      showToast("err", "Site, engineer and work summary are required.");
+      return;
+    }
+    const payload = collectPayload();
+    const pendingMaterials = await fetchPendingMaterials(payload.site);
+    const requirementRows = mergeMaterialRequirements(
+      payload.materialRequirement,
+      pendingMaterials,
+    );
+    openWhatsAppShare(buildEveningWhatsAppText(payload, requirementRows));
   };
   const handleWhatsApp = async () => {
     if (!site || !engineer || !summary.trim()) {
@@ -5310,7 +5480,22 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
               >
                 <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z" />
               </svg>
-              Share to WhatsApp
+              Share PDF
+            </button>
+
+            <button
+              className="btn btn-whatsapp"
+              onClick={handleShareEveningMessage}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+              >
+                <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z" />
+              </svg>
+              Share WhatsApp Message
             </button>
           </>
         )}

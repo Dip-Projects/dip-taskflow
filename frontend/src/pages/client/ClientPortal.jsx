@@ -7,6 +7,21 @@ import "./ClientPortal.css";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
 
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const fmtDateTime = (iso) => {
   if (!iso) return "—";
@@ -55,9 +70,19 @@ function parseSiteNames(raw) {
           .filter(Boolean) || []
       );
     }
+
     return [raw.trim()].filter(Boolean);
   }
+
   return [];
+}
+
+function filterClientSites(candidates, activeSites) {
+  const assigned = Array.isArray(candidates)
+    ? candidates
+    : assignedSitesFromUser({ site_names: candidates });
+  const filtered = filterActiveSiteNames(assigned, activeSites);
+  return filtered.length ? filtered : assigned;
 }
 
 function initials(name) {
@@ -289,6 +314,22 @@ const IcoBoxNav = ({ w = 16, h = 16 }) => (
     <line x1="12" y1="22" x2="12" y2="12" />
   </svg>
 );
+const IcoChevron = ({ open }) => (
+  <svg
+    className={`cp-tree-chevron${open ? " open" : ""}`}
+    width="14"
+    height="14"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="m9 18 6-6-6-6" />
+  </svg>
+);
 const IcoFolder = ({ w = 16, h = 16 }) => (
   <svg
     width={w}
@@ -473,180 +514,6 @@ const STATUS_CFG = {
   rejected: { label: "Rejected", icon: <IcoX />, cls: "rejected" },
 };
 
-// ─── Confirm dialog ───────────────────────────────────────────────────────────
-// action: "received" (client accepted) | "rejected"
-function ConfirmDialog({ action, material, onConfirm, onCancel, loading }) {
-  const isAccept = action === "received";
-  return (
-    <div
-      className="cp-confirm-backdrop"
-      onClick={(e) => e.target === e.currentTarget && onCancel()}
-    >
-      <div className="cp-confirm-box">
-        <div className="cp-confirm-title">
-          {isAccept ? "Accept this request?" : "Reject this request?"}
-        </div>
-        <div className="cp-confirm-body">
-          {isAccept ? (
-            <>
-              Approving <strong>{material}</strong> will allow the site team to
-              proceed with procurement.
-            </>
-          ) : (
-            <>
-              Rejecting <strong>{material}</strong> will notify the site team
-              this item won't be supplied. This cannot be undone.
-            </>
-          )}
-        </div>
-        <div className="cp-confirm-btns">
-          <button
-            className="cp-btn"
-            style={{
-              background: isAccept ? "#1f7a4d" : "#b3261e",
-              color: "#fff",
-              flex: 1,
-            }}
-            onClick={onConfirm}
-            disabled={loading}
-          >
-            {loading ? "Saving…" : isAccept ? "Yes, Accept" : "Yes, Reject"}
-          </button>
-          <button
-            className="cp-btn"
-            style={{
-              background: "#eef1f5",
-              color: "#5c6b7a",
-              border: "1.5px solid #e1e5eb",
-              flex: 1,
-            }}
-            onClick={onCancel}
-            disabled={loading}
-          >
-            Cancel
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ─── Single material card ─────────────────────────────────────────────────────
-function MaterialCard({ r, onAction }) {
-  const [actioning, setActioning] = useState(false);
-  const [confirm, setConfirm] = useState(null); // "received" (accept) | "rejected"
-
-  const status = r.status || "pending";
-  const cfg = STATUS_CFG[status] || STATUS_CFG.pending;
-
-  const handleAction = async () => {
-    setActioning(true);
-    await onAction(r.id, confirm, r.material_name);
-    setActioning(false);
-    setConfirm(null);
-  };
-
-  return (
-    <>
-      {confirm && (
-        <ConfirmDialog
-          action={confirm}
-          material={r.material_name}
-          onConfirm={handleAction}
-          onCancel={() => setConfirm(null)}
-          loading={actioning}
-        />
-      )}
-      <div className={`cp-mcard status-${status}`}>
-        <div className="cp-mcard-top">
-          <div>
-            <div className="cp-mcard-name">{r.material_name}</div>
-            <div className="cp-mcard-qty">
-              {r.quantity} {r.unit_name}
-            </div>
-          </div>
-          <span className={`cp-status ${cfg.cls}`}>
-            {cfg.icon} {cfg.label}
-          </span>
-        </div>
-
-        <div className="cp-mcard-meta">
-          <span>
-            <IcoUser /> Requested by <strong>{r.requested_by || "—"}</strong>
-          </span>
-          {" · "}
-          <span>
-            <IcoClock /> {fmtDateTime(r.created_at)}
-          </span>
-          {status === "received" && r.actioned_at && (
-            <>
-              <br />
-              Accepted by <strong>{r.actioned_by || "Client"}</strong> on{" "}
-              {fmtDateTime(r.actioned_at)}
-            </>
-          )}
-          {status === "rejected" && r.actioned_at && (
-            <>
-              <br />
-              Rejected by <strong>{r.actioned_by || "Client"}</strong> on{" "}
-              {fmtDateTime(r.actioned_at)}
-            </>
-          )}
-        </div>
-
-        {status === "pending" && (
-          <div className="cp-mcard-actions">
-            <button
-              className="cp-btn cp-btn-accept"
-              onClick={() => setConfirm("received")}
-              disabled={actioning}
-            >
-              <IcoCheck /> Accept
-            </button>
-            <button
-              className="cp-btn cp-btn-reject"
-              onClick={() => setConfirm("rejected")}
-              disabled={actioning}
-            >
-              <IcoX /> Reject
-            </button>
-          </div>
-        )}
-      </div>
-    </>
-  );
-}
-
-const IcoChevron = ({ open }) => (
-  <svg
-    className={`cp-tree-chevron${open ? " open" : ""}`}
-    width="12"
-    height="12"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <polyline points="9 18 15 12 9 6" />
-  </svg>
-);
-const MONTH_NAMES = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-];
-
 function ymdKey(iso) {
   if (!iso) return "";
   const s = String(iso);
@@ -777,7 +644,7 @@ function buildBrowseTree(media) {
   const drawingCats = {};
 
   const bump = (dayKey, type, count = 1) => {
-    if (!dayKey || dayKey > today || !type) return;
+    if (!dayKey || !type) return;
     const monthKey = dayKey.slice(0, 7);
     const wKey = weekKeyOf(dayKey);
     if (!monthKey || !wKey) return;
@@ -806,7 +673,7 @@ function buildBrowseTree(media) {
   });
   (media.drawings || []).forEach((d) => {
     const dayKey = ymdKey(d.drawing_date);
-    if (!dayKey || dayKey > today) return;
+    if (!dayKey) return;
     let files = d.file_urls;
     if (typeof files === "string") {
       try {
@@ -1138,197 +1005,6 @@ function Overview({ siteName, clientName, onNavigate }) {
 }
 
 
-// ─── Material requests panel ──────────────────────────────────────────────────
-function MaterialRequests({ siteName, userName, onStatsChange }) {
-  const [rows, setRows] = useState([]);
-  const [allRows, setAllRows] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState("pending");
-  const [toast, setToast] = useState(null);
-  const [filterOpen, setFilterOpen] = useState(false);
-  const showToast = (type, msg) => {
-    setToast({ type, msg });
-    setTimeout(() => setToast(null), 4000);
-  };
-
-  const dbStatusForFilter = (f) => {
-    if (f === "accepted") return "received";
-    if (f === "rejected") return "rejected";
-    if (f === "pending") return "pending";
-    return null;
-  };
-
-  const load = useCallback(async () => {
-    if (!siteName) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const dbStatus = dbStatusForFilter(filter);
-      const qs = new URLSearchParams({ site: siteName });
-      if (dbStatus) qs.set("status", dbStatus);
-      const data = await api(`/client/materials?${qs.toString()}`);
-      setRows(data || []);
-    } catch (_) {
-      setRows([]);
-    }
-    setLoading(false);
-  }, [siteName, filter]);
-
-  const loadStats = useCallback(async () => {
-    if (!siteName) return;
-    try {
-      const data = await api(`/client/materials?site=${encodeURIComponent(siteName)}`);
-      setAllRows(data || []);
-      if (onStatsChange) {
-        onStatsChange((data || []).filter((r) => r.status === "pending").length);
-      }
-    } catch (_) {
-      setAllRows([]);
-    }
-  }, [siteName, onStatsChange]);
-
-  useEffect(() => {
-    load();
-    loadStats();
-  }, [load, loadStats]);
-
-  const handleAction = async (id, newStatus, materialName) => {
-    try {
-      await api(`/client/materials/${id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status: newStatus }),
-      });
-    } catch (err) {
-      showToast("err", "Update failed: " + (err.message || "try again"));
-      return;
-    }
-    showToast(
-      "ok",
-      newStatus === "received"
-        ? `"${materialName}" accepted.`
-        : `"${materialName}" rejected.`,
-    );
-    load();
-    loadStats();
-  };
-
-  const stats = {
-    pending: allRows.filter((r) => r.status === "pending").length,
-    accepted: allRows.filter((r) => r.status === "received").length,
-    rejected: allRows.filter((r) => r.status === "rejected").length,
-  };
-
-  const FILTERS = [
-    { key: "pending", label: `Pending (${stats.pending})`, cls: "act-amber" },
-    {
-      key: "accepted",
-      label: `Accepted (${stats.accepted})`,
-      cls: "act-green",
-    },
-    { key: "rejected", label: `Rejected (${stats.rejected})`, cls: "act-red" },
-    { key: "all", label: `All (${allRows.length})`, cls: "act" },
-  ];
-
-  return (
-    <div>
-      <div className="cp-stats">
-        <div className="cp-stat">
-          <div className="cp-stat-num amber">{stats.pending}</div>
-          <div className="cp-stat-label">Pending</div>
-        </div>
-        <div className="cp-stat">
-          <div className="cp-stat-num green">{stats.accepted}</div>
-          <div className="cp-stat-label">Accepted</div>
-        </div>
-        <div className="cp-stat">
-          <div className="cp-stat-num red">{stats.rejected}</div>
-          <div className="cp-stat-label">Rejected</div>
-        </div>
-      </div>
-
-      <div className="cp-filter-bar" id="cp-filter-bar">
-        <button
-          type="button"
-          className={`cp-filter-toggle${filterOpen ? " open" : ""}`}
-          onClick={() => setFilterOpen((o) => !o)}
-        >
-          <IcoFilter />
-          <span className="cp-filter-toggle-text">
-            {FILTERS.find((f) => f.key === filter)?.label || "Filter"}
-          </span>
-          <span className="cp-filter-toggle-chevron">
-            <IcoChevron open={filterOpen} />
-          </span>
-        </button>
-
-        <div className={`cp-filter-panel${filterOpen ? " open" : ""}`}>
-          <div className="cp-filters">
-            {FILTERS.map((f) => (
-              <button
-                key={f.key}
-                className={`cp-chip${filter === f.key ? " " + f.cls : ""}`}
-                onClick={() => {
-                  setFilter(f.key);
-                  setFilterOpen(false);
-                  scrollToTop();
-                }}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      <div className="cp-section-head">
-        <button
-          className="cp-refresh-btn"
-          onClick={() => {
-            load();
-            loadStats();
-          }}
-        >
-          <IcoRefresh /> Refresh
-        </button>
-      </div>
-
-      {loading ? (
-        <div className="cp-loading">
-          <div className="cp-spinner" /> Loading requests…
-        </div>
-      ) : !rows.length ? (
-        <div className="cp-empty">
-          <IcoBox />
-          <div className="cp-empty-title">
-            No {filter === "all" ? "" : filter + " "}requests
-          </div>
-          <div className="cp-empty-sub">
-            {filter === "pending"
-              ? "All caught up — no pending approvals."
-              : `No ${filter} material requests found.`}
-          </div>
-        </div>
-      ) : (
-        rows.map((r) => (
-          <MaterialCard key={r.id} r={r} onAction={handleAction} />
-        ))
-      )}
-
-      {toast && (
-        <div className={`cp-toast ${toast.type}`}>
-          {toast.type === "ok" ? <IcoCheck /> : <IcoX />}
-          {toast.msg}
-        </div>
-      )}
-    </div>
-  );
-}
-const isMobileDevice = () =>
-  /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-
-/** Phones + tablets (incl. iPadOS desktop UA) — iframe PDF/Drive often blank here. */
 function isMobileOrTablet() {
   if (typeof window === "undefined") return false;
   const ua = navigator.userAgent || "";
@@ -3882,7 +3558,7 @@ export default function ClientPortal() {
       try {
         const portal = await api("/client/portal");
         if (cancelled) return;
-        const sites = filterActiveSiteNames(assignedSitesFromUser({
+        const sites = filterClientSites(assignedSitesFromUser({
           site_name: portal.user?.site_name,
           site_names: portal.sites || portal.user?.site_names,
         }), activeSites);
@@ -3903,7 +3579,7 @@ export default function ClientPortal() {
         if (stored) {
           try {
             const u = JSON.parse(stored);
-            const sites = filterActiveSiteNames(assignedSitesFromUser(u), activeSites);
+            const sites = filterClientSites(assignedSitesFromUser(u), activeSites);
             setUser({
               ...u,
               role: "Client",
@@ -3918,7 +3594,7 @@ export default function ClientPortal() {
           } catch (_) {}
         }
         if (authUser) {
-          const sites = filterActiveSiteNames(assignedSitesFromUser(authUser), activeSites);
+          const sites = filterClientSites(assignedSitesFromUser(authUser), activeSites);
           setUser({
             name: authUser.full_name,
             username: authUser.username,

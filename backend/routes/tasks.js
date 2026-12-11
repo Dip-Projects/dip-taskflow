@@ -1,10 +1,26 @@
-﻿const express = require('express');
+const express = require('express');
 const multer = require('multer');
 const supabase = require('../lib/supabaseClient');
 const { requireAuth, requireAdmin, requireAdminOrMis, requireCanAddTask } = require('../middleware/auth');
 const { notifyIfEmployeeFree } = require('../lib/employeeFree');
 const { addWorkingHours, addCalendarDays, fmtEmployeeDueLabel, elapsedWorkingHours, endOfIstCalendarDay } = require('../lib/workingHours');
-const { restartEmployeeTimerAfterVerification } = require('../lib/verificationWorkTimer');
+const {
+  restartEmployeeTimerAfterUpdation,
+  restartEmployeeTimerAfterCorrection,
+} = require('../lib/verificationWorkTimer');
+const { fmsUpdationDueAt } = require('../lib/fmsUpdationPlan');
+const { fmsExtraLeadTimeByAction } = require('../lib/fmsExtraLeadTime');
+const { roundHoursToMinute } = require('../lib/fmsTime');
+const {
+  fmsTotalHoursAssigned,
+  fmsEmployeeHoursTaken,
+  fmsEmployeeDeadline,
+  fmsOverdueOrEarlyHours,
+  fmsOriginalTargetDate,
+  fmsCompletedOn,
+} = require('../lib/fmsSummaryMetrics');
+const { fmsVerificationDueAt, fmsVerificationLeadTimeByStep } = require('../lib/fmsVerificationPlan');
+const { chooseHeldTaskToResume } = require('../lib/autoResumeTask');
 const {
   workTimerAnchor,
   workTimerBudgetHours,
@@ -12,6 +28,9 @@ const {
   holdSecondsBetween,
   verificationAllowedHours,
   employeeDueDate,
+  employeeOverdueWorkingHoursAt,
+  holdResumeLabel,
+  resumeWorkDueAt: taskOverdueResumeWorkDueAt,
 } = require('../lib/taskOverdue');
 const {
   sendWhatsAppTemplate,
@@ -136,7 +155,12 @@ function applyExtraWorkHours(existing, hours) {
   } else if (existing.work_due_at) {
     patch.work_due_at = addWorkingHours(existing.work_due_at, hours).toISOString();
   }
+
   return patch;
+}
+
+function resumeWorkDueAt(task, resumedAt, heldSeconds = 0) {
+  return taskOverdueResumeWorkDueAt(task, resumedAt, heldSeconds);
 }
 
 function latestTaskEventAt(task, action) {
@@ -289,19 +313,17 @@ function planTargetDate(value) {
  * The updation target-date check is about when the employee can finish the work,
  * not the verifier's separate review allowance.
  */
-function finalTargetPreview(task, extraHours) {
+function finalTargetPreview(task, extraHours, requestedTargetDate = null) {
   const hours = Math.max(0, Number(extraHours) || 0);
   const remainingAtSubmission = remainingWorkHoursAtSubmission(task);
   const remainingHours = remainingAtSubmission.hours == null
     ? null
     : Math.max(0, remainingAtSubmission.hours);
-  const timerHours = remainingHours == null ? null : remainingHours + hours;
-  const final = timerHours == null
-    ? null
-    : timerHours > 0
-      ? addWorkingHours(new Date(), timerHours)
-      : new Date();
-  const validTarget = planTargetDate(task.target_date);
+  const timerHours = hours;
+  const final = timerHours > 0
+    ? addWorkingHours(new Date(), timerHours)
+    : new Date();
+  const validTarget = planTargetDate(requestedTargetDate || task.target_date);
   return {
     initial_hours: remainingHours,
     extra_hours: hours,
@@ -334,6 +356,9 @@ async function updateTaskTolerant(id, updates, select) {
     const msg = String(error.message || '');
     const hit = /'([a-z_]+)' column/i.exec(msg) || /column "?([a-z_]+)"?/i.exec(msg);
     const col = hit && hit[1];
+    if (col === 'updation_allowed') {
+      throw new Error('Run backend/sql/add_updation_allowed.sql to enable this task action rule');
+    }
     if (col && Object.prototype.hasOwnProperty.call(attempt, col)) {
       delete attempt[col];
       continue;
@@ -413,6 +438,24 @@ function employeeOverdueWorkHoursAt(task, at) {
   const phaseStartedAt = currentEmployeePhaseStartedAt(task, at);
   const phaseStart = phaseStartedAt ? new Date(phaseStartedAt) : due;
   if (Number.isNaN(phaseStart.getTime())) return 0;
+  const latestResume = (Array.isArray(task.task_events) ? task.task_events : [])
+    .filter((event) => event?.action === 'resume' && event?.at)
+    .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+  const latestHold = (Array.isArray(task.task_events) ? task.task_events : [])
+    .filter((event) => event?.action === 'hold' && event?.at)
+    .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+  const overdueAtHold = Number(latestHold?.overdue_hours_at_hold);
+  if (
+    latestResume
+    && latestHold
+    && Number.isFinite(overdueAtHold)
+    && overdueAtHold > 0
+    && new Date(latestResume.at) <= end
+  ) {
+    return Math.round((
+      overdueAtHold + elapsedWorkingHours(new Date(latestResume.at), end)
+    ) * 100) / 100;
+  }
   const overdueStart = phaseStart > due ? phaseStart : due;
   if (end <= overdueStart) return 0;
   return Math.round(elapsedWorkingHours(overdueStart, end) * 100) / 100;
@@ -568,7 +611,8 @@ const TASK_SELECT_LEGACY = `
 const VERIFICATION_SELECT = `
   id, description, hours_to_complete, target_date, priority, status,
   attachment_url, voice_note_url, assigned_at, accepted_at,
-  sent_for_verification_at, verifier_id, verification_started_at, verification_started_by,
+  sent_for_verification_at, first_sent_for_verification_at, task_events, updation_allowed,
+  verifier_id, verification_started_at, verification_started_by,
   verification_allowed_hours, verification_status, verification_note,
   verification_attachment_urls, correction_voice_url, updation_note,
   project:projects ( id, name ),
@@ -582,7 +626,7 @@ const VERIFICATION_SELECT_BASIC = `
   id, description, hours_to_complete, target_date, priority, status,
   attachment_url, voice_note_url, accepted_at, verifier_id,
   verification_started_at, verification_started_by, verification_status,
-  verification_note, verification_attachment_urls, correction_voice_url,
+  verification_note, verification_attachment_urls, correction_voice_url, updation_allowed,
   updation_note,
   project:projects ( id, name ),
   task_type:task_types ( id, name ),
@@ -1276,6 +1320,13 @@ router.patch('/:id/forward-verification', async (req, res) => {
 
     res.json({
       ...data,
+      _auto_resumed_task: autoResumedTask
+        ? {
+            id: autoResumedTask.id,
+            description: autoResumedTask.description,
+            work_due_at: autoResumedTask.work_due_at,
+          }
+        : null,
       _whatsapp: {
         ok: !!waVerify?.ok,
         to: verifierUser.full_name || 'Verifier',
@@ -1420,7 +1471,9 @@ router.patch('/:id/hold', async (req, res) => {
     const anchor = workTimerAnchor(existing) || existing.accepted_at;
     const budget = workTimerBudgetHours(existing);
     const elapsed = elapsedWorkingHours(anchor, at);
-    const remaining = Math.max(0, Math.round((budget - elapsed) * 100) / 100);
+    const remaining = Math.max(0, budget - elapsed);
+    const dueAt = employeeDueDate(existing);
+    const overdueHoursAtHold = employeeOverdueWorkingHoursAt(existing, at);
 
     const data = await updateTaskTolerant(id, {
       is_on_hold: true,
@@ -1433,6 +1486,8 @@ router.patch('/:id/hold', async (req, res) => {
           : existing.hours_to_complete,
       task_events: withTaskEvent(existing, 'hold', req.user.id, {
         remaining_hours: remaining,
+        work_due_at_at_hold: dueAt?.toISOString() || null,
+        overdue_hours_at_hold: Math.round(overdueHoursAtHold * 100) / 100,
         original_hours: existing.original_hours_to_complete ?? existing.hours_to_complete,
         timer: 'stopped',
         elapsed_hours: Math.round(elapsed * 100) / 100,
@@ -1460,11 +1515,11 @@ router.patch('/:id/resume', async (req, res) => {
       return res.status(400).json({ error: 'This task is not on hold' });
     }
 
-    const remaining = Number(existing.hold_remaining_hours ?? existing.hours_to_complete) || 0;
     const at = nowIso();
     // How long the timer actually stayed paused, counted in office hours only.
     const heldSeconds = holdSecondsBetween(existing.held_at, at);
-    const workDue = addWorkingHours(at, remaining);
+    const remaining = Number(existing.hold_remaining_hours ?? existing.hours_to_complete) || 0;
+    const workDue = resumeWorkDueAt(existing, at, heldSeconds);
 
     // held_at is deliberately kept: it is the audit stamp of the last pause and
     // every reader gates on is_on_hold, so nothing displays it as "still held".
@@ -1474,7 +1529,7 @@ router.patch('/:id/resume', async (req, res) => {
       hold_remaining_hours: remaining,
       last_hold_seconds: heldSeconds,
       total_hold_seconds: (Number(existing.total_hold_seconds) || 0) + heldSeconds,
-      work_due_at: remaining > 0 ? workDue.toISOString() : null,
+      work_due_at: workDue.toISOString(),
       original_hours_to_complete:
         existing.original_hours_to_complete != null
           ? existing.original_hours_to_complete
@@ -1485,7 +1540,7 @@ router.patch('/:id/resume', async (req, res) => {
         timer: 'restarted',
         held_from: existing.held_at || null,
         hold_seconds: heldSeconds,
-        work_due_at: remaining > 0 ? workDue.toISOString() : null,
+        work_due_at: workDue.toISOString(),
       }),
     }, TASK_SELECT);
     res.json(data);
@@ -1732,6 +1787,37 @@ router.patch(
         }),
       }, TASK_SELECT);
 
+      const { data: heldRows, error: heldError } = await supabase
+        .from('tasks')
+        .select(TASK_SELECT)
+        .eq('assigned_to', existing.assigned_to)
+        .eq('is_on_hold', true);
+      if (heldError) throw heldError;
+      const heldTask = chooseHeldTaskToResume(heldRows, at);
+      let autoResumedTask = null;
+      if (heldTask) {
+        const heldSeconds = holdSecondsBetween(heldTask.held_at, at);
+        const remaining = Number(heldTask.hold_remaining_hours ?? heldTask.hours_to_complete) || 0;
+        const workDue = resumeWorkDueAt(heldTask, at, heldSeconds);
+        const resumed = await updateTaskTolerant(heldTask.id, {
+          is_on_hold: false,
+          resumed_at: at,
+          hold_remaining_hours: remaining,
+          last_hold_seconds: heldSeconds,
+          total_hold_seconds: (Number(heldTask.total_hold_seconds) || 0) + heldSeconds,
+          work_due_at: workDue.toISOString(),
+          task_events: withTaskEvent(heldTask, 'resume', req.user.id, {
+            remaining_hours: remaining,
+            original_hours: heldTask.original_hours_to_complete ?? heldTask.hours_to_complete,
+            timer: 'auto_resumed_after_verification',
+            held_from: heldTask.held_at || null,
+            hold_seconds: heldSeconds,
+            work_due_at: workDue.toISOString(),
+          }),
+        }, TASK_SELECT);
+        autoResumedTask = resumed;
+      }
+
       await notifyIfEmployeeFree(existing.assigned_to);
 
       const { data: verifierUser } = await supabase
@@ -1920,6 +2006,7 @@ router.patch('/:id/verify', async (req, res) => {
         verification_status: 'Verification Rejected',
         verification_note: note || null,
         status: 'In Progress',
+        updation_allowed: false,
         verification_decided_at: at,
         task_events: withTaskEvent(existing, 'verification_rejected', req.user.id, {
           at,
@@ -2014,7 +2101,19 @@ router.patch(
         }
       }
 
-      const extra = applyDeadlineChange(existing, { ...req.body, _by: req.user.id }, note);
+      const requestedWorkHours = req.body?.extra_work_hours;
+      const legacyWorkHours = String(req.body?.extra_unit || '').toLowerCase() === 'hours'
+        ? Math.max(0, Number(req.body?.extra_amount) || 0)
+        : 0;
+      const correctionExtraHours = requestedWorkHours == null
+        ? legacyWorkHours
+        : Math.max(0, Number(requestedWorkHours) || 0);
+      const extra = applyDeadlineChange(existing, {
+        ...req.body,
+        _by: req.user.id,
+        extra_unit: '',
+        extra_amount: 0,
+      }, note);
       const remainingAtSubmission = remainingWorkHoursAtSubmission(existing);
       if (remainingAtSubmission.hours == null) {
         return res.status(400).json({
@@ -2023,26 +2122,34 @@ router.patch(
       }
 
       const at = nowIso();
-      const correctionExtraHours = Math.max(
-        0,
-        Number(extra.extra_hours || 0) - Number(existing.extra_hours || 0),
-      );
+      const workPatch = applyExtraWorkHours(existing, correctionExtraHours);
       const { hours: timerHours, dueAt: workDueAt } =
-        restartEmployeeTimerAfterVerification(at, remainingAtSubmission.hours, correctionExtraHours);
-      let target_date = extra.target_date;
-      let hours_to_complete = extra.hours_to_complete;
-      let extra_hours = extra.extra_hours;
-      let extra_days = extra.extra_days;
+        restartEmployeeTimerAfterCorrection(at, correctionExtraHours);
+      const hasExplicitTargetDate = !!String(req.body?.new_target_date || '').trim();
+      const correctionTargetDate = correctionExtraHours > 0 && !hasExplicitTargetDate
+        ? workDueAt
+        : extra.target_date;
       const extensions = extra.extensions;
+      if (correctionExtraHours > 0) {
+        extensions.push({
+          at,
+          by: req.user.id,
+          unit: 'work_hours',
+          amount: correctionExtraHours,
+          note: note.trim().slice(0, 200),
+        });
+      }
       const updates = {
         verification_status: 'Verification Rejected',
         verification_note: note.trim(),
         status: 'In Progress',
+        updation_allowed: false,
         correction_voice_url,
-        target_date,
-        hours_to_complete,
-        extra_hours,
-        extra_days,
+        target_date: correctionTargetDate,
+        hours_to_complete: workPatch.hours_to_complete,
+        original_hours_to_complete: workPatch.original_hours_to_complete,
+        extra_hours: workPatch.extra_hours,
+        extra_days: extra.extra_days,
         correction_extensions: extensions,
         verification_decided_at: at,
         work_due_at: workDueAt,
@@ -2054,12 +2161,12 @@ router.patch(
           at,
           note: note.trim().slice(0, 500),
           from_target_date: existing.target_date || null,
-          to_target_date: target_date || null,
+          to_target_date: correctionTargetDate || null,
           remaining_work_hours_at_submission: remainingAtSubmission.hours,
           timer_hours_after_correction: timerHours,
           extra_work_hours: correctionExtraHours || null,
-          extra_hours: Math.max(0, Number(extra_hours || 0) - Number(existing.extra_hours || 0)),
-          extra_days: Math.max(0, Number(extra_days || 0) - Number(existing.extra_days || 0)),
+          extra_hours: correctionExtraHours || null,
+          extra_days: Math.max(0, Number(extra.extra_days || 0) - Number(existing.extra_days || 0)),
           planned_work_due_at: workDueAt,
           verifier_overdue_work_hours: verifierOverdueWorkHoursAt(existing, at),
         }),
@@ -2083,7 +2190,13 @@ router.get('/:id/updation-preview', async (req, res) => {
     if (!isChosenVerifier && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'You are not the verifier for this task' });
     }
-    res.json(finalTargetPreview(existing, req.query.extra_hours));
+    const requestedTargetDate = req.query.target_date == null
+      ? null
+      : String(req.query.target_date);
+    if (requestedTargetDate && !planTargetDate(requestedTargetDate)) {
+      return res.status(400).json({ error: 'Invalid target date' });
+    }
+    res.json(finalTargetPreview(existing, req.query.extra_hours, requestedTargetDate));
   } catch (err) {
     console.error('Updation preview error:', err.message);
     res.status(500).json({ error: err.message || 'Could not calculate final target' });
@@ -2119,7 +2232,7 @@ router.patch('/:id/send-updation', async (req, res) => {
     const workHours = Math.max(0, Number(req.body?.extra_work_hours) || 0);
     const at = nowIso();
     const { hours: timerHours, dueAt: workDueAt } =
-      restartEmployeeTimerAfterVerification(at, remainingAtSubmission.hours, workHours);
+      restartEmployeeTimerAfterUpdation(at, workHours);
     const workPatch = {
       ...applyExtraWorkHours(existing, workHours),
       work_due_at: workDueAt,
@@ -2141,6 +2254,7 @@ router.patch('/:id/send-updation', async (req, res) => {
       verification_status: 'Updation Required',
       updation_note: note.trim(),
       status: 'In Progress',
+      updation_allowed: false,
       target_date: extra.target_date,
       hours_to_complete: extra.hours_to_complete,
       extra_hours: extra.extra_hours,
@@ -3114,13 +3228,14 @@ function fmsStep(planned, actual, isApplicable) {
   let status = 'Pending';
   let delayHrs = null;
   if (a && p) {
-    delayHrs = Math.round(((a - p) / 36e5) * 10) / 10;
-    status = delayHrs > 0 ? 'Delayed' : 'Done';
+    const differenceHours = (a - p) / 36e5;
+    delayHrs = roundHoursToMinute(differenceHours);
+    status = differenceHours > 0 ? 'Delayed' : 'Done';
   } else if (a) {
     status = 'Done';
   } else if (p && p < new Date()) {
     status = 'Overdue';
-    delayHrs = Math.round(((new Date() - p) / 36e5) * 10) / 10;
+    delayHrs = roundHoursToMinute((new Date() - p) / 36e5);
   }
   return {
     planned: p ? p.toISOString() : null,
@@ -3172,14 +3287,14 @@ function fmsSubmitStep(t, sentAtOverride) {
     const late = elapsedWorkingHours(planned, sentAt);
     const early = elapsedWorkingHours(sentAt, planned);
     if (new Date(sentAt) > planned) {
-      step.delayHrs = Math.round(late * 10) / 10;
+      step.delayHrs = roundHoursToMinute(late);
       step.status = 'Delayed';
     } else {
-      step.delayHrs = -Math.round(early * 10) / 10;
+      step.delayHrs = -roundHoursToMinute(early);
       step.status = 'Done';
     }
   } else if (!sentAt && planned < new Date()) {
-    step.delayHrs = Math.round(elapsedWorkingHours(planned, new Date()) * 10) / 10;
+    step.delayHrs = roundHoursToMinute(elapsedWorkingHours(planned, new Date()));
     step.status = 'Overdue';
   }
   return step;
@@ -3199,16 +3314,16 @@ function fmsOfficeStep(planned, actual, isApplicable = true) {
     const early = elapsedWorkingHours(validActual, validPlanned);
     if (validActual > validPlanned) {
       status = 'Delayed';
-      delayHrs = Math.round(late * 10) / 10;
+      delayHrs = roundHoursToMinute(late);
     } else {
       status = 'Done';
-      delayHrs = -Math.round(early * 10) / 10;
+      delayHrs = -roundHoursToMinute(early);
     }
   } else if (validActual) {
     status = 'Done';
   } else if (validPlanned && validPlanned < new Date()) {
     status = 'Overdue';
-    delayHrs = Math.round(elapsedWorkingHours(validPlanned, new Date()) * 10) / 10;
+    delayHrs = roundHoursToMinute(elapsedWorkingHours(validPlanned, new Date()));
   }
 
   return {
@@ -3219,11 +3334,8 @@ function fmsOfficeStep(planned, actual, isApplicable = true) {
   };
 }
 
-function fmsVerificationDueStep(submittedAt, actualAt, allowedHours, note = null) {
-  const hours = Number(allowedHours);
-  const planned = submittedAt && Number.isFinite(hours) && hours > 0
-    ? addWorkingHours(submittedAt, hours)
-    : null;
+function fmsVerificationDueStep(startedAt, actualAt, allowedHours, note = null) {
+  const planned = fmsVerificationDueAt(startedAt, allowedHours);
   return { ...fmsOfficeStep(planned, actualAt), note };
 }
 
@@ -3244,11 +3356,16 @@ function fmsTaskHistorySteps(task) {
 
   const verificationStepKey = () => (correctionCount > 0 ? 'verification_2' : 'verification_1');
   const updateStep = (request, actualAt, plannedOverride) => {
-    const planned = plannedOverride !== undefined
-      ? plannedOverride
-      : Object.prototype.hasOwnProperty.call(request, 'planned_work_due_at')
-        ? request.planned_work_due_at
-        : employeeDueDate(task);
+    let planned = plannedOverride;
+    if (plannedOverride === undefined) {
+      if (request.action === 'updation') {
+        planned = fmsUpdationDueAt(request);
+      } else if (Object.prototype.hasOwnProperty.call(request, 'planned_work_due_at')) {
+        planned = request.planned_work_due_at;
+      } else {
+        planned = employeeDueDate(task);
+      }
+    }
     return {
       ...fmsOfficeStep(planned, actualAt),
       note: request.note || null,
@@ -3274,11 +3391,11 @@ function fmsTaskHistorySteps(task) {
   const recordVerificationAction = (event, outcome = null) => {
     const key = verificationStepKey();
     const allowedHours = verificationStart?.allowed_hours
-      || task.verification_allowed_hours
-      || verificationAllowedHours(task);
+      ?? task.verification_allowed_hours
+      ?? null;
     steps[key] = {
       ...fmsVerificationDueStep(
-        currentSubmissionAt || verificationStart?.at,
+        verificationStart?.at || task.verification_started_at || null,
         event.at,
         allowedHours,
         outcome || event.note || null
@@ -3322,6 +3439,16 @@ function fmsTaskHistorySteps(task) {
       } else {
         waitingForRescheduleDeadline = true;
       }
+      return;
+    }
+
+    if (event.action === 'overdue_extend') {
+      updateStagePlannedDeadline(latestPlanStage, event.extended_until || null);
+      return;
+    }
+
+    if (event.action === 'resume') {
+      updateStagePlannedDeadline(latestPlanStage, event.work_due_at || null);
       return;
     }
 
@@ -3378,6 +3505,24 @@ function fmsTaskHistorySteps(task) {
     steps.correction_1 = fmsOfficeStep(employeeDueDate(task), null);
   }
 
+  const latestResume = [...events].reverse().find((event) => event.action === 'resume');
+  const latestSubmission = [...events].reverse().find((event) => event.action === 'send_for_verification');
+  if (
+    latestResume?.work_due_at
+    && (!latestSubmission || new Date(latestResume.at) > new Date(latestSubmission.at))
+  ) {
+    const activeStepKey = latestPlanStage === 'updation'
+      ? 'updation'
+      : latestPlanStage === 'correction'
+        ? 'correction_1'
+        : 'submit';
+    const activeStep = steps[activeStepKey] || {};
+    steps[activeStepKey] = {
+      ...activeStep,
+      ...fmsOfficeStep(latestResume.work_due_at, activeStep.actual || null),
+    };
+  }
+
   if (!events.length) {
     const sentAt = task.sent_for_verification_at || task.first_sent_for_verification_at || null;
     const actualAt = task.verified_at
@@ -3389,18 +3534,18 @@ function fmsTaskHistorySteps(task) {
     if (sentAt && actualAt) {
       steps.verification_1 = {
         ...fmsVerificationDueStep(
-          sentAt,
+          startedAt,
           actualAt,
-          task.verification_allowed_hours || verificationAllowedHours(task)
+          task.verification_allowed_hours
         ),
         actor: task.verifier?.full_name || null,
       };
     } else if (task.verification_status === 'Pending Verification' && sentAt) {
       steps.verification_1 = {
         ...fmsVerificationDueStep(
-          sentAt,
+          startedAt,
           null,
-          task.verification_allowed_hours || verificationAllowedHours(task)
+          task.verification_allowed_hours
         ),
         actor: task.verifier?.full_name || null,
       };
@@ -3417,14 +3562,14 @@ function fmsTaskHistorySteps(task) {
   } else if (task.verification_status === 'Pending Verification') {
     const activeStart = verificationStart || (
       task.verification_started_at
-        ? { allowed_hours: task.verification_allowed_hours }
+        ? { at: task.verification_started_at, allowed_hours: task.verification_allowed_hours }
         : null
     );
     steps[verificationStepKey()] = {
       ...fmsVerificationDueStep(
-        currentSubmissionAt || task.sent_for_verification_at,
+        activeStart?.at || null,
         null,
-        activeStart?.allowed_hours || task.verification_allowed_hours || verificationAllowedHours(task)
+        activeStart?.allowed_hours ?? null
       ),
       actor: task.verifier?.full_name || null,
     };
@@ -3440,10 +3585,11 @@ router.get('/fms', requireAdminOrMis, async (req, res) => {
     const columns = `
       id, description, status, priority, created_at, assigned_at, accepted_at,
       sent_for_verification_at, verification_started_at, verification_allowed_hours, verified_at, rejected_at,
+      rating,
       verification_status, verification_decided_at, first_verified_at,
       first_sent_for_verification_at, first_verification_started_at,
       task_events,
-      hours_to_complete, original_hours_to_complete, target_date, assigned_deadline_at,
+      hours_to_complete, original_hours_to_complete, target_date, original_target_date, assigned_deadline_at,
       work_due_at, resumed_at, is_on_hold, hold_remaining_hours, reaccept_required,
       extra_hours, extra_days, correction_extensions,
       project:projects ( id, name ),
@@ -3484,6 +3630,7 @@ router.get('/fms', requireAdminOrMis, async (req, res) => {
     };
 
     const seqByProject = {};
+    const summaryAt = new Date();
     const rows = (tasks || [])
       .filter((t) => !isMdoOfficeWorkTask(t))
       .filter((t) => stamps(t).some(inRange)
@@ -3496,6 +3643,8 @@ router.get('/fms', requireAdminOrMis, async (req, res) => {
         seqByProject[pid] = (seqByProject[pid] || 0) + 1;
 
         const events = Array.isArray(t.task_events) ? t.task_events : [];
+        const extraLeadTime = fmsExtraLeadTimeByAction(events);
+        const verificationLeadTime = fmsVerificationLeadTimeByStep(events, t.verification_allowed_hours);
         const firstSubmission = events.find((event) => event?.action === 'send_for_verification')?.at
           || t.first_sent_for_verification_at
           || t.sent_for_verification_at
@@ -3521,9 +3670,38 @@ router.get('/fms', requireAdminOrMis, async (req, res) => {
           assigned_by: t.assigned_by_user?.full_name || '—',
           verifier: t.verifier?.full_name || '—',
           lead_time_hrs: Number(t.hours_to_complete || 0),
+          updation_lead_time_hrs: extraLeadTime.updation,
+          correction_lead_time_hrs: extraLeadTime.correction,
+          verification_1_lead_time_hrs: verificationLeadTime.verification_1 == null
+            ? null
+            : verificationLeadTime.verification_1 + extraLeadTime.verification_1,
+          verification_2_lead_time_hrs: verificationLeadTime.verification_2 == null
+            ? null
+            : verificationLeadTime.verification_2 + extraLeadTime.verification_2,
+          rating: t.rating == null ? null : Number(t.rating),
+          hold_resume_label: holdResumeLabel(t, (iso) => {
+            const date = new Date(iso);
+            return Number.isNaN(date.getTime())
+              ? '—'
+              : date.toLocaleString('en-IN', {
+                  timeZone: 'Asia/Kolkata',
+                  day: '2-digit',
+                  month: 'short',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: true,
+                });
+          }, summaryAt),
           extra_hours: Number(t.extra_hours || 0),
           extra_days: Number(t.extra_days || 0),
           target_date: t.target_date,
+          total_hours_assigned: fmsTotalHoursAssigned(t),
+          employee_hours_taken: fmsEmployeeHoursTaken(t, summaryAt),
+          employee_due_date: fmsEmployeeDeadline(t),
+          overdue_hours: fmsOverdueOrEarlyHours(steps),
+          original_target_date: fmsOriginalTargetDate(t),
+          completed_on: fmsCompletedOn(t),
           status: t.status,
           verification_status: t.verification_status,
           steps,

@@ -13,4 +13,16 @@ function restartEmployeeTimerAfterVerification(returnedAt, remainingWorkHours, a
   return { hours, dueAt: dueAt.toISOString() };
 }
 
-module.exports = { restartEmployeeTimerAfterVerification };
+function restartEmployeeTimerAfterUpdation(returnedAt, addedWorkHours) {
+  return restartEmployeeTimerAfterCorrection(returnedAt, addedWorkHours);
+}
+
+function restartEmployeeTimerAfterCorrection(returnedAt, addedWorkHours) {
+  return restartEmployeeTimerAfterVerification(returnedAt, 0, addedWorkHours);
+}
+
+module.exports = {
+  restartEmployeeTimerAfterVerification,
+  restartEmployeeTimerAfterUpdation,
+  restartEmployeeTimerAfterCorrection,
+};

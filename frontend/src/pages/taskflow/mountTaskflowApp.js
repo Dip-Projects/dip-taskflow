@@ -10,6 +10,8 @@ import {
 } from '../site/leaveWhatsAppMessage';
 import { sanitizeStorageKey, uploadViaApi } from '../../lib/ensureBucket';
 import { supabase } from '../../lib/supabase';
+import { hasActiveVerifierGrant, verifierGrantWorkDueDate } from './employeeOverdueHistory';
+import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './fmsTimeFormat';
 
   /**
    * Adapted from backend/legacy/app.js for React (no iframe).
@@ -610,26 +612,48 @@ import { supabase } from '../../lib/supabase';
       return task?.verification_status === 'Updation Required' && !isClosedOrRejectedTask(task);
     }
 
-    // Fallback only for legacy verifications started before the verifier chose hours
-    const VERIFICATION_SLA_HOURS = 2;
-
-    /** Hours the verifier chose at Start Verification (legacy rows fall back to 2h). */
     function verificationAllowedHoursOf(task) {
       const allowed = Number(task?.verification_allowed_hours);
-      return allowed > 0 ? allowed : VERIFICATION_SLA_HOURS;
+      return Number.isFinite(allowed) && allowed > 0 ? allowed : null;
     }
 
     function verificationWorkDueDate(task) {
-      if (!task?.verification_started_at) return null;
-      const started = parseLocalDate(task.verification_started_at);
+      const events = taskEventsOf(task)
+        .filter((event) => (
+          ['send_for_verification', 'start_verification', 'forward_verification'].includes(event?.action)
+          && event.at
+        ))
+        .sort((a, b) => new Date(a.at) - new Date(b.at));
+      const latestHandoff = events
+        .filter((event) => ['send_for_verification', 'forward_verification'].includes(event.action))
+        .slice(-1)[0];
+      const latestStart = events
+        .filter((event) => (
+          event.action === 'start_verification'
+          && (!latestHandoff || new Date(event.at) >= new Date(latestHandoff.at))
+        ))
+        .slice(-1)[0];
+      const fieldStartedAt = parseLocalDate(task?.verification_started_at);
+      const handoffAt = latestHandoff?.at || task?.sent_for_verification_at;
+      const fieldStartIsCurrent = fieldStartedAt
+        && (!handoffAt || fieldStartedAt >= parseLocalDate(handoffAt));
+      const startedAt = fieldStartIsCurrent
+        ? task.verification_started_at
+        : latestStart?.at;
+      if (!startedAt) return null;
+      const started = parseLocalDate(startedAt);
       if (!started || Number.isNaN(started.getTime())) return null;
-      return addWorkingHours(started, verificationAllowedHoursOf(task), { fromNowIfToday: false });
+      const allowedHours = fieldStartIsCurrent
+        ? Number(task?.verification_allowed_hours)
+        : Number(latestStart?.allowed_hours);
+      if (!Number.isFinite(allowedHours) || allowedHours <= 0) return null;
+      return addWorkingHours(started, allowedHours, { fromNowIfToday: false });
     }
 
     function verificationOverdueWorkingHours(task, now = new Date()) {
       const due = verificationWorkDueDate(task);
       if (!due || now <= due) return 0;
-      return Math.max(0, Math.round(elapsedWorkingHoursBetween(due, now) * 10) / 10);
+      return Math.max(0, elapsedWorkingHoursBetween(due, now));
     }
 
     function isVerificationOverdueTask(t, now = new Date()) {
@@ -925,6 +949,37 @@ import { supabase } from '../../lib/supabase';
     function employeeWorkDueDate(task) {
       if (needsReaccept(task)) return null;
       if (!task?.accepted_at) return null;
+      const events = taskEventsOf(task).filter((event) => event?.at);
+      const latestGrant = events
+        .filter((event) => ['updation', 'correction', 'verification_rejected'].includes(event.action))
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      const latestExtension = events
+        .filter((event) => event.action === 'overdue_extend' && event.extended_until)
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      const latestResume = events
+        .filter((event) => event.action === 'resume' && event.work_due_at)
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      const latestDeadlineEvent = [latestGrant, latestExtension, latestResume]
+        .filter(Boolean)
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      if (latestDeadlineEvent) {
+        return parseLocalDate(
+          latestDeadlineEvent.action === 'overdue_extend'
+            ? latestDeadlineEvent.extended_until
+            : latestDeadlineEvent.planned_work_due_at || latestDeadlineEvent.work_due_at
+        );
+      }
+      const verifierGrantDue = verifierGrantWorkDueDate(task);
+      if (verifierGrantDue) return verifierGrantDue;
+      if (['Updation Required', 'Verification Rejected'].includes(task.verification_status)) {
+        const grantStart = parseLocalDate(task.resumed_at);
+        const grantHours = Number(task.hold_remaining_hours);
+        if (grantStart && Number.isFinite(grantHours) && grantHours >= 0) {
+          return grantHours > 0
+            ? addWorkingHours(grantStart, grantHours, { fromNowIfToday: false })
+            : grantStart;
+        }
+      }
       const legacyCorrectionDue = legacyCorrectionWorkDueDate(task);
       if (legacyCorrectionDue) return legacyCorrectionDue;
       if (task.work_due_at) {
@@ -943,6 +998,8 @@ import { supabase } from '../../lib/supabase';
             let dueAt = null;
             if (['start_task', 'reaccept_task', 'resume'].includes(event.action)) {
               dueAt = parseLocalDate(event.work_due_at);
+            } else if (event.action === 'overdue_extend') {
+              dueAt = parseLocalDate(event.extended_until);
             } else if (['reschedule_approved', 'updation', 'correction'].includes(event.action)) {
               dueAt = parseLocalDate(event.planned_work_due_at);
             }
@@ -988,16 +1045,13 @@ import { supabase } from '../../lib/supabase';
         details.push(`<div>Work due: ${escapeHtml(fmtDate(workDue.toISOString()))}</div>`);
       }
       if (delays.employeeHours > 0) {
-        details.push(`<div style="color:#d33;font-size:0.8rem;font-weight:600">Employee overdue by: ${escapeHtml(formatOverdueDuration(delays.employeeHours))} ${tfIcon('dot')}</div>`);
+        details.push(`<div style="color:#d33;font-size:0.8rem;font-weight:600">Employee overdue by: <span data-overdue-timer-id="${escapeHtml(String(task.id))}" data-overdue-timer-kind="employee">${escapeHtml(formatOverdueDuration(delays.employeeHours))}</span> ${tfIcon('dot')}</div>`);
       }
       if (task.verification_status === 'Pending Verification') {
         const verificationDue = verificationWorkDueDate(task);
         if (verificationDue) {
           details.push(`<div>Verify due: ${escapeHtml(fmtDate(verificationDue.toISOString()))}</div>`);
         }
-      }
-      if (delays.verifierHours > 0) {
-        details.push(`<div style="color:#d33;font-size:0.8rem;font-weight:600">Verifier overdue by: ${escapeHtml(formatOverdueDuration(delays.verifierHours))} ${tfIcon('dot')}</div>`);
       }
       if (details.length) return details.join('');
 
@@ -1248,7 +1302,7 @@ import { supabase } from '../../lib/supabase';
           : workingTimeLeftMs(workDue, now);
         return `
           <div class="task-timer-due">Due ${fmtDate(workDue.toISOString())}</div>
-          <div class="task-timer-overdue">${tfIcon('dot')} Employee overdue by ${formatDurationShort(overdueMs)}</div>
+          <div class="task-timer-overdue">${tfIcon('dot')} Overdue by ${formatDurationShort(overdueMs)}</div>
         `;
       }
 
@@ -1352,6 +1406,36 @@ import { supabase } from '../../lib/supabase';
       });
     }
 
+    function refreshOverdueTimerDisplays() {
+      const now = new Date();
+      const timerElements = [...document.querySelectorAll('[data-overdue-timer-id]')];
+      const needsNewOverdueLabels = overdueTasksCache.some((task) => {
+        const delays = taskOverdueDurations(task, now);
+        const taskTimers = timerElements.filter(
+          (el) => el.dataset.overdueTimerId === String(task.id),
+        );
+        return (
+          (delays.employeeHours > 0 && !taskTimers.some((el) => el.dataset.overdueTimerKind === 'employee'))
+        );
+      });
+      if (needsNewOverdueLabels) {
+        renderOverdueTasksTable(els.overdueTasksList, overdueTasksCache);
+        renderTaskList(els.overdueTasksCards, overdueTasksCache, {
+          showAssignee: true,
+          allowActions: true,
+          overdueMode: true,
+        });
+        return;
+      }
+
+      timerElements.forEach((el) => {
+        const task = overdueTasksCache.find((item) => String(item.id) === el.dataset.overdueTimerId);
+        if (!task) return;
+        const delays = taskOverdueDurations(task, now);
+        el.textContent = formatOverdueDuration(delays.employeeHours);
+      });
+    }
+
     function fmtCalculatedDeadline(targetDateIso, hours) {
       if (!targetDateIso) return '—';
       const due = addWorkingHours(targetDateIso, hours);
@@ -1365,25 +1449,67 @@ import { supabase } from '../../lib/supabase';
       const pad = (n) => String(n).padStart(2, '0');
       return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
-    function fillCorrectionDeadline(task) {
-      const label = document.getElementById('correctionCurrentDue');
-      if (!label) return;
-
-      const now = new Date();
-      const due = employeeDueDate(task) || endOfPlanDay(activePlanDate(task));
-      if (!due || Number.isNaN(due.getTime())) {
-        label.textContent = 'Time left: unavailable · Actual target date: —';
-        return;
+    let correctionPreviewSequence = 0;
+    async function refreshCorrectionPreview() {
+      const task = state.correctionTask;
+      if (!task?.id) return;
+      const dueLabel = document.getElementById('correctionCurrentDue');
+      const timeAtSubmission = document.getElementById('correctionTimeAtSubmission');
+      const timerLabel = document.getElementById('correctionTimeAfterExtra');
+      const hoursInfo = document.getElementById('correctionHoursInfo');
+      const targetStatus = document.getElementById('correctionTargetStatus');
+      const finalTarget = document.getElementById('correctionFinalTarget');
+      const hours = Math.max(0, Number(document.getElementById('correction-extra-work')?.value) || 0);
+      const seq = ++correctionPreviewSequence;
+      try {
+        const query = new URLSearchParams({ extra_hours: String(hours) });
+        const changeTarget = document.getElementById('correction-change-target')?.checked;
+        const newTarget = document.getElementById('correction-new-due')?.value || '';
+        if (changeTarget && newTarget) query.set('target_date', newTarget);
+        const preview = await api(
+          `/tasks/${task.id}/updation-preview?${query.toString()}`,
+        );
+        if (seq !== correctionPreviewSequence) return;
+        const due = preview.target_date ? parsePlanDate(preview.target_date) : null;
+        if (dueLabel) {
+          dueLabel.innerHTML = `Target date: <strong>${due ? escapeHtml(fmtDate(due.toISOString())) : '—'}</strong>`;
+        }
+        if (timeAtSubmission) {
+          timeAtSubmission.textContent = preview.remaining_work_hours_at_submission == null
+            ? updationWorkTimeUnavailableReason(preview)
+            : formatUpdationWorkTime(preview.remaining_work_hours_at_submission);
+        }
+        if (timerLabel) {
+          timerLabel.textContent = `${formatUpdationWorkTime(preview.total_hours)} from when correction is sent`;
+        }
+        if (hoursInfo) {
+          hoursInfo.textContent = `${hours}h extra work granted = ${preview.total_hours}h timer from correction time`;
+        }
+        if (finalTarget) {
+          finalTarget.textContent = preview.final_target
+            ? `Projected employee due: ${fmtDate(preview.final_target)}`
+            : '';
+        }
+        if (targetStatus) {
+          targetStatus.textContent = !preview.target_date
+            ? 'No original target date to compare.'
+            : preview.exceeds
+              ? 'Projected employee due exceeds the target date.'
+              : 'Projected employee due is within the target date.';
+          targetStatus.style.color = !preview.target_date ? '' : preview.exceeds ? '#dc2626' : '#15803d';
+        }
+      } catch (err) {
+        if (seq !== correctionPreviewSequence) return;
+        if (dueLabel) dueLabel.textContent = 'Could not load the current target date.';
+        if (timeAtSubmission) timeAtSubmission.textContent = 'Unavailable';
+        if (timerLabel) timerLabel.textContent = 'Preview unavailable';
+        if (hoursInfo) hoursInfo.textContent = err.message || 'Could not preview correction time.';
+        if (targetStatus) {
+          targetStatus.textContent = 'Could not check the target date impact.';
+          targetStatus.style.color = '#dc2626';
+        }
+        if (finalTarget) finalTarget.textContent = '';
       }
-
-      const overdue = now > due;
-      const remaining = overdue
-        ? workingTimeLeftMs(due, now)
-        : workingTimeLeftMs(now, due);
-      const timeLeft = overdue
-        ? `Overdue by ${formatDurationShort(remaining)}`
-        : `${formatDurationShort(remaining)} left`;
-      label.innerHTML = `Time left: <strong>${escapeHtml(timeLeft)}</strong><br>Actual target date: <strong>${escapeHtml(fmtDate(due.toISOString()))}</strong>`;
     }
     function escapeHtml(str) {
       const div = document.createElement('div');
@@ -1540,6 +1666,7 @@ import { supabase } from '../../lib/supabase';
       if (window._timerInterval) clearInterval(window._timerInterval);
       window._timerInterval = setInterval(() => {
         if (state.activeView === 'my') refreshEmployeeTimerDisplays();
+        if (state.activeView === 'overdue') refreshOverdueTimerDisplays();
       }, 1000);
       try {
         if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
@@ -1776,7 +1903,7 @@ import { supabase } from '../../lib/supabase';
       sites: 'administration', clients: 'administration', masterdata: 'administration', permissions: 'administration',
       'task-checklist': 'administration',
       'daily-report': 'administration', 'mis-report': 'administration',
-      'time-dashboard': 'administration', 'delay-report': 'administration', 'emp-report': 'administration', 'rating-report': 'administration', 'mdo-delay-report': 'administration', fms: 'administration',
+      'time-dashboard': 'administration', 'delay-report': 'administration', 'emp-report': 'administration', 'emp-report-2': 'administration', 'rating-report': 'administration', 'mdo-delay-report': 'administration', fms: 'administration',
       'site-report': 'reports', 'my-reports': 'reports', 'monthly-report': 'reports',
       visibility: 'mis-support',
       applyleave: 'leave', buddyrequests: 'leave', leaveapprovals: 'leave',
@@ -2120,6 +2247,7 @@ import { supabase } from '../../lib/supabase';
       if (viewKey === 'time-dashboard') loadTimeDashboard();
       if (viewKey === 'delay-report') loadDelayReport();
       if (viewKey === 'emp-report') loadEmpReport();
+      if (viewKey === 'emp-report-2') loadEmpReport2();
       if (viewKey === 'rating-report') loadRatingReport();
       //if (viewKey === 'mdo-delay-report') loadMdoDelayReport();
       if (viewKey === 'fms') loadFms();
@@ -2710,9 +2838,25 @@ import { supabase } from '../../lib/supabase';
             .sort((a, b) => new Date(b) - new Date(a))[0]
           : null);
       const phaseStart = phaseStartedAt ? parseLocalDate(phaseStartedAt) : due;
+      const latestResume = events
+        .filter((event) => event?.action === 'resume' && event?.at)
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      const latestHold = events
+        .filter((event) => event?.action === 'hold' && event?.at)
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      const overdueAtHold = Number(latestHold?.overdue_hours_at_hold);
+      if (
+        latestResume
+        && latestHold
+        && Number.isFinite(overdueAtHold)
+        && overdueAtHold > 0
+        && new Date(latestResume.at) <= end
+      ) {
+        return overdueAtHold + elapsedWorkingHoursBetween(latestResume.at, end);
+      }
       const overdueStart = phaseStart > due ? phaseStart : due;
       if (end <= overdueStart) return 0;
-      return Math.round(elapsedWorkingHoursBetween(overdueStart, end) * 100) / 100;
+      return elapsedWorkingHoursBetween(overdueStart, end);
     }
 
     function taskOverdueDurations(task, now = new Date()) {
@@ -2720,7 +2864,7 @@ import { supabase } from '../../lib/supabase';
       const submissions = events.filter(
         (event) => event?.action === 'send_for_verification' && event.at,
       );
-      let employeeHours = submissions.reduce((total, event) => {
+      let employeeHours = (hasActiveVerifierGrant(task, now) ? [] : submissions).reduce((total, event) => {
         const recorded = event.employee_overdue_work_hours;
         const recordedHours = recorded != null && Number.isFinite(Number(recorded))
           ? Math.max(0, Number(recorded))
@@ -2745,24 +2889,75 @@ import { supabase } from '../../lib/supabase';
         employeeHours += employeeOverdueWorkHoursAt(task, employeeEnd);
       }
 
-      let verifierHours = events.reduce((total, event) => (
-        VERIFIER_PHASE_END_ACTIONS.includes(event?.action)
+      const hasVerifierOverdueSnapshot = (event) => (
+        event?.verifier_overdue_work_hours !== null
+        && event?.verifier_overdue_work_hours !== undefined
+        && String(event.verifier_overdue_work_hours).trim() !== ''
         && Number.isFinite(Number(event.verifier_overdue_work_hours))
-          ? total + Math.max(0, Number(event.verifier_overdue_work_hours))
-          : total
-      ), 0);
-      const latestVerifierEnd = events
+      );
+      const verifierEndEvents = events
         .filter((event) => VERIFIER_PHASE_END_ACTIONS.includes(event?.action) && event.at)
-        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+        .sort((a, b) => new Date(a.at) - new Date(b.at));
+      const latestVerifierEnd = verifierEndEvents[verifierEndEvents.length - 1];
+      let verifierHours = 0;
+      let verificationStart = null;
+      let latestVerifierEndReconstructed = false;
+      let latestVerifierEndHours = 0;
+      [...events]
+        .filter((event) => event?.at)
+        .sort((a, b) => new Date(a.at) - new Date(b.at))
+        .forEach((event) => {
+          if (event.action === 'send_for_verification') {
+            verificationStart = null;
+            return;
+          }
+          if (event.action === 'start_verification') {
+            verificationStart = event;
+            return;
+          }
+          if (!VERIFIER_PHASE_END_ACTIONS.includes(event.action)) return;
+
+          const recordedHours = hasVerifierOverdueSnapshot(event)
+            ? Math.max(0, Number(event.verifier_overdue_work_hours))
+            : 0;
+          let reconstructedHours = 0;
+          if (verificationStart) {
+            const startedAt = parseLocalDate(verificationStart.at);
+            const endedAt = parseLocalDate(event.at);
+            const allowedHours = Number(verificationStart.allowed_hours);
+            if (
+              startedAt
+              && endedAt
+              && Number.isFinite(allowedHours)
+              && allowedHours > 0
+              && !Number.isNaN(startedAt.getTime())
+              && !Number.isNaN(endedAt.getTime())
+            ) {
+              const dueAt = addWorkingHours(startedAt, allowedHours, { fromNowIfToday: false });
+              if (endedAt > dueAt) {
+                reconstructedHours = Math.max(
+                  0,
+                  Math.round(elapsedWorkingHoursBetween(dueAt, endedAt) * 10) / 10,
+                );
+              }
+            }
+            if (event === latestVerifierEnd) latestVerifierEndReconstructed = true;
+          }
+          const phaseHours = Math.max(recordedHours, reconstructedHours);
+          verifierHours += phaseHours;
+          if (event === latestVerifierEnd) latestVerifierEndHours = phaseHours;
+          verificationStart = null;
+        });
       if (
         latestVerifierEnd
-        && !Number.isFinite(Number(latestVerifierEnd.verifier_overdue_work_hours))
+        && !latestVerifierEndReconstructed
         && task.verification_started_at
       ) {
-        verifierHours += verificationOverdueWorkingHours(
+        const reconstructedHours = verificationOverdueWorkingHours(
           task,
           task.verification_decided_at || latestVerifierEnd.at
         );
+        verifierHours += Math.max(0, reconstructedHours - latestVerifierEndHours);
       }
       if (isVerificationOverdueTask(task, now)) {
         verifierHours += verificationOverdueWorkingHours(task, now);
@@ -2772,8 +2967,11 @@ import { supabase } from '../../lib/supabase';
     }
 
     function formatOverdueDuration(hours) {
-      const totalMinutes = Math.max(0, Math.round(Number(hours || 0) * 60));
-      return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
+      const totalSeconds = Math.max(0, Math.floor(Number(hours || 0) * 3600));
+      const seconds = totalSeconds % 60;
+      const totalMinutes = Math.floor(totalSeconds / 60);
+      const minutes = totalMinutes % 60;
+      return `${Math.floor(totalMinutes / 60)}h ${minutes}m ${seconds}s`;
     }
 
     function isOverdueExtensionActive(task) {
@@ -2951,8 +3149,9 @@ import { supabase } from '../../lib/supabase';
         // Verifier — who must verify (highlight when verification overdue)
         const tdVerifier = document.createElement('td');
         if (task.verifier?.full_name) {
+          const allowedHours = verificationAllowedHoursOf(task);
           const verifyNote = isVerificationOverdueTask(task)
-            ? `<div style="color:#d33;font-size:0.75rem;margin-top:2px">Pending verify &gt;${escapeHtml(String(verificationAllowedHoursOf(task)))}h</div>`
+            ? `<div style="color:#d33;font-size:0.75rem;margin-top:2px">Pending verify${allowedHours ? ` &gt;${escapeHtml(String(allowedHours))}h` : ' overdue'}</div>`
             : (task.verification_status === 'Pending Verification' && !task.verification_started_at
               ? `<div style="color:var(--muted);font-size:0.75rem;margin-top:2px">Not started yet</div>`
               : '');
@@ -4570,6 +4769,7 @@ import { supabase } from '../../lib/supabase';
     }
 
     function appendUpdationVerificationBtn(actionsEl, task) {
+      if (task.updation_allowed === false) return;
       const icon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4zM13.5 6.5l4 4M12 20h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       const btn = makeIconActionBtn('action-updation', 'Updation', icon, () => openUpdationModal(task));
       btn.title = 'Request task updation';
@@ -4744,8 +4944,26 @@ import { supabase } from '../../lib/supabase';
     function openCorrectionModal(taskOrId) {
       const task = taskOrId && typeof taskOrId === 'object' ? taskOrId : { id: taskOrId };
       state.pendingTaskId = task.id;
+      state.correctionTask = task;
       if (els.correctionNote) els.correctionNote.value = '';
       if (els.correctionFormMsg) els.correctionFormMsg.hidden = true;
+      const extraWork = document.getElementById('correction-extra-work');
+      if (extraWork) extraWork.value = '';
+      const changeTarget = document.getElementById('correction-change-target');
+      if (changeTarget) changeTarget.checked = false;
+      const newDue = document.getElementById('correction-new-due');
+      if (newDue) newDue.value = '';
+      const newDueWrap = document.getElementById('correctionNewDueWrap');
+      if (newDueWrap) newDueWrap.hidden = true;
+      const timerLabel = document.getElementById('correctionTimeAfterExtra');
+      if (timerLabel) timerLabel.textContent = 'Calculating…';
+      const timeAtSubmission = document.getElementById('correctionTimeAtSubmission');
+      if (timeAtSubmission) timeAtSubmission.textContent = 'Calculating…';
+      const targetStatus = document.getElementById('correctionTargetStatus');
+      if (targetStatus) {
+        targetStatus.textContent = 'Calculating…';
+        targetStatus.style.color = '';
+      }
       if (els.corrVoicePlayback) {
         els.corrVoicePlayback.hidden = true;
         els.corrVoicePlayback.src = '';
@@ -4754,12 +4972,22 @@ import { supabase } from '../../lib/supabase';
       if (els.corrStartRecord) els.corrStartRecord.disabled = false;
       if (els.corrStopRecord) els.corrStopRecord.disabled = true;
       corrVoiceBlob = null;
-      fillCorrectionDeadline(task);
+      refreshCorrectionPreview();
       if (els.correctionModal) els.correctionModal.hidden = false;
     }
 
     els.closeCorrectionModal?.addEventListener('click', stopCorrectionRecordingAndClose);
     els.cancelCorrectionModal?.addEventListener('click', stopCorrectionRecordingAndClose);
+    document.getElementById('correction-extra-work')?.addEventListener('input', refreshCorrectionPreview);
+    document.getElementById('correction-new-due')?.addEventListener('input', refreshCorrectionPreview);
+    document.getElementById('correction-change-target')?.addEventListener('change', (e) => {
+      const wrap = document.getElementById('correctionNewDueWrap');
+      const newDue = document.getElementById('correction-new-due');
+      const enabled = e.currentTarget.checked;
+      if (wrap) wrap.hidden = !enabled;
+      if (!enabled && newDue) newDue.value = '';
+      refreshCorrectionPreview();
+    });
     document.getElementById('updation-extra-work')?.addEventListener('input', refreshUpdationPreview);
     function stopCorrectionRecordingAndClose() {
       if (corrMediaRecorder && corrMediaRecorder.state !== 'inactive') corrMediaRecorder.stop();
@@ -4813,9 +5041,21 @@ import { supabase } from '../../lib/supabase';
         }
         return;
       }
+      const changeTarget = document.getElementById('correction-change-target')?.checked;
+      const newDue = document.getElementById('correction-new-due')?.value || '';
+      if (changeTarget && !newDue) {
+        if (msg) {
+          msg.textContent = 'Choose a new target date or uncheck Change target date.';
+          msg.hidden = false;
+        }
+        return;
+      }
       try {
         const formData = new FormData();
         formData.append('note', note);
+        const extraWorkHours = document.getElementById('correction-extra-work')?.value || '0';
+        formData.append('extra_work_hours', extraWorkHours);
+        if (changeTarget && newDue) formData.append('new_target_date', newDue);
         if (corrVoiceBlob) {
           formData.append('correction_voice', corrVoiceBlob, 'correction_voice.webm');
         }
@@ -5936,7 +6176,7 @@ import { supabase } from '../../lib/supabase';
       return reasons[preview.remaining_work_time_reason] || 'Time balance is unavailable for this task.';
     }
 
-    /** Existing assigned hours plus the extra hours typed in the updation form. */
+    /** The new extra hours are the full employee timer after updation is sent. */
     async function refreshUpdationPreview() {
       const task = state.updationTask;
       const finalEl = document.getElementById('updationFinalTarget');
@@ -5948,7 +6188,11 @@ import { supabase } from '../../lib/supabase';
       const hours = Math.max(0, Number(document.getElementById('updation-extra-work')?.value) || 0);
       const seq = ++_updationPreviewSeq;
       try {
-        const p = await api(`/tasks/${task.id}/updation-preview?extra_hours=${encodeURIComponent(hours)}`);
+        const query = new URLSearchParams({ extra_hours: String(hours) });
+        const changeTarget = document.getElementById('updation-change-target')?.checked;
+        const newTarget = document.getElementById('updation-new-due')?.value || '';
+        if (changeTarget && newTarget) query.set('target_date', newTarget);
+        const p = await api(`/tasks/${task.id}/updation-preview?${query.toString()}`);
         if (seq !== _updationPreviewSeq) return;
         const unavailableReason = updationWorkTimeUnavailableReason(p);
         if (timeAtSubmissionEl) {
@@ -5968,7 +6212,7 @@ import { supabase } from '../../lib/supabase';
             : 'This task has no target date yet.';
         }
         finalEl.textContent = p.final_target
-          ? `Projected employee due (time left at submission + updation hours): ${fmtDate(p.final_target)}`
+          ? `Projected employee due (extra work hours from now): ${fmtDate(p.final_target)}`
           : `Projected employee due unavailable: ${unavailableReason}`;
         finalEl.style.color = p.exceeds ? '#dc2626' : '';
         finalEl.style.fontWeight = p.exceeds ? '700' : '';
@@ -5985,14 +6229,11 @@ import { supabase } from '../../lib/supabase';
             : !p.target_date ? '' : p.exceeds ? '#dc2626' : '#15803d';
         }
         if (infoEl) {
-          if (p.initial_hours == null || p.total_hours == null) {
+          if (p.total_hours == null) {
             infoEl.textContent = unavailableReason;
           } else {
-            const overdueNote = p.remaining_work_hours_at_submission < 0
-              ? ` (overdue by ${Math.abs(p.remaining_work_hours_at_submission)}h)`
-              : '';
             infoEl.textContent =
-              `Time left at verification submission ${p.initial_hours}h${overdueNote} + ${hours}h updation = ${p.total_hours}h timer`;
+              `${hours}h extra work granted = ${p.total_hours}h timer from when updation is sent`;
           }
         }
       } catch (err) {
@@ -6057,7 +6298,9 @@ import { supabase } from '../../lib/supabase';
       const enabled = e.currentTarget.checked;
       if (wrap) wrap.hidden = !enabled;
       if (!enabled && newDue) newDue.value = '';
+      refreshUpdationPreview();
     });
+    document.getElementById('updation-new-due')?.addEventListener('input', refreshUpdationPreview);
     document.getElementById('updationForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const note = (document.getElementById('updation-note')?.value || '').trim();
@@ -7250,7 +7493,7 @@ import { supabase } from '../../lib/supabase';
               <div class="leave-hist-actions"></div>
             `;
             const actions = card.querySelector('.leave-hist-actions');
-            if (leave.status === 'Pending' && actions) {
+            if (['Pending', 'Approved'].includes(leave.status) && actions) {
               const cancelBtn = document.createElement('button');
               cancelBtn.className = 'action-btn action-reject';
               cancelBtn.textContent = '✕ Cancel';
@@ -9570,7 +9813,7 @@ import { supabase } from '../../lib/supabase';
 
     function renderCurrentRecurringView() {
       if (state.user.role === 'admin') {
-        const rows = applyAdminRecurringFilters(applyRecurringViewFilters(adminRecurringRows, true));
+        const rows = applyRecurringViewFilters(adminRecurringRows, true);
         renderAdminRecurringTable(rows);
         renderAdminRecurringCards(rows);
       } else {
@@ -9578,47 +9821,6 @@ import { supabase } from '../../lib/supabase';
         renderEmployeeRecurringList(rows);
         renderEmployeeRecurringTable(rows);
       }
-    }
-
-    function syncAdminRecurringFilterDropdowns() {
-      const departmentSelect = document.getElementById('admin-rec-filter-department');
-      const employeeSelect = document.getElementById('admin-rec-filter-employee');
-      const departments = state.master?.departments || [];
-      const employees = state.master?.employees || [];
-      const previousDepartment = departmentSelect?.value || '';
-      const previousEmployee = employeeSelect?.value || '';
-
-      if (departmentSelect) {
-        fillSelect(departmentSelect, departments, { placeholder: 'All departments' });
-        if (previousDepartment && departments.some((item) => String(item.id) === previousDepartment)) {
-          departmentSelect.value = previousDepartment;
-        }
-      }
-
-      const departmentId = departmentSelect?.value || '';
-      const employeeOptions = departmentId ? employeesForDepartmentId(departmentId) : employees;
-      if (employeeSelect) {
-        fillSelect(employeeSelect, employeeOptions, {
-          placeholder: 'All employees',
-          labelKey: 'full_name',
-        });
-        if (previousEmployee && employeeOptions.some((item) => String(item.id) === previousEmployee)) {
-          employeeSelect.value = previousEmployee;
-        }
-      }
-    }
-
-    function applyAdminRecurringFilters(tasks) {
-      const departmentId = document.getElementById('admin-rec-filter-department')?.value || '';
-      const employeeId = document.getElementById('admin-rec-filter-employee')?.value || '';
-      const frequency = document.getElementById('admin-rec-filter-frequency')?.value || '';
-
-      return tasks.filter((task) => {
-        if (departmentId && String(task.department_id || task.department?.id || '') !== departmentId) return false;
-        if (employeeId && String(task.assigned_to_user?.id || task.assigned_to || '') !== employeeId) return false;
-        if (frequency && task.frequency !== frequency) return false;
-        return true;
-      });
     }
 
     function syncRecurringFreqFields() {
@@ -10297,7 +10499,6 @@ import { supabase } from '../../lib/supabase';
       try {
         const tasks = await api('/recurring-tasks/all');
         adminRecurringRows = Array.isArray(tasks) ? tasks : [];
-        syncAdminRecurringFilterDropdowns();
         renderCurrentRecurringView();
       } catch (err) { showToast(err.message, 'error'); }
     }
@@ -10714,22 +10915,6 @@ import { supabase } from '../../lib/supabase';
     __tfReadyFns.push(() => {
       initRecurringModal();
       const applyFilters = () => renderCurrentRecurringView();
-      const adminRecurringFilterPanel = document.getElementById('adminRecurringFilters');
-      adminRecurringFilterPanel?.addEventListener('change', (event) => {
-        if (event.target?.id === 'admin-rec-filter-department') {
-          syncAdminRecurringFilterDropdowns();
-        }
-        applyFilters();
-      });
-      document.getElementById('clearAdminRecurringFilters')?.addEventListener('click', () => {
-        ['admin-rec-filter-department', 'admin-rec-filter-employee', 'admin-rec-filter-frequency']
-          .forEach((id) => {
-            const control = document.getElementById(id);
-            if (control) control.value = '';
-          });
-        syncAdminRecurringFilterDropdowns();
-        applyFilters();
-      });
       document.getElementById('recurring-filter-apply')?.addEventListener('click', applyFilters);
       document.getElementById('clearRecurringFilters')?.addEventListener('click', () => {
         ['q', 'project', 'type', 'status', 'from', 'to'].forEach((field) => {
@@ -14594,6 +14779,338 @@ import { supabase } from '../../lib/supabase';
       showToast('Print box opened. All columns are on the page.', 'success');
     }
 
+    // ─── Emp Report 2 — compact FMS-style employee report ───────────────────
+    let _er2LastData = null;
+    let _er2FiltersFilled = false;
+
+    function er2DefaultDates() {
+      const now = new Date();
+      const pad = (value) => String(value).padStart(2, '0');
+      const from = document.getElementById('er2From');
+      const to = document.getElementById('er2To');
+      if (from && !from.value) from.value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+      if (to && !to.value) to.value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    }
+
+    function fillEr2Filters(rows) {
+      if (_er2FiltersFilled) return;
+      const employeeSelect = document.getElementById('er2Employee');
+      const projectSelect = document.getElementById('er2Project');
+      const unique = (items) => [...new Map(items.filter((item) => item.id).map((item) => [String(item.id), item])).values()];
+      if (employeeSelect) {
+        const employees = sortByLabel(unique(rows.map((row) => ({ id: row.person_id, name: row.person }))));
+        employeeSelect.innerHTML = '<option value="">All employees</option>' +
+          employees.map((employee) => `<option value="${escapeHtml(String(employee.id))}">${escapeHtml(employee.name)}</option>`).join('');
+      }
+      if (projectSelect) {
+        const projects = sortByLabel(unique(rows.map((row) => ({ id: row.project_id, name: row.project }))));
+        projectSelect.innerHTML = '<option value="">All projects</option>' +
+          projects.map((project) => `<option value="${escapeHtml(String(project.id))}">${escapeHtml(project.name)}</option>`).join('');
+      }
+      _er2FiltersFilled = true;
+    }
+
+    function er2StepCell(step, sectionClass = '', leadTime = null) {
+      if (!step || step.status === 'NA') return `<td class="fms-na${sectionClass}">—</td>`;
+      const delay = step.delayHrs;
+      let delayText = '—';
+      let delayClass = '';
+      if (delay != null) {
+        delayText = formatFmsDelay(delay);
+        delayClass = delay > 0 ? 'fms-delay-late' : 'fms-delay-early';
+      }
+      const statusClass = String(step.status || '').toLowerCase().replace(/\s+/g, '-');
+      return `<td class="${sectionClass.trim()}">
+        <div><b>P</b> ${escapeHtml(step.planned ? fmtSheetDateTime(step.planned) : '—')}</div>
+        <div><b>A</b> ${escapeHtml(step.actual ? fmtSheetDateTime(step.actual) : '—')}</div>
+        <div class="er2-status er2-status-${statusClass}">${escapeHtml(step.status)}</div>
+        <div class="${delayClass}">${escapeHtml(delayText)}</div>
+        ${leadTime != null ? `<div><b>Lead:</b> ${escapeHtml(formatFmsLeadTime(leadTime))}</div>` : ''}
+      </td>`;
+    }
+
+    function renderEmpReport2(data) {
+      const rows = data.rows || [];
+      const steps = data.steps || [];
+      const summary = data.summary || {};
+      const cards = [
+        ['Total', rows.length, 'er2-summary-total'],
+        ['On time', summary.on_time || 0, 'er2-summary-on-time'],
+        ['Delayed', summary.delayed || 0, 'er2-summary-delayed'],
+        ['Overdue', summary.overdue || 0, 'er2-summary-overdue'],
+        ['Pending', summary.pending || 0, 'er2-summary-pending'],
+      ].map(([label, value, css]) =>
+        `<div class="er2-summary-card ${css}"><strong>${value}</strong><span>${label}</span></div>`
+      ).join('');
+      const body = rows.map((row) => `
+        <tr>
+          <td>${escapeHtml(row.project)}</td>
+          <td class="er2-work-description">
+            <div><b>${escapeHtml(row.work_type || '—')}</b></div>
+            <div>${escapeHtml(row.description || '—')}</div>
+          </td>
+          <td>${escapeHtml(row.person)}</td>
+          <td>${escapeHtml(formatFmsHoursAndMinutes(row.total_hours_assigned || 0))}</td>
+          ${steps.map((step) => {
+            const sectionClass = step.key === 'updation'
+              ? ' er2-cell-updation'
+              : step.key === 'correction_1'
+                ? ' er2-cell-correction'
+                : step.key === 'verification_1' || step.key === 'verification_2'
+                  ? ' er2-cell-verification'
+                  : '';
+            const offset = ['verification_1', 'correction_1', 'verification_2'].includes(step.key)
+              ? `<td class="er2-cell-spacer ${step.key === 'correction_1' ? 'er2-cell-spacer-correction' : 'er2-cell-spacer-verification'}"></td>`
+              : '';
+            const leadTimeClass = step.key === 'updation'
+              ? ' er2-cell-updation'
+              : step.key === 'correction_1'
+                ? ' er2-cell-correction'
+                : step.key === 'verification_1' || step.key === 'verification_2'
+                  ? ' er2-cell-verification'
+                  : '';
+            const leadTime = step.key === 'updation'
+              ? row.updation_lead_time_hrs
+              : step.key === 'correction_1'
+                ? row.correction_lead_time_hrs
+                : step.key === 'verification_1'
+                  ? row.verification_1_lead_time_hrs
+                  : step.key === 'verification_2'
+                    ? row.verification_2_lead_time_hrs
+                    : null;
+            return `${offset}${er2StepCell(row.steps?.[step.key], sectionClass, leadTime)}`;
+          }).join('')}
+          <td class="er2-history-cell">${escapeHtml(row.hold_resume_label || '—')}</td>
+          <td class="er2-performance-cell">
+            <div><b>Assigned:</b> ${escapeHtml(formatFmsHoursAndMinutes(row.total_hours_assigned || 0))}</div>
+            <div><b>Taken:</b> ${escapeHtml(formatFmsHoursAndMinutes(row.employee_hours_taken || 0))}</div>
+            <div><b>Overdue/Early:</b> <span class="${Number(row.overdue_hours) > 0 ? 'er2-value-overdue' : 'er2-value-early'}">${escapeHtml(formatFmsDelay(row.overdue_hours || 0))}</span></div>
+            <div><b>Original Due:</b> ${escapeHtml(row.original_target_date ? fmtSheetDateTime(row.original_target_date) : '—')}</div>
+            <div><b>Completed:</b> ${escapeHtml(row.completed_on ? fmtSheetDateTime(row.completed_on) : '—')}</div>
+            <div><b>Rating:</b> <span class="er2-value-rating">${row.rating == null ? '—' : escapeHtml(`${Number(row.rating).toFixed(1)} / 5`)}</span></div>
+          </td>
+        </tr>
+      `).join('') || '<tr><td colspan="99" class="empty-state">No tasks in this range</td></tr>';
+
+      return `<div class="er2-report">
+        <div class="er2-title">EMP REPORT 2 — FMS PERFORMANCE VIEW</div>
+        <div class="er2-summary">${cards}</div>
+        <div class="dr-table-wrap er2-table-wrap">
+          <table class="dr-table er2-table">
+            <thead><tr>
+              <th>Project</th><th>Work Type / Task Description</th><th>Employee</th><th>Total Hours</th>
+              ${steps.map((step, index) => {
+                const sectionClass = step.key === 'updation'
+                  ? 'er2-head-updation'
+                  : step.key === 'correction_1'
+                    ? 'er2-head-correction'
+                    : step.key === 'verification_1' || step.key === 'verification_2'
+                      ? 'er2-head-verification'
+                      : 'er2-head-employee';
+                const offset = ['verification_1', 'correction_1', 'verification_2'].includes(step.key)
+                  ? `<th class="er2-head-spacer ${step.key === 'correction_1' ? 'er2-head-spacer-correction' : 'er2-head-spacer-verification'}"></th>`
+                  : '';
+                return `${offset}<th class="${sectionClass}">${escapeHtml(step.label)}</th>`;
+              }).join('')}
+              <th class="er2-head-performance">Hold / Resume</th><th class="er2-head-performance">Performance Summary</th>
+            </tr></thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>
+      </div>`;
+    }
+
+    async function loadEmpReport2() {
+      const body = document.getElementById('er2Body');
+      const exportButton = document.getElementById('er2XlsBtn');
+      if (!body) return;
+      er2DefaultDates();
+      const from = document.getElementById('er2From')?.value || '';
+      const to = document.getElementById('er2To')?.value || '';
+      const employee = document.getElementById('er2Employee')?.value || '';
+      const project = document.getElementById('er2Project')?.value || '';
+      if (!from || !to) {
+        body.innerHTML = '<div class="empty-state">Select From and To dates</div>';
+        return;
+      }
+      body.innerHTML = '<div class="empty-state">Loading Emp Report 2…</div>';
+      if (exportButton) exportButton.disabled = true;
+      try {
+        const query = new URLSearchParams({ range: 'custom', from, to });
+        if (employee) query.set('person', employee);
+        if (project) query.set('project', project);
+        const data = await api(`/tasks/fms?${query}`);
+        const rows = data.rows || [];
+        fillEr2Filters(rows);
+        const summary = { total: rows.length, on_time: 0, delayed: 0, overdue: 0, pending: 0 };
+        rows.forEach((row) => {
+          const steps = Object.values(row.steps || {}).filter((step) => step.status !== 'NA');
+          if (steps.some((step) => step.status === 'Overdue')) summary.overdue += 1;
+          else if (steps.some((step) => step.status === 'Delayed')) summary.delayed += 1;
+          else if (steps.some((step) => step.status === 'Pending')) summary.pending += 1;
+          else if (steps.length && steps.every((step) => step.status === 'Done')) summary.on_time += 1;
+        });
+        _er2LastData = { ...data, summary };
+        body.innerHTML = renderEmpReport2(_er2LastData);
+        if (exportButton) exportButton.disabled = !rows.length;
+      } catch (err) {
+        _er2LastData = null;
+        body.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    async function downloadEmpReport2Excel() {
+      if (!_er2LastData?.rows?.length) return showToast('Generate Emp Report 2 first', 'error');
+      const ExcelJS = (await import('exceljs')).default;
+      const { saveAs } = await import('file-saver');
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('Emp Report 2');
+      const steps = _er2LastData.steps || [];
+      const headers = [
+        'Project', 'Work Type / Task Description', 'Employee', 'Total Hours',
+        ...steps.map((step) => step.label),
+        'Hold / Resume', 'Performance Summary',
+      ];
+      sheet.addRow(['EMP REPORT 2 - FMS PERFORMANCE VIEW']);
+      sheet.mergeCells(1, 1, 1, headers.length);
+      sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 14 };
+      sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F4C5C' } };
+      sheet.getRow(1).alignment = { horizontal: 'center' };
+      const summaryRow = sheet.addRow([
+        `Total: ${_er2LastData.summary?.total || 0}   |   On time: ${_er2LastData.summary?.on_time || 0}   |   Delayed: ${_er2LastData.summary?.delayed || 0}   |   Overdue: ${_er2LastData.summary?.overdue || 0}   |   Pending: ${_er2LastData.summary?.pending || 0}`,
+      ]);
+      sheet.mergeCells(2, 1, 2, headers.length);
+      summaryRow.font = { bold: true, color: { argb: 'FF334155' } };
+      summaryRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      summaryRow.alignment = { horizontal: 'center' };
+      const groupRow = sheet.addRow(headers);
+      groupRow.height = 28;
+      const summaryColumnStart = 5 + steps.length + 1;
+      for (let column = 1; column <= 4; column += 1) {
+        groupRow.getCell(column).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E78' } };
+        groupRow.getCell(column).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        groupRow.getCell(column).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      }
+      steps.forEach((step, index) => {
+        const column = 5 + index;
+        const fill = step.key === 'updation'
+          ? 'FFDBEAFE'
+          : step.key === 'correction_1'
+            ? 'FFF3E8FF'
+            : step.key === 'verification_1' || step.key === 'verification_2'
+              ? 'FFDCEBE1'
+              : 'FFFDE9D9';
+        const color = step.key === 'updation'
+          ? 'FF1D4ED8'
+          : step.key === 'correction_1'
+            ? 'FF7E22CE'
+            : step.key === 'verification_1' || step.key === 'verification_2'
+              ? 'FF14532D'
+              : 'FF7C2D12';
+        groupRow.getCell(column).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
+        groupRow.getCell(column).font = { bold: true, color: { argb: color } };
+        groupRow.getCell(column).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      });
+      for (let index = 0; index < 2; index += 1) {
+        const column = summaryColumnStart + index;
+        groupRow.getCell(column).value = headers[column - 1];
+        groupRow.getCell(column).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE9D9' } };
+        groupRow.getCell(column).font = { bold: true, color: { argb: 'FF7C2D12' } };
+        groupRow.getCell(column).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      }
+
+      _er2LastData.rows.forEach((row) => {
+        const values = [
+          row.project,
+          `${row.work_type || '—'}\n${row.description || '—'}`,
+          row.person,
+          formatFmsHoursAndMinutes(row.total_hours_assigned || 0),
+        ];
+        steps.forEach((step) => {
+          const value = row.steps?.[step.key];
+          const lines = [
+            value?.planned ? `P ${fmtSheetDateTime(value.planned)}` : 'P —',
+            value?.actual ? `A ${fmtSheetDateTime(value.actual)}` : 'A —',
+            value?.status || '—',
+            value?.delayHrs == null ? '—' : formatFmsDelay(value.delayHrs),
+          ];
+          const leadTime = step.key === 'updation'
+            ? row.updation_lead_time_hrs
+            : step.key === 'correction_1'
+              ? row.correction_lead_time_hrs
+              : step.key === 'verification_1'
+                ? row.verification_1_lead_time_hrs
+                : step.key === 'verification_2'
+                  ? row.verification_2_lead_time_hrs
+                  : null;
+          if (leadTime != null) lines.push(`Lead: ${formatFmsLeadTime(leadTime)}`);
+          values.push(lines.join('\n'));
+        });
+        values.push(row.hold_resume_label || '—');
+        values.push([
+          `Assigned: ${formatFmsHoursAndMinutes(row.total_hours_assigned || 0)}`,
+          `Taken: ${formatFmsHoursAndMinutes(row.employee_hours_taken || 0)}`,
+          `Overdue/Early: ${formatFmsDelay(row.overdue_hours || 0)}`,
+          `Original Due: ${row.original_target_date ? fmtSheetDateTime(row.original_target_date) : '—'}`,
+          `Completed: ${row.completed_on ? fmtSheetDateTime(row.completed_on) : '—'}`,
+          `Rating: ${row.rating == null ? '—' : `${Number(row.rating).toFixed(1)} / 5`}`,
+        ].join('\n'));
+        const excelRow = sheet.addRow(values);
+        excelRow.alignment = { vertical: 'top', wrapText: true };
+        const performanceCell = excelRow.getCell(summaryColumnStart);
+        const performanceLines = [
+          `Assigned: ${formatFmsHoursAndMinutes(row.total_hours_assigned || 0)}`,
+          `Taken: ${formatFmsHoursAndMinutes(row.employee_hours_taken || 0)}`,
+          `Overdue/Early: ${formatFmsDelay(row.overdue_hours || 0)}`,
+          `Original Due: ${row.original_target_date ? fmtSheetDateTime(row.original_target_date) : '—'}`,
+          `Completed: ${row.completed_on ? fmtSheetDateTime(row.completed_on) : '—'}`,
+          `Rating: ${row.rating == null ? '—' : `${Number(row.rating).toFixed(1)} / 5`}`,
+        ];
+        performanceCell.value = {
+          richText: performanceLines.flatMap((line, index) => {
+            const ratingLine = line.startsWith('Rating:');
+            return [
+              {
+                text: line,
+                font: {
+                  color: { argb: ratingLine ? 'FFD97706' : 'FF000000' },
+                  bold: ratingLine,
+                },
+              },
+              ...(index < performanceLines.length - 1
+                ? [{ text: '\n', font: { color: { argb: 'FF000000' } } }]
+                : []),
+            ];
+          }),
+        };
+        steps.forEach((step, index) => {
+          const cell = excelRow.getCell(5 + index);
+          const statusColors = {
+            Done: 'FF15803D',
+            Delayed: 'FFB45309',
+            Overdue: 'FFB91C1C',
+            Pending: 'FF475569',
+          };
+          const delay = row.steps?.[step.key]?.delayHrs;
+          const color = delay != null
+            ? (delay > 0 ? 'FFB91C1C' : 'FF15803D')
+            : statusColors[row.steps?.[step.key]?.status] || 'FF334155';
+          cell.font = { bold: true, color: { argb: color } };
+        });
+      });
+
+      sheet.columns.forEach((column, index) => {
+        column.width = index < 4 ? 24 : index === 1 ? 38 : index >= 4 && index < summaryColumnStart - 1 ? 28 : index === summaryColumnStart - 2 ? 34 : index === summaryColumnStart - 1 ? 42 : 18;
+      });
+      sheet.freezePane = 'A4';
+      sheet.autoFilter = { from: 'A3', to: { row: 3 + _er2LastData.rows.length, column: headers.length } };
+      const buffer = await workbook.xlsx.writeBuffer();
+      saveAs(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `emp-report-2-${_er2LastData.from?.slice(0, 10) || 'report'}.xlsx`);
+    }
+
+    document.getElementById('er2GenBtn')?.addEventListener('click', loadEmpReport2);
+    document.getElementById('er2XlsBtn')?.addEventListener('click', downloadEmpReport2Excel);
+
     async function loadMdoDelayReport() {
       const body = document.getElementById('mdoDrBody');
       if (!body) return;
@@ -15300,17 +15817,23 @@ import { supabase } from '../../lib/supabase';
       const delay = step.delayHrs;
       let delayText = '—';
       if (delay != null) {
-        const abs = Math.abs(delay);
-        const label = abs >= 24 ? `${Math.round((abs / 24) * 10) / 10}d` : `${abs}h`;
+        const label = formatFmsDelay(delay);
         delayText = delay > 0
-          ? `<span class="fms-delay-late">+${label}</span>`
-          : `<span class="fms-delay-early">${abs ? `-${label}` : 'on time'}</span>`;
+          ? `<span class="fms-delay-late">${label}</span>`
+          : `<span class="fms-delay-early">${label}</span>`;
       }
       return `<td>${escapeHtml(fmtSheetDateTime(step.planned))}</td>
         <td>${escapeHtml(step.actual ? fmtSheetDateTime(step.actual) : '—')}</td>
         <td title="${escapeHtml(step.note || '')}"><span class="fms-pill fms-pill-${escapeHtml(step.status)}">${escapeHtml(step.status)}</span>${step.actor ? `<div class="fms-actor">${escapeHtml(step.actor)}</div>` : ''}${step.note ? `<div class="fms-actor fms-note">${escapeHtml(step.note)}</div>` : ''
         }</td>
         <td>${delayText}</td>`;
+    }
+
+    function fmsOverdueOrEarlyCell(hours) {
+      const value = Number(hours);
+      if (!Number.isFinite(value)) return '<td>—</td>';
+      const cssClass = value > 0 ? 'fms-delay-late' : 'fms-delay-early';
+      return `<td><span class="${cssClass}">${escapeHtml(formatFmsDelay(value))}</span></td>`;
     }
 
     function renderFmsSummary(data) {
@@ -15368,6 +15891,14 @@ import { supabase } from '../../lib/supabase';
         _fmsLastData = data;
         const rows = data.rows || [];
         const steps = data.steps || [];
+        const summaryHeaders = [
+          'RATING',
+          'TOTAL HOURS ASSIGNED',
+          'HOURS TAKEN BY EMPLOYEE',
+          'OVERDUE / EARLY',
+          'ORIGINAL DUE DATE',
+          'COMPLETED ON',
+        ];
         fillFmsFilters(rows);
         renderFmsSummary(data);
         if (!rows.length) {
@@ -15375,23 +15906,69 @@ import { supabase } from '../../lib/supabase';
           return;
         }
         if (exportButton) exportButton.disabled = false;
+        // Returns the CSS class for a step's section color (used in both meta rows and step head)
+        const fmsMetaCellClass = (s, i) => {
+          if (s.key === 'updation')     return 'fms-meta-cell--updation';
+          if (s.key === 'correction_1') return 'fms-meta-cell--correction';
+          if (s.key === 'verification_1' || s.key === 'verification_2') return 'fms-meta-cell--verification';
+          return i % 2 ? 'fms-meta-cell--alt' : '';
+        };
+        // Steps that get a LEAD TIME column — need a matching blank filler in meta rows
+        const hasLeadTime = (s) => ['updation', 'correction_1', 'verification_1', 'verification_2'].includes(s.key);
         const metaRow = (key, cls) =>
           `<th class="fms-meta-label fms-sticky">${key}</th>` +
           '<th></th><th></th><th></th><th></th><th></th>' +
-          steps.map((s, i) =>
-            `<th class="fms-meta-cell${i % 2 ? ' fms-meta-cell--alt' : ''} ${cls}" colspan="4">${escapeHtml(s[key.toLowerCase()] || s.label)}</th>`
-          ).join('');
+          steps.map((s, i) => {
+            const sectionCls = fmsMetaCellClass(s, i);
+            const contentCell = `<th class="fms-meta-cell ${sectionCls} ${cls}" colspan="4">${escapeHtml(s[key.toLowerCase()] || s.label)}</th>`;
+            // Blank filler under LEAD TIME column — same section color, no text
+            const leadTimeCell = hasLeadTime(s) ? `<th class="${sectionCls}"></th>` : '';
+            return contentCell + leadTimeCell;
+          }).join('') +
+          summaryHeaders.map(() => '<th></th>').join('');
+        const fmsStepHeadClass = (step, index) => {
+          if (step.key === 'updation') return 'fms-step-head--updation';
+          if (step.key === 'correction_1') return 'fms-step-head--correction';
+          return index % 2 ? 'fms-step-head--alt' : '';
+        };
         const stepHead = steps.map((s, i) =>
-          `<th class="fms-step-head${i % 2 ? ' fms-step-head--alt' : ''}" colspan="4">${escapeHtml(s.label)}</th>`).join('');
-        const subHead = steps.map(() => '<th class="fms-sub-head">Planned</th><th class="fms-sub-head">Actual</th><th class="fms-sub-head">Status</th><th class="fms-sub-head">Time Delay</th>').join('');
+          `<th class="fms-step-head ${fmsStepHeadClass(s, i)}" colspan="4">${escapeHtml(s.label)}</th>` +
+          (['updation', 'correction_1', 'verification_1', 'verification_2'].includes(s.key)
+            ? `<th class="fms-id-head ${s.key === 'updation' ? 'fms-step-head--updation' : s.key === 'correction_1' ? 'fms-step-head--correction' : 'fms-step-head--verification'}" rowspan="2">LEAD TIME</th>`
+            : '')
+        ).join('');
+        const subHead = steps.map((step) => {
+          const sectionClass = step.key === 'updation'
+            ? ' fms-sub-head--updation'
+            : step.key === 'correction_1'
+              ? ' fms-sub-head--correction'
+              : '';
+          return `<th class="fms-sub-head${sectionClass}">Planned</th><th class="fms-sub-head${sectionClass}">Actual</th><th class="fms-sub-head${sectionClass}">Status</th><th class="fms-sub-head${sectionClass}">Time Delay</th>`;
+        }).join('');
         const tbody = rows.map((r) => `<tr>
           <td class="fms-sticky" title="${escapeHtml(r.description || '')}">${escapeHtml(fmtSheetDateTime(r.timestamp))}</td>
           <td>${escapeHtml(r.job_no)}</td>
           <td>${escapeHtml(r.project)}</td>
           <td title="${escapeHtml(r.description || '')}">${escapeHtml(r.work_type)}</td>
           <td>${escapeHtml(r.person)}</td>
-          <td>${r.lead_time_hrs || 0}${r.extra_hours ? ` +${r.extra_hours}h` : ''}${r.extra_days ? ` +${r.extra_days}d` : ''}</td>
-          ${steps.map((s) => fmsCell(r.steps?.[s.key])).join('')}
+          <td>${formatFmsHoursAndMinutes(r.lead_time_hrs || 0)}${r.extra_hours ? ` +${formatFmsHoursAndMinutes(r.extra_hours)}` : ''}${r.extra_days ? ` +${r.extra_days}d` : ''}</td>
+          ${steps.map((s) => `${fmsCell(r.steps?.[s.key])}${
+            s.key === 'updation'
+              ? `<td>${escapeHtml(formatFmsLeadTime(r.updation_lead_time_hrs))}</td>`
+              : s.key === 'correction_1'
+                ? `<td>${escapeHtml(formatFmsLeadTime(r.correction_lead_time_hrs))}</td>`
+                : s.key === 'verification_1'
+                  ? `<td>${escapeHtml(formatFmsLeadTime(r.verification_1_lead_time_hrs))}</td>`
+                  : s.key === 'verification_2'
+                    ? `<td>${escapeHtml(formatFmsLeadTime(r.verification_2_lead_time_hrs))}</td>`
+                : ''
+          }`).join('')}
+          <td>${r.rating == null ? '—' : escapeHtml(`${Number(r.rating).toFixed(1)} / 5`)}</td>
+          <td>${escapeHtml(formatFmsHoursAndMinutes(r.total_hours_assigned || 0))}</td>
+          <td>${escapeHtml(formatFmsHoursAndMinutes(r.employee_hours_taken || 0))}</td>
+          ${fmsOverdueOrEarlyCell(r.overdue_hours)}
+          <td>${escapeHtml(r.original_target_date ? fmtSheetDateTime(r.original_target_date) : '—')}</td>
+          <td>${escapeHtml(r.completed_on ? fmtSheetDateTime(r.completed_on) : '—')}</td>
         </tr>`).join('');
 
         body.innerHTML = `<div class="fms-wrap"><div class="fms-scroll">
@@ -15407,8 +15984,9 @@ import { supabase } from '../../lib/supabase';
                 <th class="fms-id-head" rowspan="2">PROJECT NAME</th>
                 <th class="fms-id-head" rowspan="2">WORK TYPE</th>
                 <th class="fms-id-head" rowspan="2">PERSON</th>
-                <th class="fms-id-head" rowspan="2">LEAD TIME</th>
+                <th class="fms-id-head" rowspan="2">TOTAL HOURS</th>
                 ${stepHead}
+                ${summaryHeaders.map((header) => `<th class="fms-id-head" rowspan="2">${header}</th>`).join('')}
               </tr>
               <tr class="fms-sub-row">${subHead}</tr>
             </thead>
@@ -15446,6 +16024,10 @@ import { supabase } from '../../lib/supabase';
         actor: 'FF1D4ED8',
         delay: 'FFB91C1C',
         early: 'FF15803D',
+        updation: 'FFDBEAFE',
+        updationText: 'FF1D4ED8',
+        correction: 'FFF3E8FF',
+        correctionText: 'FF7E22CE',
       };
       const border = {
         top: { style: 'thin', color: { argb: colors.border } },
@@ -15474,12 +16056,37 @@ import { supabase } from '../../lib/supabase';
         paint(cell, fill, color, { bold: true, ...options });
         return cell;
       };
-      const stepColumn = (index) => 7 + index * 4;
+      const leadTimeStepKeys = ['updation', 'correction_1', 'verification_1', 'verification_2'];
+      const stepColumns = {};
+      const leadTimeColumns = {};
+      let nextColumn = 7;
+      steps.forEach((step) => {
+        stepColumns[step.key] = nextColumn;
+        nextColumn += 4;
+        if (leadTimeStepKeys.includes(step.key)) {
+          leadTimeColumns[step.key] = nextColumn;
+          nextColumn += 1;
+        }
+      });
+      const summaryHeaders = [
+        'RATING',
+        'TOTAL HOURS ASSIGNED',
+        'HOURS TAKEN BY EMPLOYEE',
+        'OVERDUE / EARLY',
+        'ORIGINAL TARGET DATE',
+        'COMPLETED ON',
+      ];
+      const summaryColumnStart = nextColumn;
+      const stepColumn = (key) => stepColumns[key];
 
       worksheet.columns = [
         { width: 23 }, { width: 15 }, { width: 24 }, { width: 24 },
         { width: 20 }, { width: 16 },
-        ...steps.flatMap(() => [{ width: 23 }, { width: 23 }, { width: 25 }, { width: 15 }]),
+        ...steps.flatMap((step) => [
+          { width: 23 }, { width: 23 }, { width: 25 }, { width: 15 },
+          ...(leadTimeStepKeys.includes(step.key) ? [{ width: 15 }] : []),
+        ]),
+        { width: 12 }, { width: 18 }, { width: 18 }, { width: 16 }, { width: 23 }, { width: 23 },
       ];
 
       [
@@ -15495,14 +16102,30 @@ import { supabase } from '../../lib/supabase';
           setHeader(row, column, '', colors.meta, 'FF134E4A', { size: 9 });
         }
         steps.forEach((step, index) => {
-          const firstColumn = stepColumn(index);
+          const firstColumn = stepColumn(step.key);
           const fill = index % 2 ? colors.metaAlt : colors.meta;
           const color = index % 2 ? 'FF14532D' : 'FF134E4A';
+          const metaFill = step.key === 'updation'
+            ? colors.updation
+            : step.key === 'correction_1'
+              ? colors.correction
+              : fill;
+          const metaColor = step.key === 'updation'
+            ? colors.updationText
+            : step.key === 'correction_1'
+              ? colors.correctionText
+              : color;
           worksheet.mergeCells(row.number, firstColumn, row.number, firstColumn + 3);
-          setHeader(row, firstColumn, step[key] || step.label, fill, color, { size: 9 });
+          setHeader(row, firstColumn, step[key] || step.label, metaFill, metaColor, { size: 9 });
           for (let column = firstColumn + 1; column <= firstColumn + 3; column += 1) {
-            paint(row.getCell(column), fill, color, { bold: true, size: 9 });
+            paint(row.getCell(column), metaFill, metaColor, { bold: true, size: 9 });
           }
+          if (leadTimeColumns[step.key]) {
+            setHeader(row, leadTimeColumns[step.key], '', metaFill, metaColor, { size: 9 });
+          }
+        });
+        summaryHeaders.forEach((_, index) => {
+          setHeader(row, summaryColumnStart + index, '', colors.meta, 'FF134E4A', { size: 9 });
         });
       });
 
@@ -15510,27 +16133,67 @@ import { supabase } from '../../lib/supabase';
       groupRow.height = 30;
       const subRow = worksheet.addRow([]);
       subRow.height = 25;
-      const identityHeaders = ['Timestamp', 'JOB NO.', 'PROJECT NAME', 'WORK TYPE', 'PERSON', 'LEAD TIME'];
+      const identityHeaders = ['Timestamp', 'JOB NO.', 'PROJECT NAME', 'WORK TYPE', 'PERSON', 'TOTAL HOURS'];
       identityHeaders.forEach((header, index) => {
         worksheet.mergeCells(groupRow.number, index + 1, groupRow.number + 1, index + 1);
         setHeader(groupRow, index + 1, header, colors.idHead, 'FF7C2D12', { horizontal: 'center' });
         paint(worksheet.getRow(groupRow.number + 1).getCell(index + 1), colors.idHead, 'FF7C2D12', { bold: true });
       });
       steps.forEach((step, index) => {
-        const firstColumn = stepColumn(index);
-        const fill = index % 2 ? colors.metaAlt : colors.idHead;
-        const color = index % 2 ? 'FF14532D' : 'FF7C2D12';
+        const firstColumn = stepColumn(step.key);
+        const fill = step.key === 'updation'
+          ? colors.updation
+          : step.key === 'correction_1'
+            ? colors.correction
+            : (index % 2 ? colors.metaAlt : colors.idHead);
+        const color = step.key === 'updation'
+          ? colors.updationText
+          : step.key === 'correction_1'
+            ? colors.correctionText
+            : (index % 2 ? 'FF14532D' : 'FF7C2D12');
         worksheet.mergeCells(groupRow.number, firstColumn, groupRow.number, firstColumn + 3);
         setHeader(groupRow, firstColumn, step.label, fill, color, { horizontal: 'center' });
         for (let column = firstColumn + 1; column <= firstColumn + 3; column += 1) {
           paint(groupRow.getCell(column), fill, color, { bold: true });
         }
+        const leadTimeColumn = leadTimeColumns[step.key];
+        if (leadTimeColumn) {
+          worksheet.mergeCells(groupRow.number, leadTimeColumn, groupRow.number + 1, leadTimeColumn);
+          const leadFill = step.key === 'updation'
+            ? colors.updation
+            : step.key === 'correction_1'
+              ? colors.correction
+              : colors.metaAlt;
+          const leadColor = step.key === 'updation'
+            ? colors.updationText
+            : step.key === 'correction_1'
+              ? colors.correctionText
+              : 'FF14532D';
+          setHeader(groupRow, leadTimeColumn, 'LEAD TIME', leadFill, leadColor, { horizontal: 'center' });
+          paint(worksheet.getRow(groupRow.number + 1).getCell(leadTimeColumn), leadFill, leadColor, { bold: true });
+        }
+      });
+      summaryHeaders.forEach((header, index) => {
+        const column = summaryColumnStart + index;
+        worksheet.mergeCells(groupRow.number, column, groupRow.number + 1, column);
+        setHeader(groupRow, column, header, colors.idHead, 'FF7C2D12', { horizontal: 'center', size: 9 });
+        paint(worksheet.getRow(groupRow.number + 1).getCell(column), colors.idHead, 'FF7C2D12', { bold: true });
       });
 
-      steps.forEach((step, index) => {
-        const firstColumn = stepColumn(index);
+      steps.forEach((step) => {
+        const firstColumn = stepColumn(step.key);
+        const subFill = step.key === 'updation'
+          ? colors.updation
+          : step.key === 'correction_1'
+            ? colors.correction
+            : colors.subHead;
+        const subColor = step.key === 'updation'
+          ? colors.updationText
+          : step.key === 'correction_1'
+            ? colors.correctionText
+            : 'FF334155';
         ['Planned', 'Actual', 'Status', 'Time Delay'].forEach((label, offset) => {
-          setHeader(subRow, firstColumn + offset, label, colors.subHead, 'FF334155', {
+          setHeader(subRow, firstColumn + offset, label, subFill, subColor, {
             horizontal: 'center',
             size: 9,
           });
@@ -15539,7 +16202,7 @@ import { supabase } from '../../lib/supabase';
 
       rows.forEach((item) => {
         const row = worksheet.addRow([]);
-        const leadTime = `${item.lead_time_hrs || 0}${item.extra_hours ? ` +${item.extra_hours}h` : ''}${item.extra_days ? ` +${item.extra_days}d` : ''}`;
+        const leadTime = `${formatFmsHoursAndMinutes(item.lead_time_hrs || 0)}${item.extra_hours ? ` +${formatFmsHoursAndMinutes(item.extra_hours)}` : ''}${item.extra_days ? ` +${item.extra_days}d` : ''}`;
         const identity = [
           fmtSheetDateTime(item.timestamp),
           item.job_no || '',
@@ -15553,18 +16216,33 @@ import { supabase } from '../../lib/supabase';
           const cell = row.getCell(index + 1);
           cell.value = value;
           paint(cell, index === 0 ? 'FFFAFBFF' : 'FFFFFFFF', colors.text, {
-            horizontal: index === 5 ? 'center' : 'left',
+            horizontal: index === 6 ? 'center' : 'left',
             vertical: 'top',
           });
         });
-        steps.forEach((step, index) => {
-          const firstColumn = stepColumn(index);
+        steps.forEach((step) => {
+          const firstColumn = stepColumn(step.key);
           const value = item.steps?.[step.key];
+          const leadTimeColumn = leadTimeColumns[step.key];
+          const leadTimeHours = step.key === 'updation'
+            ? item.updation_lead_time_hrs
+            : step.key === 'correction_1'
+              ? item.correction_lead_time_hrs
+              : step.key === 'verification_1'
+                ? item.verification_1_lead_time_hrs
+                : step.key === 'verification_2'
+                  ? item.verification_2_lead_time_hrs
+              : null;
           if (!value || value.status === 'NA') {
             for (let offset = 0; offset < 4; offset += 1) {
               const cell = row.getCell(firstColumn + offset);
               cell.value = '—';
               paint(cell, 'FFFFFFFF', colors.muted, { horizontal: 'center' });
+            }
+            if (leadTimeColumn) {
+              const cell = row.getCell(leadTimeColumn);
+              cell.value = formatFmsLeadTime(leadTimeHours);
+              paint(cell, 'FFFFFFFF', colors.text, { horizontal: 'center' });
             }
             return;
           }
@@ -15596,13 +16274,35 @@ import { supabase } from '../../lib/supabase';
           let delayText = '—';
           let delayColor = colors.muted;
           if (value.delayHrs != null) {
-            const abs = Math.abs(value.delayHrs);
-            const label = abs >= 24 ? `${Math.round((abs / 24) * 10) / 10}d` : `${abs}h`;
-            delayText = value.delayHrs > 0 ? `+${label}` : (abs ? `-${label}` : 'on time');
+            delayText = formatFmsDelay(value.delayHrs);
             delayColor = value.delayHrs > 0 ? colors.delay : colors.early;
           }
           delayCell.value = delayText;
           paint(delayCell, 'FFFFFFFF', delayColor, { bold: value.delayHrs != null, horizontal: 'center' });
+          if (leadTimeColumn) {
+            const cell = row.getCell(leadTimeColumn);
+            cell.value = formatFmsLeadTime(leadTimeHours);
+            paint(cell, 'FFFFFFFF', colors.text, { horizontal: 'center' });
+          }
+        });
+        const summaryValues = [
+          item.rating == null ? '—' : `${Number(item.rating).toFixed(1)} / 5`,
+          formatFmsHoursAndMinutes(item.total_hours_assigned || 0),
+          formatFmsHoursAndMinutes(item.employee_hours_taken || 0),
+          formatFmsDelay(item.overdue_hours || 0),
+          item.original_target_date ? fmtSheetDateTime(item.original_target_date) : '—',
+          item.completed_on ? fmtSheetDateTime(item.completed_on) : '—',
+        ];
+        summaryValues.forEach((value, index) => {
+          const cell = row.getCell(summaryColumnStart + index);
+          cell.value = value;
+          const summaryColor = index === 3
+            ? (Number(item.overdue_hours) > 0 ? colors.delay : colors.early)
+            : (value === '—' ? colors.muted : colors.text);
+          paint(cell, 'FFFFFFFF', summaryColor, {
+            horizontal: index <= 3 ? 'center' : 'left',
+            vertical: 'top',
+          });
         });
       });
 

@@ -250,6 +250,7 @@ router.get('/emp', requireAuth, requireAdminOrMis, async (req, res) => {
       endDate,
       employeeId: employeeId || null,
     });
+
     const srMap = buildSrMap(tasks);
     const rows = buildEmpReportRows(tasks, { srMap });
     res.json({

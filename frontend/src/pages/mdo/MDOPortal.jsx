@@ -5780,16 +5780,19 @@ function MyLeave({ user, onApply }) {
   }, [user.user_name]);
 
 const canCancel = (l) => {
-  if (computeLeaveStatus(l) !== "pending") return false;
-  if (l.admin_approved !== null && l.admin_approved !== undefined) return false;
-  return true;
+  return ["pending", "approved"].includes(computeLeaveStatus(l));
 };
   const requestCancel = (l, e) => { e.stopPropagation(); setConfirmLeave(l); };
 
   const confirmCancel = async () => {
     if (!confirmLeave) return;
     setCancellingId(confirmLeave.id);
-    const { error } = await supabase.from("leaves").delete().eq("id", confirmLeave.id);
+    let error = null;
+    try {
+      await api(`/leaves/${confirmLeave.id}`, { method: "DELETE" });
+    } catch (err) {
+      error = err;
+    }
     setCancellingId(null);
     if (error) { alert("Failed to cancel leave: " + error.message); setConfirmLeave(null); return; }
     setLeaves((prev) => prev.filter((x) => x.id !== confirmLeave.id));
