@@ -83,6 +83,20 @@ export function deriveLeaveStatus(levelApproved, headApproved) {
   return "pending";
 }
 
+/** Initial approval slots for a resolved site leave chain. */
+export function getInitialSiteLeaveApproval(chain) {
+  if (!chain?.levelApprover && !chain?.headApprover) {
+    return { levelApproved: null, headApproved: null };
+  }
+  if (chain?.autoApproved) {
+    return { levelApproved: true, headApproved: true };
+  }
+  if (chain?.requiresLevel) {
+    return { levelApproved: null, headApproved: null };
+  }
+  return { levelApproved: true, headApproved: null };
+}
+
 function isLeaveApproved(l) {
   return deriveLeaveStatus(l.level_approved, l.head_approved) === "approved";
 }
@@ -274,7 +288,7 @@ export async function getSiteProjectStaff(supabase, site) {
 /**
  * Engineer / Jr / Incharge leave → upper-level role AND Head must both approve.
  * Co-ordinator leave → Head only.
- * Head leave → auto-approved.
+ * A leave with no resolved approver remains pending.
  * Coordinator and Head being the same project contact does not skip the level slot;
  * we look for another filled upper-level person on the site first.
  */
@@ -286,10 +300,11 @@ export async function resolveApprovalChain(supabase, site, applicantRole, applic
   const parentSiteName = staff.parentSiteName;
   const applicantRank = siteRoleRank(applicantRole);
   const effectiveRank = applicantRank >= 0 ? applicantRank : 1;
+  // Do not infer "Head" from a designation alone. Auto-approval is only valid
+  // when the project explicitly identifies this person as the site Head.
   const applicantIsHead =
     staff.head?.username === applicantUsername ||
-    staff.teamLeader?.username === applicantUsername ||
-    effectiveRank >= 4;
+    staff.teamLeader?.username === applicantUsername;
   const applicantIsCoord =
     staff.coordinator?.username === applicantUsername || effectiveRank === 3;
 
@@ -301,7 +316,7 @@ export async function resolveApprovalChain(supabase, site, applicantRole, applic
         : null;
 
   if (applicantIsHead) {
-    return { levelApprover: null, headApprover: null, autoApproved: true, requiresLevel: false, parentSiteName };
+    return { levelApprover: null, headApprover: null, autoApproved: false, requiresLevel: false, parentSiteName };
   }
 
   if (applicantIsCoord) {

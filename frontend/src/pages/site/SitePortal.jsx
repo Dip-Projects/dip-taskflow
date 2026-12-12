@@ -25,6 +25,7 @@ import {
   isMonthlyLeaveRole,
   canApproveSiteLeave,
   resolveApprovalChain,
+  getInitialSiteLeaveApproval,
   fetchManagedSites,
   leaveActionSlot,
   deriveLeaveStatus,
@@ -1506,8 +1507,8 @@ const submit = async () => {
       chain ||
       (await resolveApprovalChain(supabase, site, applicantRole, user.user_name));
 
-    const initialLevel = c.autoApproved ? true : c.requiresLevel ? null : true;
-    const initialHead = c.autoApproved ? true : null;
+    const { levelApproved: initialLevel, headApproved: initialHead } =
+      getInitialSiteLeaveApproval(c);
 
   if (!(await tableExists('site_leaves'))) {
     setBusy(false);
@@ -1644,6 +1645,8 @@ const submit = async () => {
         <span style={{ flex: 1, minWidth: 0 }}>
           {chainLoading ? (
             "Finding your approvers for this site…"
+          ) : !chain?.levelApprover && !chain?.headApprover ? (
+            "No approver is configured for this site; your leave will remain pending."
           ) : chain?.autoApproved ? (
             "You are the Head of this site — your leave will be auto-approved."
           ) : (

@@ -14,6 +14,7 @@ import { reportDateToISO } from "../../lib/wprDates";
 import SvrReport from "../site/SvrReport";
 import {
   resolveApprovalChain,
+  getInitialSiteLeaveApproval,
 } from "../site/leaveUtils";
 import "../site/SitePortal.css";
 import "../site/SiteMyTasks.css";
@@ -5285,8 +5286,8 @@ function ApplyEmployeeLeave({ user, activeSites }) {
     if (isSiteLeave) {
       const site = form.site_name;
       const c = chain || await resolveApprovalChain(supabase, site, applicantRole, employee.username);
-      const initialLevel = c.autoApproved ? true : c.requiresLevel ? null : true;
-      const initialHead = c.autoApproved ? true : null;
+      const { levelApproved: initialLevel, headApproved: initialHead } =
+        getInitialSiteLeaveApproval(c);
       const { error } = await supabase.from("site_leaves").insert({
         user_name: employee.username,
         name: employee.name,
@@ -5451,6 +5452,8 @@ function ApplyEmployeeLeave({ user, activeSites }) {
               <strong>Site leave approvers:</strong>{" "}
               {chainLoading
                 ? "Finding approvers\u2026"
+                : !chain?.levelApprover && !chain?.headApprover
+                  ? "No approver is configured; this leave will remain pending."
                 : chain?.autoApproved
                   ? "This employee is a site head; the leave will be auto-approved."
                   : [chain?.levelApprover, chain?.headApprover]
