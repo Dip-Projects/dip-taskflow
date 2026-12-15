@@ -7,6 +7,7 @@ const { buildSrMap } = require('../lib/workVerificationDashboard');
 const {
   buildDelayReportRows,
   buildEmpReportRows,
+  isEmpReportEmployee,
   delayReportHtml,
   empReportHtml,
   delayReportTextSummary,
@@ -56,7 +57,7 @@ const DELAY_TASK_SELECT = `
   is_on_hold, hold_remaining_hours, held_at, resumed_at, task_events,
   total_hold_seconds, last_hold_seconds, hold_count,
   target_date, original_target_date, reschedule_approved_target_date,
-  work_due_at,
+  work_due_at, extra_hours,
   reschedule_status, reschedule_count, reaccept_required,
   project:projects ( id, name ),
   task_type:task_types ( id, name ),
@@ -72,7 +73,7 @@ const DELAY_TASK_SELECT_NO_WORK_DUE = `
   verification_status, assigned_to,
   is_on_hold, hold_remaining_hours, held_at, resumed_at, task_events,
   total_hold_seconds, last_hold_seconds, hold_count,
-  target_date, original_target_date, reschedule_approved_target_date,
+  target_date, original_target_date, reschedule_approved_target_date, extra_hours,
   reschedule_status, reschedule_count, reaccept_required,
   project:projects ( id, name ),
   task_type:task_types ( id, name ),
@@ -88,7 +89,7 @@ const DELAY_TASK_SELECT_NO_TASK_EVENTS = `
   verification_status, assigned_to,
   is_on_hold, hold_remaining_hours, held_at, resumed_at,
   total_hold_seconds, last_hold_seconds, hold_count,
-  target_date, original_target_date, reschedule_approved_target_date,
+  target_date, original_target_date, reschedule_approved_target_date, extra_hours,
   reschedule_status, reschedule_count, reaccept_required,
   project:projects ( id, name ),
   task_type:task_types ( id, name ),
@@ -102,7 +103,7 @@ const DELAY_TASK_SELECT_PRE_PLAN = `
   created_at, assigned_at, accepted_at, first_accepted_at, sent_for_verification_at,
   verification_started_at, verification_allowed_hours, verified_at,
   verification_status, assigned_to,
-  is_on_hold, hold_remaining_hours, held_at, resumed_at, task_events,
+  is_on_hold, hold_remaining_hours, held_at, resumed_at, task_events, extra_hours,
   target_date, reschedule_status,
   project:projects ( id, name ),
   task_type:task_types ( id, name ),
@@ -227,6 +228,20 @@ router.get('/employees', requireAuth, requireAdminOrMis, async (req, res) => {
     res.json(list);
   } catch (err) {
     res.status(500).json({ error: err.message || 'Could not load employees' });
+  }
+});
+
+router.get('/emp/employees', requireAuth, requireAdminOrMis, async (_req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('users')
+      .select('id, full_name, department, role, is_active, whatsapp_number, reporting_head_id')
+      .eq('is_active', true)
+      .order('full_name');
+    if (error) throw error;
+    res.json((data || []).filter(isEmpReportEmployee));
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Could not load Emp Report employees' });
   }
 });
 
@@ -597,8 +612,8 @@ function empSheet(rows, showEmployee) {
     'Hrs to Complete', 'Hold / Resume', 'Total Hold', 'Due', 'Submitted', 'Status', 'Early / Delay', 'Rating'
   );
   const body = (rows || []).map((r) => {
-    const project = r.reschedule_count > 0
-      ? `${r.project} (rescheduled ${r.reschedule_count}x)`
+    const project = r.change_counts_label
+      ? `${r.project} (${r.change_counts_label})`
       : r.project;
     const row = [r.sr ?? ''];
     if (showEmployee) row.push(r.employee);

@@ -12,7 +12,7 @@ const { fmsUpdationDueAt } = require('../lib/fmsUpdationPlan');
 const { fmsExtraLeadTimeByAction } = require('../lib/fmsExtraLeadTime');
 const { roundHoursToMinute } = require('../lib/fmsTime');
 const {
-  fmsTotalHoursAssigned,
+  fmsAssignedHoursBreakdown,
   fmsEmployeeHoursTaken,
   fmsEmployeeDeadline,
   fmsOverdueOrEarlyHours,
@@ -3644,6 +3644,7 @@ router.get('/fms', requireAdminOrMis, async (req, res) => {
 
         const events = Array.isArray(t.task_events) ? t.task_events : [];
         const extraLeadTime = fmsExtraLeadTimeByAction(events);
+        const assignedHoursBreakdown = fmsAssignedHoursBreakdown(t);
         const verificationLeadTime = fmsVerificationLeadTimeByStep(events, t.verification_allowed_hours);
         const firstSubmission = events.find((event) => event?.action === 'send_for_verification')?.at
           || t.first_sent_for_verification_at
@@ -3696,7 +3697,8 @@ router.get('/fms', requireAdminOrMis, async (req, res) => {
           extra_hours: Number(t.extra_hours || 0),
           extra_days: Number(t.extra_days || 0),
           target_date: t.target_date,
-          total_hours_assigned: fmsTotalHoursAssigned(t),
+          total_hours_label: assignedHoursBreakdown.label,
+          total_hours_assigned: assignedHoursBreakdown.totalHours ?? 0,
           employee_hours_taken: fmsEmployeeHoursTaken(t, summaryAt),
           employee_due_date: fmsEmployeeDeadline(t),
           overdue_hours: fmsOverdueOrEarlyHours(steps),

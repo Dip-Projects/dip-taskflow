@@ -1,14 +1,17 @@
 /**
  * Task Delay Report rows — matches "Task Delay Report" sheet format.
- * Deadline = acceptance + hours_to_complete in OFFICE working time
- * (9:30–18:30, lunch 13–14, Mon–Sat / Sunday off).
- *
- * Hrs to Complete = original assigned hours (survives Hold/Resume).
- * Deadline uses current timer hours (remaining after resume) + accepted_at.
+ * Deadline labels use the current task timer. Work status and early/delay values
+ * compare FMS employee working time taken against total assigned hours (initial
+ * hours plus approved work grants), excluding holds and verifier wait.
  */
 
 const { buildSrMap } = require('./workVerificationDashboard');
 const { addWorkingHours, elapsedWorkingHours } = require('./workingHours');
+const {
+  fmsAssignedHoursBreakdown,
+  fmsEmployeeDeadline,
+  fmsEmployeeHoursTaken,
+} = require('./fmsSummaryMetrics');
 const {
   employeeWorkDueDate,
   employeeDueDate,
@@ -82,11 +85,57 @@ function localDayString(d) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-/** Assigned hours for report display (never overwritten by resume remaining). */
-function assignedHours(t) {
-  const orig = numOrNull(t.original_hours_to_complete);
-  if (orig != null) return orig;
-  return numOrNull(t.hours_to_complete);
+function reportTaskEvents(t) {
+  return (Array.isArray(t.task_events) ? t.task_events : [])
+    .filter((event) => event?.at && !Number.isNaN(new Date(event.at).getTime()))
+    .sort((a, b) => new Date(a.at) - new Date(b.at));
+}
+
+function reportEventCounts(t) {
+  const events = reportTaskEvents(t);
+  const count = (actions) => events.filter((event) => actions.includes(event.action)).length;
+  const counts = {
+    updation: count(['updation']),
+    correction: count(['correction', 'verification_rejected']),
+    reschedule: Math.max(
+      numOrNull(t.reschedule_count) || 0,
+      count(['rescheduled_by_admin', 'reschedule_approved']),
+    ),
+    extended: count(['overdue_extend']),
+  };
+  const label = [
+    ['reschedule', 'Reschedule'],
+    ['updation', 'Updation'],
+    ['correction', 'Correction'],
+    ['extended', 'Extended'],
+  ]
+    .filter(([key]) => counts[key] > 0)
+    .map(([key, name]) => `${name} x${counts[key]}`)
+    .join(' · ');
+  return { counts, label };
+}
+
+function latestSubmissionAt(t) {
+  const submissions = reportTaskEvents(t)
+    .filter((event) => event.action === 'send_for_verification');
+  return submissions[submissions.length - 1]?.at || t.sent_for_verification_at || null;
+}
+
+function isEmpReportEmployee(user) {
+  const department = String(user?.department || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const role = String(user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (role.includes('site') || role === 'hr' || role.startsWith('hr')) return false;
+  return [
+    'engineering',
+    'engineeringdivision',
+    'engineeringdepartment',
+    'engg',
+    'enggdiv',
+    'enggdivision',
+    'enggdepartment',
+    'mdooffice',
+    'mdoofficedepartment',
+  ].includes(department);
 }
 
 function rescheduledTargetDates(t) {
@@ -159,11 +208,15 @@ function buildDelayReportRows(tasks, opts = {}) {
       const assignedAt = t.assigned_at || t.created_at || null;
       const acceptedAt = t.accepted_at || null;
       const firstAcceptedAt = t.first_accepted_at || acceptedAt;
-      const submittedAt = t.sent_for_verification_at || null;
+      const submittedAt = latestSubmissionAt(t);
       const verifyStartedAt = t.verification_started_at || t.first_verification_started_at || null;
       const verifiedAt = t.verified_at || t.first_verified_at || null;
-      const displayHrs = assignedHours(t);
+      const hourBreakdown = fmsAssignedHoursBreakdown(t);
+      const eventCounts = reportEventCounts(t);
+      const displayHrs = hourBreakdown.initialHours;
       const dueHrs = timerHours(t);
+      const totalAssignedHours = hourBreakdown.totalHours ?? 0;
+      const employeeHoursTaken = fmsEmployeeHoursTaken(t, now);
 
       const holds = holdResumeSummary(t, now);
       const awaitingReaccept = needsReaccept(t);
@@ -191,8 +244,9 @@ function buildDelayReportRows(tasks, opts = {}) {
         deadlineLabel = 'Waiting for re-accept';
       } else if (acceptedAt) {
         acceptedLabel = fmtDelayStamp(acceptedAt) || '—';
-        const due = employeeWorkDueDate(t);
-        if (due) {
+        const dueValue = employeeWorkDueDate(t) || fmsEmployeeDeadline(t);
+        const due = dueValue ? new Date(dueValue) : null;
+        if (due && !Number.isNaN(due.getTime())) {
           deadlineIso = due.toISOString();
           deadlineLabel = fmtDelayStamp(due) || '—';
           if (wasRescheduled(t) && activePlanDate(t)) {
@@ -218,27 +272,18 @@ function buildDelayReportRows(tasks, opts = {}) {
         delayLabel = awaitingReaccept
           ? 'Rescheduled — accept again to restart the timer'
           : 'Due starts after acceptance';
-      } else if (deadlineIso) {
-        const compareAt = submittedAt ? new Date(submittedAt) : now;
-        const due = new Date(deadlineIso);
-        delayMs = compareAt - due;
-        if (delayMs > 60 * 1000) {
+      } else if (totalAssignedHours > 0) {
+        const performanceDeltaHours = employeeHoursTaken - totalAssignedHours;
+        delayMs = performanceDeltaHours * 60 * 60 * 1000;
+        if (performanceDeltaHours > 1 / 60) {
           status = 'Delayed';
-          delayLabel = formatWorkingDuration(elapsedWorkingHours(due, compareAt));
+          delayLabel = formatWorkingDuration(performanceDeltaHours);
+        } else if (submittedAt && performanceDeltaHours < -1 / 60) {
+          status = 'On Time';
+          delayLabel = `${formatWorkingDuration(-performanceDeltaHours)} early`;
         } else {
           status = 'On Time';
-          if (delayMs >= -60 * 1000) {
-            delayLabel = 'on time';
-          } else {
-            const earlyHrs = elapsedWorkingHours(compareAt, due);
-            delayLabel = earlyHrs < 1 / 60 ? 'on time' : `${formatWorkingDuration(earlyHrs)} early`;
-          }
-        }
-        if (!submittedAt && status === 'On Time') {
-          delayLabel = 'Within deadline';
-        }
-        if (!submittedAt && status === 'Delayed') {
-          delayLabel = formatWorkingDuration(elapsedWorkingHours(due, compareAt));
+          delayLabel = submittedAt ? 'on time' : 'Within assigned hours';
         }
       } else {
         status = 'N/A';
@@ -315,7 +360,10 @@ function buildDelayReportRows(tasks, opts = {}) {
         accepted_label: acceptedLabel,
         hours_to_complete: displayHrs,
         timer_hours: dueHrs,
-        hours_label: displayHrs != null ? `+${displayHrs}h` : '—',
+        total_hours_to_complete: totalAssignedHours,
+        employee_hours_taken: employeeHoursTaken,
+        performance_delta_hours: employeeHoursTaken - totalAssignedHours,
+        hours_label: hourBreakdown.label,
         hold_resume_label: formatHoldResumeLabel(t, now),
         is_on_hold: !!t.is_on_hold,
         hold_count: holds.hold_count,
@@ -324,7 +372,11 @@ function buildDelayReportRows(tasks, opts = {}) {
         total_hold_label: holds.total_hold_seconds > 0 ? fmtDuration(holds.total_hold_seconds) : '—',
         original_target_date: localDayString(originalPlanDate(t)),
         active_target_date: localDayString(activePlanDate(t)),
-        reschedule_count: numOrNull(t.reschedule_count) || 0,
+        updation_count: eventCounts.counts.updation,
+        correction_count: eventCounts.counts.correction,
+        reschedule_count: eventCounts.counts.reschedule,
+        extended_count: eventCounts.counts.extended,
+        change_counts_label: eventCounts.label,
         rescheduled_to_dates: rescheduledTargetDates(t),
         awaiting_reaccept: awaitingReaccept,
         deadline_at: deadlineIso,
@@ -438,7 +490,9 @@ function delayReportTextSummary(rows, employeeName) {
  * "Delayed by / Early by Xd Xh Xm" (office hours).
  */
 function buildEmpReportRows(tasks, opts = {}) {
-  return buildDelayReportRows(tasks, opts).map((r) => {
+  const reportTasks = (tasks || []).filter((task) => isEmpReportEmployee(task.assigned_to_user));
+  const reportOpts = { ...opts, srMap: buildSrMap(reportTasks) };
+  return buildDelayReportRows(reportTasks, reportOpts).map((r) => {
     const rawDeadlineLabel = String(r.deadline_label || '');
     const hasReschedule = /\(rescheduled plan due/i.test(rawDeadlineLabel)
       || Number(r.reschedule_count) > 0
@@ -469,6 +523,9 @@ function buildEmpReportRows(tasks, opts = {}) {
       assigned_label: r.assigned_label,
       accepted_label: r.accepted_label,
       hours_label: r.hours_label,
+      total_hours_to_complete: r.total_hours_to_complete,
+      employee_hours_taken: r.employee_hours_taken,
+      performance_delta_hours: r.performance_delta_hours,
       hold_resume_label: r.hold_resume_label,
       total_hold_label: r.total_hold_label,
       deadline_label: deadlineLabel,
@@ -479,7 +536,11 @@ function buildEmpReportRows(tasks, opts = {}) {
       original_target_date: r.original_target_date,
       active_target_date: r.active_target_date,
       rescheduled_to_dates: r.rescheduled_to_dates,
+      updation_count: r.updation_count,
+      correction_count: r.correction_count,
       reschedule_count: r.reschedule_count,
+      extended_count: r.extended_count,
+      change_counts_label: r.change_counts_label,
       rating: numOrNull(r.rating),
     };
   });
@@ -492,10 +553,13 @@ function empReportHtml(rows, { title = 'Emp Report', subtitle = '', showEmployee
     const statusColor =
       r.status === 'Delayed' ? '#C2410C' : r.status === 'On Time' ? '#15803D' : '#6B7280';
     const empCell = showEmployee ? `<td>${esc(r.employee)}</td>` : '';
+    const changeCounts = r.change_counts_label
+      ? `<div style="font-size:10px;color:#666;margin-top:3px">${esc(r.change_counts_label)}</div>`
+      : '';
     return `<tr style="background:${bg}">
       <td style="text-align:center">${r.sr ?? '—'}</td>
       ${empCell}
-      <td>${esc(r.project)}</td>
+      <td>${esc(r.project)}${changeCounts}</td>
       <td style="max-width:220px">${esc(r.description || '—')}</td>
       <td>${esc(r.assigned_label)}</td>
       <td>${esc(r.accepted_label)}</td>
@@ -537,6 +601,7 @@ function empReportHtml(rows, { title = 'Emp Report', subtitle = '', showEmployee
 module.exports = {
   buildDelayReportRows,
   buildEmpReportRows,
+  isEmpReportEmployee,
   delayReportHtml,
   empReportHtml,
   delayReportTextSummary,

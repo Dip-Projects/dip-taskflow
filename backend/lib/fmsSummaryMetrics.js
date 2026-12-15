@@ -42,25 +42,68 @@ function roundHoursToMinute(hours) {
   return Math.round(hours * 60) / 60;
 }
 
-function verifierGrantHours(events, fallback = 0) {
-  let total = 0;
-  for (const event of events) {
-    if (!WORK_GRANT_ACTIONS.has(event?.action)) continue;
-    const amount = numberOrNull(event.extra_work_hours ?? event.extra_hours);
-    if (amount == null) continue;
-    total += Math.max(0, amount);
+function formatAssignedHours(value) {
+  return String(Number((Math.max(0, Number(value) || 0)).toFixed(2)));
+}
+
+function fmsAssignedHoursBreakdown(task) {
+  const events = eventsOf(task)
+    .filter((event) => event?.at && timestamp(event.at) != null)
+    .sort((a, b) => new Date(a.at) - new Date(b.at));
+  const additions = { updation: 0, correction: 0, reschedule: 0, extended: 0 };
+  let currentDue = null;
+
+  events.forEach((event) => {
+    const previousDue = currentDue;
+    const dueValue = event.extended_until || event.planned_work_due_at || event.work_due_at;
+    const eventDue = dueValue ? new Date(dueValue) : null;
+    if (eventDue && !Number.isNaN(eventDue.getTime())) currentDue = eventDue;
+
+    if (event.action === 'updation' || event.action === 'correction' || event.action === 'verification_rejected') {
+      const amount = numberOrNull(event.extra_work_hours ?? event.extra_hours);
+      if (amount > 0) additions[event.action === 'updation' ? 'updation' : 'correction'] += amount;
+    } else if (event.action === 'reschedule_approved') {
+      const amount = numberOrNull(event.additional_hours_approved);
+      if (amount > 0) additions.reschedule += amount;
+    } else if (event.action === 'overdue_extend') {
+      const amount = numberOrNull(event.extra_hours ?? event.extra_work_hours);
+      const derived = previousDue && currentDue && currentDue > previousDue
+        ? elapsedWorkingHours(previousDue, currentDue)
+        : 0;
+      additions.extended += amount > 0 ? amount : derived;
+    }
+  });
+
+  const recordedValue = numberOrNull(task?.original_hours_to_complete ?? task?.hours_to_complete);
+  const recordedHours = Math.max(0, recordedValue || 0);
+  const additionalHours = Object.values(additions).reduce((sum, hours) => sum + hours, 0);
+  const totalHours = recordedValue == null && additionalHours === 0
+    ? null
+    : roundHoursToMinute(Math.max(recordedHours, additionalHours));
+  const initialHours = totalHours == null ? null : Math.max(0, totalHours - additionalHours);
+  if (totalHours == null) {
+    return { initialHours, totalHours, additions, label: '—' };
   }
-  return Math.max(total, Math.max(0, numberOrNull(fallback) || 0));
+  const parts = [formatAssignedHours(initialHours)];
+  [
+    ['updation', 'u'],
+    ['correction', 'c'],
+    ['reschedule', 'r'],
+    ['extended', 'e'],
+  ].forEach(([key, suffix]) => {
+    if (additions[key] > 0) parts.push(`${formatAssignedHours(additions[key])}${suffix}`);
+  });
+
+  return {
+    initialHours,
+    totalHours,
+    additions,
+    label: parts.join(' + '),
+  };
 }
 
 function fmsTotalHoursAssigned(task) {
-  const events = eventsOf(task)
-    .filter((event) => event?.at)
-    .sort((a, b) => new Date(a.at) - new Date(b.at));
-  const grants = verifierGrantHours(events, task?.extra_hours);
-  const taskHours = numberOrNull(task?.original_hours_to_complete ?? task?.hours_to_complete) || 0;
-
-  return roundHoursToMinute(Math.max(0, taskHours) + grants);
+  return fmsAssignedHoursBreakdown(task).totalHours ?? 0;
 }
 
 function fmsEmployeeHoursTaken(task, now = new Date()) {
@@ -197,6 +240,7 @@ function fmsCompletedOn(task) {
 
 module.exports = {
   fmsTotalHoursAssigned,
+  fmsAssignedHoursBreakdown,
   fmsEmployeeHoursTaken,
   fmsEmployeeDeadline,
   fmsOverdueOrEarlyHours,

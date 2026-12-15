@@ -11,6 +11,8 @@ test('formats decimal hours as whole hours and minutes', () => {
   assert.equal(formatFmsHoursAndMinutes(0.25), '0h 15m');
   assert.equal(formatFmsHoursAndMinutes(7 / 60), '0h 7m');
   assert.equal(formatFmsHoursAndMinutes(27.5), '27h 30m');
+  assert.equal(formatFmsHoursAndMinutes(0.999999999999), '1h 0m');
+  assert.equal(formatFmsHoursAndMinutes(0.9903588888888889), '0h 59m');
 });
 
 test('formats FMS delay with its sign and preserves on-time display', () => {

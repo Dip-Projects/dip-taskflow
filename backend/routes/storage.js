@@ -7,6 +7,8 @@ const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 
 const SHARED_BUCKET = 'site-files';
+const STORAGE_LIST_PAGE_SIZE = 1000;
+const STORAGE_REMOVE_BATCH_SIZE = 100;
 /** Preferred per-file limit (requires project global Storage limit ≥ this). */
 const BUCKET_FILE_SIZE_LIMIT = 5 * 1024 * 1024 * 1024; // 5 GiB
 /** Fall back to the largest limit accepted by the project-wide Storage cap. */
@@ -77,6 +79,95 @@ async function ensurePublicBucket(bucketName) {
   await applyBucketFileSizeLimit(bucketName);
   return { bucket: bucketName, created: true };
 }
+
+function validateMonthlyReportFolderPath(value) {
+  const path = String(value || '').replace(/^\/+|\/+$/g, '');
+  const parts = path.split('/');
+  if (
+    parts.length !== 6
+    || parts[1] !== 'monthly'
+    || !/^[a-z0-9-]+$/.test(parts[0])
+    || !/^\d{4}$/.test(parts[2])
+    || !/^\d{2}$/.test(parts[3])
+    || !/^[a-z0-9-]+$/.test(parts[4])
+    || !/^\d+$/.test(parts[5])
+  ) {
+    throw new Error('Monthly report folder path is invalid');
+  }
+  return path;
+}
+
+async function listMonthlyReportFiles(folderPath) {
+  const folders = [folderPath];
+  const files = [];
+  let visitedFolders = 0;
+
+  while (folders.length) {
+    const current = folders.pop();
+    visitedFolders += 1;
+    if (visitedFolders > 10000) throw new Error('Monthly report folder has too many nested folders');
+
+    let offset = 0;
+    for (;;) {
+      const { data, error } = await supabase.storage.from(SHARED_BUCKET).list(current, {
+        limit: STORAGE_LIST_PAGE_SIZE,
+        offset,
+        sortBy: { column: 'name', order: 'asc' },
+      });
+      if (error) throw new Error(`Could not list monthly report files: ${error.message}`);
+
+      const items = data || [];
+      items.forEach((item) => {
+        if (!item?.name || item.name === '.emptyFolderPlaceholder') return;
+        const path = `${current}/${item.name}`;
+        if (item.id) files.push(path);
+        else folders.push(path);
+      });
+
+      if (items.length < STORAGE_LIST_PAGE_SIZE) break;
+      offset += STORAGE_LIST_PAGE_SIZE;
+      if (offset >= STORAGE_LIST_PAGE_SIZE * 100) {
+        throw new Error('Monthly report folder contains too many files to delete safely');
+      }
+    }
+  }
+
+  return files;
+}
+
+router.delete('/monthly-reports/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { data: report, error: findError } = await supabase
+      .from('monthly_reports')
+      .select('id, folder_path')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    if (findError) throw findError;
+    if (!report) return res.status(404).json({ error: 'Monthly report not found' });
+
+    if (report.folder_path) {
+      const folderPath = validateMonthlyReportFolderPath(report.folder_path);
+      const files = await listMonthlyReportFiles(folderPath);
+      for (let i = 0; i < files.length; i += STORAGE_REMOVE_BATCH_SIZE) {
+        const { error } = await supabase.storage
+          .from(SHARED_BUCKET)
+          .remove(files.slice(i, i + STORAGE_REMOVE_BATCH_SIZE));
+        if (error) throw new Error(`Could not delete monthly report files: ${error.message}`);
+      }
+    }
+
+    const { error: deleteError } = await supabase
+      .from('monthly_reports')
+      .delete()
+      .eq('id', report.id);
+    if (deleteError) throw deleteError;
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete monthly report error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not delete monthly report' });
+  }
+});
 
 router.get('/list', requireAuth, async (req, res) => {
   try {
@@ -222,61 +313,6 @@ router.post('/upload', requireAuth, upload.single('file'), async (req, res) => {
   } catch (err) {
     console.error('upload error:', err.message);
     res.status(500).json({ error: err.message || 'Upload failed' });
-  }
-});
-
-/** Recursively collect every file path under a storage prefix. */
-async function collectFilePaths(bucket, prefix, out = []) {
-  for (let offset = 0; offset < 100000; offset += 1000) {
-    const { data, error } = await supabase.storage.from(bucket).list(prefix, {
-      limit: 1000,
-      offset,
-      sortBy: { column: 'name', order: 'asc' },
-    });
-    if (error) throw new Error(error.message);
-    for (const it of data || []) {
-      if (!it.name) continue;
-      const full = `${prefix}/${it.name}`;
-      if (it.id) out.push(full);
-      else await collectFilePaths(bucket, full, out);
-    }
-    if (!data || data.length < 1000) break;
-  }
-  return out;
-}
-
-/** Admin only: delete a monthly report (all its uploaded files + the DB row). */
-router.delete('/monthly-report/:id', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const { data: row, error: getErr } = await supabase
-      .from('monthly_reports')
-      .select('*')
-      .eq('id', req.params.id)
-      .maybeSingle();
-    if (getErr) return res.status(500).json({ error: getErr.message });
-    if (!row) return res.status(404).json({ error: 'Report not found' });
-
-    const folder = String(row.folder_path || '').replace(/^\/+|\/+$/g, '');
-    // Safety: only ever wipe a path that really is a monthly upload folder.
-    if (folder) {
-      if (!folder.includes('/monthly/') || folder.includes('..')) {
-        return res.status(400).json({ error: 'Unsafe folder path — refusing to delete files' });
-      }
-      const paths = await collectFilePaths(SHARED_BUCKET, folder);
-      for (let i = 0; i < paths.length; i += 500) {
-        const { error: rmErr } = await supabase.storage
-          .from(SHARED_BUCKET)
-          .remove(paths.slice(i, i + 500));
-        if (rmErr) return res.status(500).json({ error: rmErr.message });
-      }
-    }
-
-    const { error: delErr } = await supabase.from('monthly_reports').delete().eq('id', row.id);
-    if (delErr) return res.status(500).json({ error: delErr.message });
-    res.json({ ok: true });
-  } catch (err) {
-    console.error('monthly report delete error:', err.message);
-    res.status(500).json({ error: err.message || 'Could not delete report' });
   }
 });
 

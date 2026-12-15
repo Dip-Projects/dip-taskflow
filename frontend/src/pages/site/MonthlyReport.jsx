@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../../lib/supabase";
-import { api, getStoredUser } from "../../lib/api";
+import { api } from "../../lib/api";
 import { ensureSiteBucket, sanitizeBucketName, sanitizeStorageKey, SITE_FILES_BUCKET, uploadViaApi } from "../../lib/ensureBucket";
+import { showConfirm } from "../../lib/confirmDialog";
 import "./MonthlyReport.css";
 
 const MONTHS = [
@@ -88,11 +89,9 @@ export default function MonthlyReport({ user }) {
   const [viewerPath, setViewerPath] = useState("");
   const [viewerLoading, setViewerLoading] = useState(false);
   const [viewerErr, setViewerErr] = useState("");
-  const [deleting, setDeleting] = useState(null); // report being confirmed for delete
-  const [delBusy, setDelBusy] = useState(false);
-  const [delErr, setDelErr] = useState("");
+  const [deletingId, setDeletingId] = useState(null);
   const inputRef = useRef(null);
-  const isAdmin = String(getStoredUser()?.role || "").toLowerCase() === "admin";
+  const canDeleteReports = String(user?.role || "").toLowerCase() === "admin";
 
   const years = useMemo(() => {
     const y = now.getFullYear();
@@ -292,20 +291,6 @@ export default function MonthlyReport({ user }) {
     setUploading(false);
   }
 
-  async function confirmDelete() {
-    if (!deleting || delBusy) return;
-    setDelBusy(true);
-    setDelErr("");
-    try {
-      await api(`/storage/monthly-report/${deleting.id}`, { method: "DELETE" });
-      setRows((prev) => prev.filter((x) => x.id !== deleting.id));
-      setDeleting(null);
-    } catch (e) {
-      setDelErr(e.message || "Could not delete report");
-    }
-    setDelBusy(false);
-  }
-
   async function loadFolder(path) {
     setViewerLoading(true);
     setViewerErr("");
@@ -330,6 +315,27 @@ export default function MonthlyReport({ user }) {
     setViewerPath(r.folder_path);
     setViewerItems([]);
     loadFolder(r.folder_path);
+  }
+
+  async function deleteReport(r) {
+    const confirmed = await showConfirm({
+      title: "Delete monthly report?",
+      message: `Delete "${r.project_name} · ${MONTHS[(r.month || 1) - 1]} ${r.year}" and all of its uploaded files? This cannot be undone.`,
+      yesText: "Delete",
+      noText: "Cancel",
+    });
+    if (!confirmed) return;
+
+    setDeletingId(r.id);
+    setErr("");
+    try {
+      await api(`/storage/monthly-reports/${encodeURIComponent(r.id)}`, { method: "DELETE" });
+      await loadRows();
+    } catch (e) {
+      setErr(e.message || "Could not delete monthly report");
+    } finally {
+      setDeletingId(null);
+    }
   }
 
   function viewerUp() {
@@ -378,13 +384,14 @@ export default function MonthlyReport({ user }) {
                 {(r.folder_url || r.folder_path) && (
                   <button type="button" className="mr-open" onClick={() => openReport(r)}>Open</button>
                 )}
-                {isAdmin && (
+                {canDeleteReports && (
                   <button
                     type="button"
-                    className="mr-del"
-                    onClick={() => { setDelErr(""); setDeleting(r); }}
+                    className="mr-delete"
+                    onClick={() => deleteReport(r)}
+                    disabled={!!deletingId}
                   >
-                    Delete
+                    {deletingId === r.id ? "Deleting…" : "Delete"}
                   </button>
                 )}
               </div>
@@ -467,31 +474,6 @@ export default function MonthlyReport({ user }) {
               <button type="button" className="mr-btn mr-btn-cancel" disabled={uploading} onClick={() => setOpen(false)}>Cancel</button>
               <button type="button" className="mr-btn mr-btn-go" disabled={!canSubmit} onClick={submit}>
                 {uploading ? "Uploading…" : "Upload Report"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {deleting && (
-        <div className="mr-backdrop" onClick={(e) => { if (e.target === e.currentTarget && !delBusy) setDeleting(null); }}>
-          <div className="mr-modal mr-confirm" role="dialog" aria-label="Delete monthly report">
-            <div className="mr-modal-hdr">
-              <div className="mr-modal-title">Delete report?</div>
-              <button type="button" className="mr-x" onClick={() => !delBusy && setDeleting(null)} aria-label="Close">×</button>
-            </div>
-            <div className="mr-modal-body">
-              <p style={{ margin: 0, fontSize: 14, lineHeight: 1.5 }}>
-                <strong>{deleting.project_name} · {MONTHS[(deleting.month || 1) - 1]} {deleting.year}</strong>
-                <br />
-                {deleting.file_count || 0} files ({fmtBytes(deleting.total_bytes)}) will be permanently deleted. This cannot be undone.
-              </p>
-            </div>
-            {delErr && <p className="mr-err">{delErr}</p>}
-            <div className="mr-footer">
-              <button type="button" className="mr-btn mr-btn-cancel" disabled={delBusy} onClick={() => setDeleting(null)}>Cancel</button>
-              <button type="button" className="mr-btn mr-btn-del" disabled={delBusy} onClick={confirmDelete}>
-                {delBusy ? "Deleting…" : "Yes, delete"}
               </button>
             </div>
           </div>

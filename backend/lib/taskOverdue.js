@@ -407,13 +407,10 @@ function needsAcceptNudge(t, now = new Date()) {
 // ── hold / resume ────────────────────────────────────────────────────────────
 
 function fmtDuration(seconds) {
-  const s = Math.max(0, Math.round(Number(seconds) || 0));
-  if (s < 60) return `${s}s`;
-  const totalMin = Math.round(s / 60);
-  if (totalMin < 60) return `${totalMin}m`;
+  const totalMin = Math.round(Math.max(0, Number(seconds) || 0) / 60);
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
-  return m ? `${h}h ${m}m` : `${h}h`;
+  return `${h}h ${m}m`;
 }
 
 /** Office-hour seconds between two instants (hold time only counts work time). */
@@ -501,7 +498,9 @@ function holdResumeLabel(t, fmtStamp, now = new Date()) {
   const bits = [];
 
   s.timeline.forEach((row) => {
-    const remBit = row.remaining_hours != null ? ` · ${row.remaining_hours}h left` : '';
+    const remBit = row.remaining_hours != null
+      ? ` · ${fmtDuration(Number(row.remaining_hours) * 3600)} left`
+      : '';
     if (row.action === 'hold') {
       const forBit = row.hold_seconds ? ` for ${fmtDuration(row.hold_seconds)}` : '';
       bits.push(`Hold ${stamp(row.at)}${remBit} (timer stopped${forBit})`);
@@ -511,7 +510,9 @@ function holdResumeLabel(t, fmtStamp, now = new Date()) {
   });
 
   if (s.is_on_hold) {
-    const remBit = s.remaining_hours != null ? ` · ${s.remaining_hours}h left` : '';
+    const remBit = s.remaining_hours != null
+      ? ` · ${fmtDuration(Number(s.remaining_hours) * 3600)} left`
+      : '';
     const forBit = s.current_hold_seconds ? ` for ${fmtDuration(s.current_hold_seconds)}` : '';
     bits.push(`On hold since ${stamp(s.held_at)}${remBit} (timer stopped${forBit})`);
   }
