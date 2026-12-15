@@ -1,7 +1,7 @@
 const express = require('express');
 const multer = require('multer');
 const supabase = require('../lib/supabaseClient');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireAdmin } = require('../middleware/auth');
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -222,6 +222,61 @@ router.post('/upload', requireAuth, upload.single('file'), async (req, res) => {
   } catch (err) {
     console.error('upload error:', err.message);
     res.status(500).json({ error: err.message || 'Upload failed' });
+  }
+});
+
+/** Recursively collect every file path under a storage prefix. */
+async function collectFilePaths(bucket, prefix, out = []) {
+  for (let offset = 0; offset < 100000; offset += 1000) {
+    const { data, error } = await supabase.storage.from(bucket).list(prefix, {
+      limit: 1000,
+      offset,
+      sortBy: { column: 'name', order: 'asc' },
+    });
+    if (error) throw new Error(error.message);
+    for (const it of data || []) {
+      if (!it.name) continue;
+      const full = `${prefix}/${it.name}`;
+      if (it.id) out.push(full);
+      else await collectFilePaths(bucket, full, out);
+    }
+    if (!data || data.length < 1000) break;
+  }
+  return out;
+}
+
+/** Admin only: delete a monthly report (all its uploaded files + the DB row). */
+router.delete('/monthly-report/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { data: row, error: getErr } = await supabase
+      .from('monthly_reports')
+      .select('*')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    if (getErr) return res.status(500).json({ error: getErr.message });
+    if (!row) return res.status(404).json({ error: 'Report not found' });
+
+    const folder = String(row.folder_path || '').replace(/^\/+|\/+$/g, '');
+    // Safety: only ever wipe a path that really is a monthly upload folder.
+    if (folder) {
+      if (!folder.includes('/monthly/') || folder.includes('..')) {
+        return res.status(400).json({ error: 'Unsafe folder path — refusing to delete files' });
+      }
+      const paths = await collectFilePaths(SHARED_BUCKET, folder);
+      for (let i = 0; i < paths.length; i += 500) {
+        const { error: rmErr } = await supabase.storage
+          .from(SHARED_BUCKET)
+          .remove(paths.slice(i, i + 500));
+        if (rmErr) return res.status(500).json({ error: rmErr.message });
+      }
+    }
+
+    const { error: delErr } = await supabase.from('monthly_reports').delete().eq('id', row.id);
+    if (delErr) return res.status(500).json({ error: delErr.message });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('monthly report delete error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not delete report' });
   }
 });
 

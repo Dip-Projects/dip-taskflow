@@ -1,22 +1,22 @@
-.mr-page { max-width: none; width: 100%; }
-.mr-page.is-viewing { min-height: calc(100vh - 168px); display: flex; flex-direction: column; }
+:is(#root, #appScreen) .mr-page { max-width: none; width: 100%; }
+:is(#root, #appScreen) .mr-page.is-viewing { min-height: calc(100vh - 168px); display: flex; flex-direction: column; }
 
-.mr-head {
+:is(#root, #appScreen) .mr-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 18px;
 }
-.mr-head h2 {
+:is(#root, #appScreen) .mr-head h2 {
   margin: 0 0 4px;
   font-size: 1.2rem;
   font-weight: 800;
   color: #0F1117;
   letter-spacing: -0.02em;
 }
-.mr-head p { margin: 0; font-size: 13px; color: #6B7280; }
-.mr-add-btn {
+:is(#root, #appScreen) .mr-head p { margin: 0; font-size: 13px; color: #6B7280; }
+:is(#root, #appScreen) .mr-add-btn {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -31,10 +31,10 @@
   box-shadow: 0 6px 16px -6px rgba(220, 105, 0, .45);
   white-space: nowrap;
 }
-.mr-add-btn:hover { filter: brightness(1.06); }
+:is(#root, #appScreen) .mr-add-btn:hover { filter: brightness(1.06); }
 
-.mr-list { display: flex; flex-direction: column; gap: 10px; }
-.mr-card {
+:is(#root, #appScreen) .mr-list { display: flex; flex-direction: column; gap: 10px; }
+:is(#root, #appScreen) .mr-card {
   background: #fff;
   border: 1px solid #E2E5F0;
   border-radius: 12px;
@@ -44,15 +44,15 @@
   gap: 14px;
   box-shadow: 0 1px 2px rgba(15, 17, 35, .04);
 }
-.mr-card-ico {
+:is(#root, #appScreen) .mr-card-ico {
   width: 42px; height: 42px; border-radius: 10px;
   background: #FDF0E4; color: var(--dv-primary, #dc6900);
   display: flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
-.mr-card-body { flex: 1; min-width: 0; }
-.mr-card-title { font-weight: 700; font-size: 14px; color: #0F1117; }
-.mr-card-meta { font-size: 12px; color: #6B7280; margin-top: 3px; }
-.mr-open {
+:is(#root, #appScreen) .mr-card-body { flex: 1; min-width: 0; }
+:is(#root, #appScreen) .mr-card-title { font-weight: 700; font-size: 14px; color: #0F1117; }
+:is(#root, #appScreen) .mr-card-meta { font-size: 12px; color: #6B7280; margin-top: 3px; }
+:is(#root, #appScreen) .mr-open {
   border: 1px solid #F2C49A;
   background: #FDF0E4;
   color: var(--dv-maroon-dark, #561501);
@@ -63,8 +63,27 @@
   cursor: pointer;
   text-decoration: none;
 }
-.mr-open:hover { background: #F6E2C8; }
-.mr-empty {
+:is(#root, #appScreen) .mr-open:hover { background: #F6E2C8; }
+:is(#root, #appScreen) .mr-del {
+  border: 1px solid #FCA5A5;
+  background: #FEF2F2;
+  color: #B91C1C;
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+:is(#root, #appScreen) .mr-del:hover { background: #FEE2E2; }
+:is(#root, #appScreen) .mr-btn-del {
+  background: #DC2626;
+  color: #fff;
+  border: 0;
+}
+:is(#root, #appScreen) .mr-btn-del:hover:not(:disabled) { background: #B91C1C; }
+:is(#root, #appScreen) .mr-btn-del:disabled { opacity: .6; cursor: not-allowed; }
+:is(#root, #appScreen) .mr-confirm { max-width: 420px; }
+:is(#root, #appScreen) .mr-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -79,41 +98,42 @@
   box-sizing: border-box;
 }
 
-.mr-backdrop {
+:is(#root, #appScreen) .mr-backdrop {
   position: fixed; inset: 0; z-index: 8000;
   background: rgba(15, 17, 35, .45);
   display: flex; align-items: center; justify-content: center;
   padding: 18px;
 }
-.mr-modal {
+:is(#root, #appScreen) .mr-modal {
   width: min(560px, 100%);
   background: #fff;
   border-radius: 16px;
   overflow: hidden;
   box-shadow: 0 32px 72px -20px rgba(15, 17, 35, .32);
 }
-.mr-modal-hdr {
+:is(#root, #appScreen) .mr-modal-hdr {
   display: flex; align-items: center; justify-content: space-between;
   padding: 14px 18px;
   background: linear-gradient(135deg, var(--dv-maroon-dark, #561501) 0%, var(--dv-orange-2, #b85a00) 60%, var(--dv-primary, #dc6900) 100%);
   color: #fff;
 }
-.mr-modal-title {
+:is(#root, #appScreen) .mr-modal-title {
   display: flex; align-items: center; gap: 10px;
   font-weight: 800; font-size: 16px;
 }
-.mr-x {
+:is(#root, #appScreen) .mr-x {
   width: 32px; height: 32px; border: none; background: transparent;
   color: #fff; font-size: 22px; cursor: pointer; line-height: 1;
   border-radius: 8px;
 }
-.mr-x:hover { background: rgba(255,255,255,.15); }
-.mr-modal-body { padding: 20px 22px 8px; }
-.mr-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-.mr-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
-.mr-label { font-size: 12px; font-weight: 700; color: #374151; letter-spacing: .02em; }
-.mr-req { color: #dc2626; }
-.mr-select, .mr-input {
+:is(#root, #appScreen) .mr-x:hover { background: rgba(255,255,255,.15); }
+:is(#root, #appScreen) .mr-modal-body { padding: 20px 22px 8px; }
+:is(#root, #appScreen) .mr-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+:is(#root, #appScreen) .mr-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+:is(#root, #appScreen) .mr-label { font-size: 12px; font-weight: 700; color: #374151; letter-spacing: .02em; }
+:is(#root, #appScreen) .mr-req { color: #dc2626; }
+:is(#root, #appScreen) .mr-select,
+:is(#root, #appScreen) .mr-input {
   width: 100%;
   border: 1.5px solid #E2E5F0;
   border-radius: 8px;
@@ -123,13 +143,14 @@
   background: #F8F9FC;
   outline: none;
 }
-.mr-select:focus, .mr-input:focus {
+:is(#root, #appScreen) .mr-select:focus,
+:is(#root, #appScreen) .mr-input:focus {
   border-color: var(--dv-primary, #dc6900);
   background: #fff;
   box-shadow: 0 0 0 3px rgba(220, 105, 0, .12);
 }
 
-.mr-drop {
+:is(#root, #appScreen) .mr-drop {
   border: 2px dashed #F2C49A;
   background: #FDF0E4;
   border-radius: 12px;
@@ -138,43 +159,43 @@
   cursor: pointer;
   transition: border-color .15s, background .15s;
 }
-.mr-drop.is-over { border-color: var(--dv-primary, #dc6900); background: #F6E2C8; }
-.mr-drop-title { font-weight: 800; color: var(--dv-maroon-dark, #561501); margin-top: 8px; }
-.mr-drop-sub { font-size: 13px; color: #6B7280; margin-top: 2px; }
-.mr-drop-limit { font-size: 11.5px; color: #9CA3AF; margin-top: 8px; }
-.mr-file-summary { font-size: 12.5px; color: var(--dv-maroon-dark, #561501); margin-top: 8px; font-weight: 600; }
+:is(#root, #appScreen) .mr-drop.is-over { border-color: var(--dv-primary, #dc6900); background: #F6E2C8; }
+:is(#root, #appScreen) .mr-drop-title { font-weight: 800; color: var(--dv-maroon-dark, #561501); margin-top: 8px; }
+:is(#root, #appScreen) .mr-drop-sub { font-size: 13px; color: #6B7280; margin-top: 2px; }
+:is(#root, #appScreen) .mr-drop-limit { font-size: 11.5px; color: #9CA3AF; margin-top: 8px; }
+:is(#root, #appScreen) .mr-file-summary { font-size: 12.5px; color: var(--dv-maroon-dark, #561501); margin-top: 8px; font-weight: 600; }
 
-.mr-progress-wrap { margin: 4px 0 10px; }
-.mr-progress-row {
+:is(#root, #appScreen) .mr-progress-wrap { margin: 4px 0 10px; }
+:is(#root, #appScreen) .mr-progress-row {
   display: flex; justify-content: space-between;
   font-size: 12px; color: #6B7280; margin-bottom: 6px;
 }
-.mr-bar { height: 6px; background: #ECEEF8; border-radius: 99px; overflow: hidden; }
-.mr-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--dv-primary, #dc6900), var(--dv-maroon-dark, #561501)); width: 0; }
+:is(#root, #appScreen) .mr-bar { height: 6px; background: #ECEEF8; border-radius: 99px; overflow: hidden; }
+:is(#root, #appScreen) .mr-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--dv-primary, #dc6900), var(--dv-maroon-dark, #561501)); width: 0; }
 
-.mr-footer {
+:is(#root, #appScreen) .mr-footer {
   display: flex; justify-content: flex-end; gap: 10px;
   padding: 14px 22px 18px;
   border-top: 1px solid #ECEEF8;
 }
-.mr-btn {
+:is(#root, #appScreen) .mr-btn {
   min-width: 128px;
   border: none; border-radius: 10px;
   padding: 10px 16px;
   font-weight: 700; font-size: 13.5px;
   cursor: pointer;
 }
-.mr-btn-cancel { background: #F0F2F8; color: #374151; }
-.mr-btn-cancel:hover { background: #E2E5F0; }
-.mr-btn-go {
+:is(#root, #appScreen) .mr-btn-cancel { background: #F0F2F8; color: #374151; }
+:is(#root, #appScreen) .mr-btn-cancel:hover { background: #E2E5F0; }
+:is(#root, #appScreen) .mr-btn-go {
   background: linear-gradient(135deg, var(--dv-primary, #dc6900), var(--dv-maroon-dark, #561501));
   color: #fff;
 }
-.mr-btn-go:hover:not(:disabled) { filter: brightness(1.05); }
-.mr-btn-go:disabled { background: #D1D5DB; color: #fff; cursor: not-allowed; filter: none; }
-.mr-err { color: #dc2626; font-size: 12.5px; margin: 0 22px 8px; }
+:is(#root, #appScreen) .mr-btn-go:hover:not(:disabled) { filter: brightness(1.05); }
+:is(#root, #appScreen) .mr-btn-go:disabled { background: #D1D5DB; color: #fff; cursor: not-allowed; filter: none; }
+:is(#root, #appScreen) .mr-err { color: #dc2626; font-size: 12.5px; margin: 0 22px 8px; }
 
-.mr-viewer {
+:is(#root, #appScreen) .mr-viewer {
   flex: 1;
   min-height: calc(100vh - 168px);
   background: #fff;
@@ -184,7 +205,7 @@
   flex-direction: column;
   overflow: hidden;
 }
-.mr-viewer-bar {
+:is(#root, #appScreen) .mr-viewer-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -194,19 +215,19 @@
   border-bottom: 1px solid #E2E5F0;
   flex-shrink: 0;
 }
-.mr-viewer-title {
+:is(#root, #appScreen) .mr-viewer-title {
   display: flex;
   align-items: center;
   gap: 12px;
   min-width: 0;
 }
-.mr-viewer-title strong { display: block; font-size: 15px; color: #0F1117; }
-.mr-viewer-title span { display: block; font-size: 12px; color: #6B7280; margin-top: 2px; word-break: break-all; }
-.mr-viewer-actions { display: flex; align-items: center; gap: 10px; }
-.mr-viewer-x { color: #374151; background: #F0F2F8; }
-.mr-viewer-x:hover { background: #E2E5F0; }
-.mr-viewer-body { flex: 1; overflow: auto; padding: 18px 22px 28px; }
-.mr-file-table {
+:is(#root, #appScreen) .mr-viewer-title strong { display: block; font-size: 15px; color: #0F1117; }
+:is(#root, #appScreen) .mr-viewer-title span { display: block; font-size: 12px; color: #6B7280; margin-top: 2px; word-break: break-all; }
+:is(#root, #appScreen) .mr-viewer-actions { display: flex; align-items: center; gap: 10px; }
+:is(#root, #appScreen) .mr-viewer-x { color: #374151; background: #F0F2F8; }
+:is(#root, #appScreen) .mr-viewer-x:hover { background: #E2E5F0; }
+:is(#root, #appScreen) .mr-viewer-body { flex: 1; overflow: auto; padding: 18px 22px 28px; }
+:is(#root, #appScreen) .mr-file-table {
   width: 100%;
   border-collapse: collapse;
   background: #fff;
@@ -214,28 +235,28 @@
   border-radius: 12px;
   overflow: hidden;
 }
-.mr-file-table th,
-.mr-file-table td {
+:is(#root, #appScreen) .mr-file-table th,
+:is(#root, #appScreen) .mr-file-table td {
   padding: 10px 14px;
   text-align: left;
   vertical-align: middle;
   border-bottom: 1px solid #EEF1F6;
   font-size: 13px;
 }
-.mr-file-table th:nth-child(2),
-.mr-file-table td:nth-child(2) { width: 120px; }
-.mr-file-table th:nth-child(3),
-.mr-file-table td:nth-child(3) { width: 110px; }
-.mr-file-table th {
+:is(#root, #appScreen) .mr-file-table th:nth-child(2),
+:is(#root, #appScreen) .mr-file-table td:nth-child(2) { width: 120px; }
+:is(#root, #appScreen) .mr-file-table th:nth-child(3),
+:is(#root, #appScreen) .mr-file-table td:nth-child(3) { width: 110px; }
+:is(#root, #appScreen) .mr-file-table th {
   background: #F8F9FC;
   color: #6B7280;
   font-size: 11.5px;
   text-transform: uppercase;
   letter-spacing: .04em;
 }
-.mr-file-table tr:last-child td { border-bottom: none; }
-.mr-file-table tbody tr:hover { background: #FFF8F1; }
-.mr-file-link {
+:is(#root, #appScreen) .mr-file-table tr:last-child td { border-bottom: none; }
+:is(#root, #appScreen) .mr-file-table tbody tr:hover { background: #FFF8F1; }
+:is(#root, #appScreen) .mr-file-link {
   background: none;
   border: none;
   padding: 0;
@@ -246,12 +267,22 @@
   text-decoration: none;
   text-align: left;
 }
-.mr-file-link:hover { text-decoration: underline; }
+:is(#root, #appScreen) .mr-file-link:hover { text-decoration: underline; }
 
 @media (max-width: 560px) {
-  .mr-grid2 { grid-template-columns: 1fr; }
-  .mr-head { flex-direction: column; }
-  .mr-add-btn { width: 100%; justify-content: center; }
-  .mr-footer { justify-content: stretch; }
-  .mr-btn { flex: 1; }
+  :is(#root, #appScreen) .mr-grid2 { grid-template-columns: 1fr; }
+  :is(#root, #appScreen) .mr-head { flex-direction: column; }
+  :is(#root, #appScreen) .mr-add-btn { width: 100%; justify-content: center; }
+  :is(#root, #appScreen) .mr-footer { justify-content: stretch; }
+  :is(#root, #appScreen) .mr-btn { flex: 1; }
 }
+
+
+/* Buttons: keep their box (padding / border / background) no matter what other
+   stylesheets in the app do to <button>. */
+:is(#root, #appScreen) .mr-add-btn { padding: 10px 16px !important; border: 0 !important; border-radius: 10px !important; }
+:is(#root, #appScreen) .mr-open { padding: 7px 14px !important; border: 1px solid #F2C49A !important; background: #FDF0E4 !important; border-radius: 8px !important; }
+:is(#root, #appScreen) .mr-del { padding: 7px 14px !important; border: 1px solid #FCA5A5 !important; background: #FEF2F2 !important; border-radius: 8px !important; }
+:is(#root, #appScreen) .mr-card .mr-open:hover { background: #F6E2C8 !important; }
+:is(#root, #appScreen) .mr-card .mr-del:hover { background: #FEE2E2 !important; }
+:is(#root, #appScreen) .mr-card-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
