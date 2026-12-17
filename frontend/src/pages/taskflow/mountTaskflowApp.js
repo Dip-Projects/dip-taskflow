@@ -398,7 +398,8 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         throw new Error(data.error || data.message || 'Request failed (401)');
       }
       if (!res.ok) {
-        const err = new Error(data.message || data.error || 'Something went wrong');
+        const err = new Error(data.message || data.error
+          || (res.status === 413 ? 'File is too large to upload' : `Something went wrong (error ${res.status})`));
         err.status = res.status;
         err.data = data;
         throw err;
@@ -11869,12 +11870,50 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
                 msgEl.hidden = false;
                 return;
               }
-              fd.append('site_name', siteName);
-              fd.append('folder_type_id', folderType.id);
-              fd.append('document_date', documentDate);
-              fd.append('info', view.querySelector('#drw-document-info').value);
-              Array.from(fileInput.files || []).forEach((file) => fd.append('files', file));
-              await api('/drawings/site-documents', { method: 'POST', body: fd, isForm: true });
+              const files = Array.from(fileInput.files || []);
+              if (!files.length || files.length > 20) {
+                msgEl.textContent = 'Please choose between 1 and 20 files';
+                msgEl.hidden = false;
+                return;
+              }
+              const slug = (value, fallback) => String(value || '')
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '')
+                .slice(0, 63) || fallback;
+              const folder = `${slug(siteName, 'site')}/${slug(folderType.name, 'files')}/${documentDate.replace(/-/g, '/')}`;
+              const stamp = Date.now();
+              const uploadedFiles = [];
+              drawingSubmitBtn.disabled = true;
+              try {
+                for (const [index, file] of files.entries()) {
+                  drawingSubmitBtn.textContent = `Uploading ${index + 1}/${files.length}…`;
+                  const safeName = file.name.replace(/[^a-zA-Z0-9_.-]/g, '_');
+                  // Time stamp keeps an older file with the same name from being overwritten.
+                  const path = sanitizeStorageKey(`${folder}/${stamp}-${index}-${safeName}`);
+                  await uploadViaApi({
+                    path,
+                    blob: file,
+                    contentType: file.type || 'application/octet-stream',
+                    bucket: 'site-files',
+                  });
+                  uploadedFiles.push({ name: file.name, path });
+                }
+                await api('/drawings/site-documents/commit', {
+                  method: 'POST',
+                  body: {
+                    site_name: siteName,
+                    folder_type_id: folderType.id,
+                    document_date: documentDate,
+                    info: view.querySelector('#drw-document-info').value,
+                    files: uploadedFiles,
+                  },
+                });
+              } finally {
+                drawingSubmitBtn.disabled = false;
+                drawingSubmitBtn.textContent = 'Upload Files';
+              }
               showToast(`${folderType.name} files uploaded ✅`, 'success');
             }
             fileInput.value = '';

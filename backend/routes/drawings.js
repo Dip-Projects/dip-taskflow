@@ -360,6 +360,64 @@ router.post('/site-documents', requireAdmin, upload.array('files', 20), async (r
   }
 });
 
+// Files are already in Storage (uploaded by the browser), so only the record is
+// saved here. This avoids the ~4.5 MB request body limit on Vercel.
+router.post('/site-documents/commit', requireAdmin, async (req, res) => {
+  const siteName = String(req.body?.site_name || '').trim();
+  const folderTypeId = String(req.body?.folder_type_id || '').trim();
+  const documentDate = String(req.body?.document_date || '').trim();
+  const info = String(req.body?.info || '').trim();
+  const files = Array.isArray(req.body?.files) ? req.body.files : [];
+  if (!siteName || !folderTypeId || !isValidDateOnly(documentDate)) {
+    return res.status(400).json({ error: 'Please select a site, folder type, and valid received date' });
+  }
+  if (!files.length || files.length > 20) {
+    return res.status(400).json({ error: 'Please attach between 1 and 20 files' });
+  }
+
+  try {
+    const { data: folderType, error: typeError } = await supabase
+      .from('site_folder_types')
+      .select('id, name')
+      .eq('id', folderTypeId)
+      .maybeSingle();
+    if (typeError) throw typeError;
+    if (!folderType) return res.status(400).json({ error: 'Selected folder type was not found' });
+
+    const prefix = `${siteUploadFolder(siteName, folderType.name, documentDate)}/`;
+    const invalid = files.some((file) => {
+      const path = String(file?.path || '');
+      return !path.startsWith(prefix) || !/^[a-zA-Z0-9_.-]+$/.test(path.slice(prefix.length));
+    });
+    if (invalid) return res.status(400).json({ error: 'Uploaded file paths are invalid' });
+
+    const stored = files.map((file) => ({
+      name: String(file.name || 'file'),
+      url: supabase.storage.from(SITE_FILES_BUCKET).getPublicUrl(file.path).data.publicUrl,
+      path: file.path,
+    }));
+
+    const { data, error } = await supabase
+      .from('site_documents')
+      .insert({
+        site_name: siteName,
+        folder_type_id: folderType.id,
+        folder_type: folderType.name,
+        document_date: documentDate,
+        info,
+        file_urls: stored,
+        uploaded_by: req.user.full_name || req.user.username || '',
+      })
+      .select('id, site_name, folder_type_id, folder_type, document_date, info, file_urls, created_at')
+      .single();
+    if (error) throw error;
+    res.status(201).json(data);
+  } catch (err) {
+    console.error('Commit site document error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not save site documents' });
+  }
+});
+
 router.delete('/site-documents/:id', requireAdmin, async (req, res) => {
   try {
     const { data: document, error: fetchError } = await supabase
