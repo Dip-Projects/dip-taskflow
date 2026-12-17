@@ -5,7 +5,7 @@ import { OFFER_TEMPLATES, generateOfferLetterPdf } from '../hr/letters/generateO
 
 const emptyOffer = () => ({
   title: 'MR',
-  candidateName: '',
+  candidateName: '', 
   designation: 'SITE HEAD',
   joiningDate: '',
   workTimings: '9.00 a.m. to 6.30 p.m.',
@@ -16,7 +16,7 @@ const emptyOffer = () => ({
   includeFurtherIncrement: false,
   includeProbationHike: true,
   includeProjectIncentive: true,
-  revisedPercent: '10',
+  revisedPercent: '10', 
   projectIncentivePercent: '5',
   incrementAfterMonths: '',
   incrementAmount: '',

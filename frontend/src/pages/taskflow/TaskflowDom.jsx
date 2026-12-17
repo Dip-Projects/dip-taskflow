@@ -3310,6 +3310,11 @@ export default function TaskflowDom() {
               <input id="reschedule-date" type="datetime-local" required />
             </div>
             <div className="field">
+              <label htmlFor="reschedule-additional-hours">Additional hours</label>
+              <input id="reschedule-additional-hours" type="number" min="0" step="0.25" value="0" />
+              <small className="form-note">Extra work time to assign when the task is accepted again.</small>
+            </div>
+            <div className="field">
               <label htmlFor="reschedule-reason">Reason</label>
               <textarea id="reschedule-reason" rows={2} placeholder="Why is this task being rescheduled?"></textarea>
             </div>

@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   fmsTotalHoursAssigned,
+  fmsAssignedHoursBreakdown,
+  fmsInitialEmployeeDeadline,
   fmsEmployeeHoursTaken,
   fmsEmployeeDeadline,
   fmsOverdueOrEarlyHours,
@@ -10,9 +12,9 @@ const {
   fmsCompletedOn,
 } = require('../lib/fmsSummaryMetrics');
 
-test('total assigned time includes employee hours and work grants, not verifier allowances', () => {
+test('total assigned hours do not double count approved work grants', () => {
   const task = {
-    original_hours_to_complete: 6,
+    original_hours_to_complete: 10,
     extra_hours: 4,
     task_events: [
       { at: '2026-12-09T04:00:00.000Z', action: 'start_task', hours: 2 },
@@ -24,6 +26,60 @@ test('total assigned time includes employee hours and work grants, not verifier 
   };
 
   assert.equal(fmsTotalHoursAssigned(task), 10);
+  assert.equal(fmsAssignedHoursBreakdown(task).label, '6 + 2u + 2c');
+});
+
+test('FMS assigned-hour breakdown includes each categorized addition and matching total', () => {
+  const task = {
+    original_hours_to_complete: 12,
+    task_events: [
+      { at: '2026-12-09T04:00:00.000Z', action: 'start_task', work_due_at: '2026-12-09T12:00:00.000Z' },
+      { at: '2026-12-09T05:00:00.000Z', action: 'updation', extra_work_hours: 1 },
+      { at: '2026-12-09T06:00:00.000Z', action: 'correction', extra_work_hours: 2 },
+      { at: '2026-12-09T07:00:00.000Z', action: 'reschedule_approved', additional_hours_approved: 0.5 },
+      { at: '2026-12-09T08:00:00.000Z', action: 'overdue_extend', extra_hours: 1 },
+    ],
+  };
+
+  const breakdown = fmsAssignedHoursBreakdown(task);
+
+  assert.equal(breakdown.totalHours, 12);
+  assert.equal(breakdown.label, '7.5 + 1u + 2c + 0.5r + 1e');
+});
+
+test('reschedule approvals retain approved extra hours if the task total is stale', () => {
+  for (const action of ['reschedule_approved', 'rescheduled_by_admin']) {
+    const task = {
+      hours_to_complete: 3,
+      task_events: [
+        {
+          at: '2026-12-09T07:00:00.000Z',
+          action,
+          assigned_hours: 5,
+          additional_hours_approved: 2,
+        },
+      ],
+    };
+
+    const breakdown = fmsAssignedHoursBreakdown(task);
+
+    assert.equal(breakdown.totalHours, 5);
+    assert.equal(breakdown.label, '3 + 2r');
+  }
+});
+
+test('initial send deadline uses initial hours, not the total after additions', () => {
+  const task = {
+    accepted_at: '2026-12-09T04:00:00.000Z',
+    original_hours_to_complete: 3,
+    task_events: [
+      { at: '2026-12-09T04:00:00.000Z', action: 'start_task' },
+      { at: '2026-12-09T04:30:00.000Z', action: 'updation', extra_work_hours: 2 },
+    ],
+  };
+
+  assert.equal(fmsAssignedHoursBreakdown(task).label, '1 + 2u');
+  assert.equal(fmsInitialEmployeeDeadline(task), '2026-12-09T05:00:00.000Z');
 });
 
 test('employee hours taken excludes verifier wait and uses employee work time', () => {

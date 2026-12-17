@@ -216,6 +216,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       rescheduleForm: document.getElementById('rescheduleForm'),
       rescheduleFormMsg: document.getElementById('rescheduleFormMsg'),
       rescheduleDate: document.getElementById('reschedule-date'),
+      rescheduleAdditionalHours: document.getElementById('reschedule-additional-hours'),
       rescheduleReason: document.getElementById('reschedule-reason'),
       closeRescheduleModal: document.getElementById('closeRescheduleModal'),
       cancelRescheduleModal: document.getElementById('cancelRescheduleModal'),
@@ -1050,7 +1051,13 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       if (task.verification_status === 'Pending Verification') {
         const verificationDue = verificationWorkDueDate(task);
         if (verificationDue) {
-          details.push(`<div>Verify due: ${escapeHtml(fmtDate(verificationDue.toISOString()))}</div>`);
+          const timerAttrs = `data-overdue-timer-id="${escapeHtml(String(task.id))}"`;
+          if (now > verificationDue) {
+            details.push(`<div style="color:#d33;font-size:0.8rem;font-weight:600">Verify overdue by: <span ${timerAttrs} data-overdue-timer-kind="verifier">${escapeHtml(formatOverdueDuration(delays.verifierHours))}</span> ${tfIcon('dot')}</div>`);
+          } else {
+            const remainingHours = Math.max(0, elapsedWorkingHoursBetween(now, verificationDue));
+            details.push(`<div>Verify due in: <span ${timerAttrs} data-overdue-timer-kind="verify-countdown">${escapeHtml(formatOverdueDuration(remainingHours))}</span></div>`);
+          }
         }
       }
       if (details.length) return details.join('');
@@ -1414,8 +1421,13 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         const taskTimers = timerElements.filter(
           (el) => el.dataset.overdueTimerId === String(task.id),
         );
+        const verificationDue = task.verification_status === 'Pending Verification'
+          ? verificationWorkDueDate(task)
+          : null;
         return (
           (delays.employeeHours > 0 && !taskTimers.some((el) => el.dataset.overdueTimerKind === 'employee'))
+          || (verificationDue && now > verificationDue
+            && !taskTimers.some((el) => el.dataset.overdueTimerKind === 'verifier'))
         );
       });
       if (needsNewOverdueLabels) {
@@ -1432,7 +1444,17 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         const task = overdueTasksCache.find((item) => String(item.id) === el.dataset.overdueTimerId);
         if (!task) return;
         const delays = taskOverdueDurations(task, now);
-        el.textContent = formatOverdueDuration(delays.employeeHours);
+        if (el.dataset.overdueTimerKind === 'employee') {
+          el.textContent = formatOverdueDuration(delays.employeeHours);
+        } else if (el.dataset.overdueTimerKind === 'verifier') {
+          el.textContent = formatOverdueDuration(delays.verifierHours);
+        } else if (el.dataset.overdueTimerKind === 'verify-countdown') {
+          const due = verificationWorkDueDate(task);
+          const remainingHours = due && now < due
+            ? Math.max(0, elapsedWorkingHoursBetween(now, due))
+            : 0;
+          el.textContent = formatOverdueDuration(remainingHours);
+        }
       });
     }
 
@@ -1831,7 +1853,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         if (visOk('daily-report') && (isAdmin || isMis)) adminBtns.push(makeNavButton('daily-report', 'Daily Report'));
         if (visOk('mis-report') && (isAdmin || isMis)) adminBtns.push(makeNavButton('mis-report', 'MIS Report'));
         if (visOk('time-dashboard') && (isAdmin || isMis)) adminBtns.push(makeNavButton('time-dashboard', 'Work & Verification'));
-        if (visOk('delay-report') && (isAdmin || isMis)) adminBtns.push(makeNavButton('delay-report', 'Emp Delay Report'));
+        if (visOk('delay-report') && (isAdmin || isMis)) adminBtns.push(makeNavButton('delay-report', 'Task Delay Report'));
         if (visOk('delay-report') && (isAdmin || isMis)) adminBtns.push(makeNavButton('emp-report', 'Emp Report'));
         if (visOk('rating-report')) adminBtns.push(makeNavButton('rating-report', 'Rating Report'));
         //if (isChirag) adminBtns.push(makeNavButton('mdo-delay-report', 'MDO Task Delay Report'));
@@ -5994,6 +6016,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
       state.pendingTaskId = taskId; els.rescheduleFormMsg.hidden = true;
       els.rescheduleDate.value = toDatetimeLocalValue(currentTargetDate);
+      els.rescheduleAdditionalHours.value = '0';
       els.rescheduleReason.value = '';
       els.rescheduleModal.hidden = false;
     };
@@ -6002,11 +6025,20 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     els.rescheduleForm?.addEventListener('submit', async (e) => {
       e.preventDefault(); els.rescheduleFormMsg.hidden = true;
       try {
+        const additionalHours = Number(els.rescheduleAdditionalHours.value);
+        if (!Number.isFinite(additionalHours) || additionalHours < 0) {
+          throw new Error('Additional hours must be a non-negative number.');
+        }
         await api(`/tasks/${state.pendingTaskId}/reschedule`, {
-          method: 'PATCH', body: { target_date: els.rescheduleDate.value, reason: els.rescheduleReason.value }
+          method: 'PATCH',
+          body: {
+            target_date: els.rescheduleDate.value,
+            reason: els.rescheduleReason.value,
+            additional_hours: additionalHours,
+          }
         });
-        showToast('Task rescheduled ✅', 'success');
-        els.rescheduleModal.hidden = true; els.rescheduleReason.value = ''; reloadCurrentTaskView(); refreshNavBadges();
+        showToast(`Task rescheduled${additionalHours ? ` with ${additionalHours} extra hour${additionalHours === 1 ? '' : 's'}` : ''} ✅`, 'success');
+        els.rescheduleModal.hidden = true; els.rescheduleReason.value = ''; els.rescheduleAdditionalHours.value = '0'; reloadCurrentTaskView(); refreshNavBadges();
       } catch (err) { els.rescheduleFormMsg.textContent = err.message; els.rescheduleFormMsg.hidden = false; }
     });
 
@@ -7427,6 +7459,19 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       return 'pill-Pending';
     }
 
+    function leaveHasEnded(leave) {
+      const endDate = String(leave?.to_date || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) return false;
+      const today = new Date();
+      const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      return endDate < todayKey;
+    }
+
+    function canCancelLeave(leave) {
+      const status = String(leave?.status || '').toLowerCase();
+      return status === 'pending' || (status === 'approved' && !leaveHasEnded(leave));
+    }
+
     function leaveDateRangeLabel(leave) {
       const from = fmtDateOnly(leave.from_date);
       const to = fmtDateOnly(leave.to_date);
@@ -7493,7 +7538,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
               <div class="leave-hist-actions"></div>
             `;
             const actions = card.querySelector('.leave-hist-actions');
-            if (['Pending', 'Approved'].includes(leave.status) && actions) {
+            if (canCancelLeave(leave) && actions) {
               const cancelBtn = document.createElement('button');
               cancelBtn.className = 'action-btn action-reject';
               cancelBtn.textContent = '✕ Cancel';
@@ -14377,8 +14422,8 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
               ? 'dr-ontime'
               : 'dr-na';
         const empTd = showEmp ? `<td>${escapeHtml(r.employee)}</td>` : '';
-        const planNote = r.reschedule_count > 0
-          ? `<div class="dr-plan-note">rescheduled ${r.reschedule_count}×</div>`
+        const planNote = r.change_counts_label
+          ? `<div class="dr-plan-note">${escapeHtml(r.change_counts_label)}</div>`
           : '';
         return `<tr class="${i % 2 === 0 ? 'dr-alt' : ''}" data-idx="${i}">
           <td class="dr-c">${r.sr ?? '—'}</td>
@@ -14437,8 +14482,13 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
             { label: 'Emp Acceptance Time', value: r.accepted_label },
             { label: 'Original Due Date', value: r.original_target_date || '—' },
             { label: 'Rescheduled To', value: (r.rescheduled_to_dates || []).join(', ') || '—' },
+            { label: 'Updation Count', value: r.updation_count ?? 0 },
+            { label: 'Correction Count', value: r.correction_count ?? 0 },
             { label: 'Reschedule Count', value: r.reschedule_count ?? 0 },
+            { label: 'Extended Count', value: r.extended_count ?? 0 },
             { label: 'Hrs to Complete', value: r.hours_label },
+            { label: 'Total Assigned Hours', value: formatFmsHoursAndMinutes(r.total_hours_to_complete) },
+            { label: 'Employee Hours Taken', value: formatFmsHoursAndMinutes(r.employee_hours_taken) },
             { label: 'Hold / Resume', value: r.hold_resume_label },
             { label: 'Total Hold', value: r.total_hold_label },
             { label: 'Due', value: r.deadline_label },
@@ -14509,7 +14559,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const sel = document.getElementById('erEmployee');
       if (!sel || _erEmpFilled) return;
       try {
-        const list = await api('/delay-report/employees');
+        const list = await api('/delay-report/emp/employees');
         const prev = sel.value;
         sel.innerHTML = '<option value="">All employees</option>' +
           (list || []).map((e) => `<option value="${escapeHtml(String(e.id))}">${escapeHtml(e.full_name)}</option>`).join('');
@@ -14519,12 +14569,26 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     }
 
     function empReportDeadlineLabel(row) {
-      const label = String(row.deadline_label || '');
-      const hasReschedule = /\(rescheduled plan due/i.test(label)
-        || Number(row.reschedule_count) > 0
-        || (Array.isArray(row.rescheduled_to_dates) && row.rescheduled_to_dates.length > 0);
-      if (!hasReschedule) return label;
-      return `${label.replace(/\s*\([^)]*\)/g, '').trim()} (rescheduled plan due)`;
+      return String(row.deadline_label || '');
+    }
+
+    function empReportHoldResumeLabel(value) {
+      return String(value || '—').replace(
+        /(-?\d+(?:\.\d+)?)h(?=\s+left\b)/g,
+        (_, rawHours) => formatFmsHoursAndMinutes(Number(rawHours)),
+      );
+    }
+
+    function empReportChangeCountLabel(row) {
+      return [
+        ['reschedule_count', 'Reschedule'],
+        ['updation_count', 'Updation'],
+        ['correction_count', 'Correction'],
+        ['extended_count', 'Extended'],
+      ]
+        .filter(([key]) => Number(row[key]) > 0)
+        .map(([key, label]) => `${label} x${Number(row[key])}`)
+        .join(' · ');
     }
 
     function renderEmpReportTable(data) {
@@ -14532,13 +14596,14 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const showEmp = !document.getElementById('erEmployee')?.value;
       const s = data.summary || {};
       const headEmp = showEmp ? '<th>Employee</th>' : '';
-      const colSpan = showEmp ? 14 : 13;
+      const colSpan = showEmp ? 15 : 14;
       const body = rows.map((r, i) => {
         const statusClass =
           r.status === 'Delayed' ? 'dr-delayed' : r.status === 'On Time' ? 'dr-ontime' : 'dr-na';
         const empTd = showEmp ? `<td>${escapeHtml(r.employee)}</td>` : '';
-        const planNote = r.reschedule_count > 0
-          ? `<div class="dr-plan-note">rescheduled ${r.reschedule_count}×</div>`
+        const changeCounts = r.change_counts_label || empReportChangeCountLabel(r);
+        const planNote = changeCounts
+          ? `<div class="dr-plan-note">${escapeHtml(changeCounts)}</div>`
           : '';
         return `<tr class="${i % 2 === 0 ? 'dr-alt' : ''}" data-idx="${i}">
           <td class="dr-c">${r.sr ?? '—'}</td>
@@ -14551,6 +14616,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           <td class="dr-hold">${escapeHtml(r.hold_resume_label || '—')}</td>
           <td class="dr-c">${escapeHtml(r.total_hold_label || '—')}</td>
           <td>${escapeHtml(empReportDeadlineLabel(r))}</td>
+          <td class="dr-c">${escapeHtml(formatFmsHoursAndMinutes(r.employee_hours_taken ?? 0))}</td>
           <td>${escapeHtml(r.submitted_label || '—')}</td>
           <td class="${statusClass}">${escapeHtml(r.status)}</td>
           <td>${escapeHtml(r.timing_label || '—')}</td>
@@ -14569,7 +14635,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
             <thead><tr>
               <th>SR</th>${headEmp}<th>Project</th><th>Task description</th><th>Timestamp (Assigned)</th>
               <th>Emp Acceptance Time</th><th>Hrs to Complete</th><th>Hold / Resume</th>
-              <th>Total Hold</th><th>Due</th><th>Submitted</th><th>Status</th>
+              <th>Total Hold</th><th>Due</th><th>Hours Taken</th><th>Submitted</th><th>Status</th>
               <th>Early / Delay (d h m)</th><th>Rating</th>
             </tr></thead>
             <tbody>${body}</tbody>
@@ -14591,11 +14657,16 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
             { label: 'Emp Acceptance Time', value: r.accepted_label },
             { label: 'Original Due Date', value: r.original_target_date || '—' },
             { label: 'Rescheduled To', value: (r.rescheduled_to_dates || []).join(', ') || '—' },
+            { label: 'Updation Count', value: r.updation_count ?? 0 },
+            { label: 'Correction Count', value: r.correction_count ?? 0 },
             { label: 'Reschedule Count', value: r.reschedule_count ?? 0 },
+            { label: 'Extended Count', value: r.extended_count ?? 0 },
             { label: 'Hrs to Complete', value: r.hours_label },
+            { label: 'Total Assigned Hours', value: formatFmsHoursAndMinutes(r.total_hours_to_complete) },
             { label: 'Hold / Resume', value: r.hold_resume_label },
             { label: 'Total Hold', value: r.total_hold_label },
             { label: 'Due', value: empReportDeadlineLabel(r) },
+            { label: 'Hours Taken', value: formatFmsHoursAndMinutes(r.employee_hours_taken ?? 0) },
             { label: 'Submitted', value: r.submitted_label },
             { label: 'Status', value: r.status, cls: r.status === 'Delayed' ? 'dr-delayed' : r.status === 'On Time' ? 'dr-ontime' : '' },
             { label: 'Early / Delay', value: r.timing_label },
@@ -14736,6 +14807,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           rows: (response.rows || []).map((row) => ({
             ...row,
             deadline_label: empReportDeadlineLabel(row),
+            hold_resume_label: empReportHoldResumeLabel(row.hold_resume_label),
           })),
         };
         _erLast = data;
@@ -14753,18 +14825,20 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       if (showEmp) head.push('Employee');
       head.push(
         'Project', 'Task description', 'Timestamp (Assigned)', 'Emp Acceptance Time',
-        'Hrs to Complete', 'Hold / Resume', 'Total Hold', 'Due', 'Submitted', 'Status', 'Early / Delay', 'Rating'
+        'Hrs to Complete', 'Hold / Resume', 'Total Hold', 'Due', 'Hours Taken', 'Submitted', 'Status', 'Early / Delay', 'Rating'
       );
       const body = data.rows.map((r) => {
         const row = [pdfCell(r.sr)];
         if (showEmp) row.push(pdfCell(r.employee));
-        const project = r.reschedule_count > 0
-          ? `${pdfCell(r.project)} (rescheduled ${r.reschedule_count}x)`
+        const changeCounts = r.change_counts_label || empReportChangeCountLabel(r);
+        const project = changeCounts
+          ? `${pdfCell(r.project)} (${pdfCell(changeCounts)})`
           : pdfCell(r.project);
         row.push(
           project, pdfCell(r.description), pdfCell(r.assigned_label), pdfCell(r.accepted_label),
           pdfCell(r.hours_label), pdfCell(r.hold_resume_label), pdfCell(r.total_hold_label),
-          pdfCell(r.deadline_label), pdfCell(r.submitted_label), pdfCell(r.status),
+          pdfCell(r.deadline_label), pdfCell(formatFmsHoursAndMinutes(r.employee_hours_taken ?? 0)),
+          pdfCell(r.submitted_label), pdfCell(r.status),
           pdfCell(r.timing_label), r.rating != null ? ratingStarsText(r.rating) : '—'
         );
         return row;
@@ -15896,7 +15970,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           'TOTAL HOURS ASSIGNED',
           'HOURS TAKEN BY EMPLOYEE',
           'OVERDUE / EARLY',
-          'ORIGINAL DUE DATE',
+          'ORIGINAL TARGET DATE',
           'COMPLETED ON',
         ];
         fillFmsFilters(rows);
@@ -15951,7 +16025,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           <td>${escapeHtml(r.project)}</td>
           <td title="${escapeHtml(r.description || '')}">${escapeHtml(r.work_type)}</td>
           <td>${escapeHtml(r.person)}</td>
-          <td>${formatFmsHoursAndMinutes(r.lead_time_hrs || 0)}${r.extra_hours ? ` +${formatFmsHoursAndMinutes(r.extra_hours)}` : ''}${r.extra_days ? ` +${r.extra_days}d` : ''}</td>
+          <td>${escapeHtml(r.total_hours_label || formatFmsHoursAndMinutes(r.total_hours_assigned || 0))}</td>
           ${steps.map((s) => `${fmsCell(r.steps?.[s.key])}${
             s.key === 'updation'
               ? `<td>${escapeHtml(formatFmsLeadTime(r.updation_lead_time_hrs))}</td>`
@@ -16202,7 +16276,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
       rows.forEach((item) => {
         const row = worksheet.addRow([]);
-        const leadTime = `${formatFmsHoursAndMinutes(item.lead_time_hrs || 0)}${item.extra_hours ? ` +${formatFmsHoursAndMinutes(item.extra_hours)}` : ''}${item.extra_days ? ` +${item.extra_days}d` : ''}`;
+        const leadTime = item.total_hours_label || formatFmsHoursAndMinutes(item.total_hours_assigned || 0);
         const identity = [
           fmtSheetDateTime(item.timestamp),
           item.job_no || '',

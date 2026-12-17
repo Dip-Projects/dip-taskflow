@@ -796,7 +796,12 @@ function MyLeave({ user, onApply }) {
   }
 
   const canCancel = (l) => {
-    return ["pending", "approved"].includes(computeLeaveStatus(l));
+    const status = computeLeaveStatus(l);
+    const endDate = String(l?.to_date || '').slice(0, 10);
+    const today = new Date();
+    const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const leaveHasEnded = /^\d{4}-\d{2}-\d{2}$/.test(endDate) && endDate < todayKey;
+    return status === 'pending' || (status === 'approved' && !leaveHasEnded);
   };
 
   const requestCancel = (l, e) => {

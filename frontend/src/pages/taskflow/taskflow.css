@@ -8070,6 +8070,25 @@ body.sidebar-open {
   padding: 0 0 24px;
 }
 
+#appScreen #view-monthly-report {
+  margin-inline: -6px;
+}
+
+#appScreen #view-monthly-report .view-heading {
+  margin-bottom: 16px;
+}
+
+#appScreen #view-monthly-report .view-title {
+  margin: 0 0 4px;
+  font-size: 1.18rem;
+  font-weight: 700;
+}
+
+#appScreen #view-monthly-report .view-sub {
+  margin: 0;
+  font-size: 0.82rem;
+}
+
 #view-monthly-report:has(.mr-page.is-viewing) .view-heading {
   display: none;
 }
@@ -8079,6 +8098,7 @@ body.sidebar-open {
 }
 
 #appScreen .mr-head {
+  display: block;
   margin-bottom: 16px;
 }
 
@@ -8087,9 +8107,64 @@ body.sidebar-open {
 }
 
 #appScreen .mr-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  margin: 0;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 10px;
   background: linear-gradient(135deg, var(--dv-primary, #dc6900), var(--dv-maroon-dark, #561501));
   color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
   box-shadow: 0 4px 12px -4px rgba(220, 105, 0, .45);
+  white-space: nowrap;
+}
+
+#appScreen .mr-card {
+  gap: 14px;
+  padding: 14px 16px;
+}
+
+#appScreen .mr-card-ico {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+}
+
+#appScreen .mr-card-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+#appScreen .mr-card-meta {
+  margin-top: 3px;
+  font-size: 12px;
+}
+
+#appScreen .mr-open {
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+#appScreen .mr-delete {
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+@media (max-width: 640px) {
+  #appScreen #view-monthly-report {
+    margin-inline: 0;
+  }
+
+  #appScreen .mr-add-btn {
+    width: 100%;
+  }
 }
 
 #appScreen .mr-card,

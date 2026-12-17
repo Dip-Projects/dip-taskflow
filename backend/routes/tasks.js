@@ -8,18 +8,18 @@ const {
   restartEmployeeTimerAfterUpdation,
   restartEmployeeTimerAfterCorrection,
 } = require('../lib/verificationWorkTimer');
-const { fmsUpdationDueAt } = require('../lib/fmsUpdationPlan');
 const { fmsExtraLeadTimeByAction } = require('../lib/fmsExtraLeadTime');
 const { roundHoursToMinute } = require('../lib/fmsTime');
+const { fmsSubmitStep, fmsTaskHistorySteps } = require('../lib/fmsEmployeeSteps');
 const {
-  fmsTotalHoursAssigned,
+  fmsAssignedHoursBreakdown,
   fmsEmployeeHoursTaken,
   fmsEmployeeDeadline,
   fmsOverdueOrEarlyHours,
   fmsOriginalTargetDate,
   fmsCompletedOn,
 } = require('../lib/fmsSummaryMetrics');
-const { fmsVerificationDueAt, fmsVerificationLeadTimeByStep } = require('../lib/fmsVerificationPlan');
+const { fmsVerificationLeadTimeByStep } = require('../lib/fmsVerificationPlan');
 const { chooseHeldTaskToResume } = require('../lib/autoResumeTask');
 const {
   workTimerAnchor,
@@ -280,7 +280,15 @@ function rescheduleWorkHoursAtRequest(task) {
 }
 
 function rescheduleHoursSummaryAt(task, at = new Date()) {
-  const assigned = Math.max(0, Number(task.original_hours_to_complete ?? task.hours_to_complete) || 0);
+  const eventAssigned = taskEventsOf(task)
+    .map((event) => Number(event?.assigned_hours))
+    .filter((hours) => Number.isFinite(hours));
+  const assigned = Math.max(
+    0,
+    Number(task.original_hours_to_complete) || 0,
+    Number(task.hours_to_complete) || 0,
+    ...eventAssigned,
+  );
   let remaining = assigned;
 
   if (task.is_on_hold) {
@@ -2291,8 +2299,14 @@ router.patch('/:id/reschedule', requireAdmin, async (req, res) => {
     const { id } = req.params;
     // const { target_date } = req.body || {}; 17th july
     const { target_date, reason } = req.body || {};
+    const additionalHours = req.body?.additional_hours == null || req.body.additional_hours === ''
+      ? 0
+      : Number(req.body.additional_hours);
     if (!target_date) {
       return res.status(400).json({ error: 'Please pick a new target date' });
+    }
+    if (!Number.isFinite(additionalHours) || additionalHours < 0) {
+      return res.status(400).json({ error: 'Additional hours must be a non-negative number' });
     }
     //17t july
     // const { data: existing, error: fetchErr } = await supabase
@@ -2301,10 +2315,12 @@ router.patch('/:id/reschedule', requireAdmin, async (req, res) => {
     if (!existing) return res.status(404).json({ error: 'Task not found' });
 
     const at = nowIso();
-    const lockedHours =
-      existing.original_hours_to_complete != null
-        ? existing.original_hours_to_complete
-        : existing.hours_to_complete;
+    const lockedHours = Math.max(
+      0,
+      Number(existing.original_hours_to_complete) || 0,
+      Number(existing.hours_to_complete) || 0,
+    );
+    const assignedHours = lockedHours + additionalHours;
 
     const updates = {
       target_date,
@@ -2325,12 +2341,15 @@ router.patch('/:id/reschedule', requireAdmin, async (req, res) => {
       work_due_at: null,
       overdue_since_at: null,
       accept_reminder_sent_at: null,
-      hours_to_complete: lockedHours,
-      original_hours_to_complete: lockedHours,
+      hours_to_complete: assignedHours,
+      original_hours_to_complete: assignedHours,
+      extra_hours: (Number(existing.extra_hours) || 0) + additionalHours,
       task_events: withTaskEvent(existing, 'rescheduled_by_admin', req.user.id, {
         from_target_date: existing.target_date || null,
         to_target_date: target_date || null,
         reason: reason && reason.trim() ? reason.trim() : null,
+        assigned_hours: assignedHours,
+        additional_hours_approved: additionalHours,
         timer: 'reset_pending_accept',
       }),
     };
@@ -3270,313 +3289,6 @@ function fmsAcceptStep(t) {
   return step;
 }
 
-/**
- * Send-for-verification SLA = assigned work hours from the employee's accept time.
- */
-function fmsSubmitStep(t, sentAtOverride) {
-  const sentAt = sentAtOverride || t.first_sent_for_verification_at || t.sent_for_verification_at || null;
-  const acceptedAt = t.accepted_at || null;
-  const lead = Number(t.original_hours_to_complete ?? t.hours_to_complete ?? 0);
-  const planned = acceptedAt && Number.isFinite(lead) && lead > 0
-    ? addWorkingHours(acceptedAt, lead)
-    : null;
-  if (!planned) return fmsStep(null, sentAt, true);
-
-  const step = fmsStep(planned.toISOString(), sentAt, true);
-  if (planned && sentAt) {
-    const late = elapsedWorkingHours(planned, sentAt);
-    const early = elapsedWorkingHours(sentAt, planned);
-    if (new Date(sentAt) > planned) {
-      step.delayHrs = roundHoursToMinute(late);
-      step.status = 'Delayed';
-    } else {
-      step.delayHrs = -roundHoursToMinute(early);
-      step.status = 'Done';
-    }
-  } else if (!sentAt && planned < new Date()) {
-    step.delayHrs = roundHoursToMinute(elapsedWorkingHours(planned, new Date()));
-    step.status = 'Overdue';
-  }
-  return step;
-}
-
-function fmsOfficeStep(planned, actual, isApplicable = true) {
-  if (!isApplicable) return { planned: null, actual: null, status: 'NA', delayHrs: null };
-  const p = planned ? new Date(planned) : null;
-  const a = actual ? new Date(actual) : null;
-  const validPlanned = p && !Number.isNaN(p.getTime()) ? p : null;
-  const validActual = a && !Number.isNaN(a.getTime()) ? a : null;
-  let status = 'Pending';
-  let delayHrs = null;
-
-  if (validPlanned && validActual) {
-    const late = elapsedWorkingHours(validPlanned, validActual);
-    const early = elapsedWorkingHours(validActual, validPlanned);
-    if (validActual > validPlanned) {
-      status = 'Delayed';
-      delayHrs = roundHoursToMinute(late);
-    } else {
-      status = 'Done';
-      delayHrs = -roundHoursToMinute(early);
-    }
-  } else if (validActual) {
-    status = 'Done';
-  } else if (validPlanned && validPlanned < new Date()) {
-    status = 'Overdue';
-    delayHrs = roundHoursToMinute(elapsedWorkingHours(validPlanned, new Date()));
-  }
-
-  return {
-    planned: validPlanned?.toISOString() || null,
-    actual: validActual?.toISOString() || null,
-    status,
-    delayHrs,
-  };
-}
-
-function fmsVerificationDueStep(startedAt, actualAt, allowedHours, note = null) {
-  const planned = fmsVerificationDueAt(startedAt, allowedHours);
-  return { ...fmsOfficeStep(planned, actualAt), note };
-}
-
-function fmsTaskHistorySteps(task) {
-  const events = (Array.isArray(task.task_events) ? task.task_events : [])
-    .filter((event) => event?.at && event?.action)
-    .sort((a, b) => new Date(a.at) - new Date(b.at));
-  const steps = {};
-  let currentSubmissionAt = task.first_sent_for_verification_at
-    || task.sent_for_verification_at
-    || null;
-  let verificationStart = null;
-  let correctionCount = 0;
-  let pendingUpdate = null;
-  let pendingCorrection = null;
-  let latestPlanStage = 'submit';
-  let waitingForRescheduleDeadline = false;
-
-  const verificationStepKey = () => (correctionCount > 0 ? 'verification_2' : 'verification_1');
-  const updateStep = (request, actualAt, plannedOverride) => {
-    let planned = plannedOverride;
-    if (plannedOverride === undefined) {
-      if (request.action === 'updation') {
-        planned = fmsUpdationDueAt(request);
-      } else if (Object.prototype.hasOwnProperty.call(request, 'planned_work_due_at')) {
-        planned = request.planned_work_due_at;
-      } else {
-        planned = employeeDueDate(task);
-      }
-    }
-    return {
-      ...fmsOfficeStep(planned, actualAt),
-      note: request.note || null,
-    };
-  };
-  const updateStagePlannedDeadline = (stage, planned) => {
-    if (!planned) return;
-    const key = stage === 'updation'
-      ? 'updation'
-      : stage === 'correction' ? 'correction_1' : 'submit';
-    const previous = steps[key];
-    const actual = key === 'submit'
-      ? events.find((event) => event.action === 'send_for_verification')?.at
-        || task.first_sent_for_verification_at
-        || task.sent_for_verification_at
-        || null
-      : previous?.actual || null;
-    steps[key] = {
-      ...(previous || {}),
-      ...fmsOfficeStep(planned, actual),
-    };
-  };
-  const recordVerificationAction = (event, outcome = null) => {
-    const key = verificationStepKey();
-    const allowedHours = verificationStart?.allowed_hours
-      ?? task.verification_allowed_hours
-      ?? null;
-    steps[key] = {
-      ...fmsVerificationDueStep(
-        verificationStart?.at || task.verification_started_at || null,
-        event.at,
-        allowedHours,
-        outcome || event.note || null
-      ),
-      actor: task.verifier?.full_name || null,
-    };
-  };
-
-  events.forEach((event) => {
-    if (event.action === 'send_for_verification') {
-      if (pendingUpdate) {
-        steps.updation = updateStep(pendingUpdate, event.at, steps.updation?.planned);
-        pendingUpdate = null;
-      } else if (pendingCorrection) {
-        const planned = steps.correction_1
-          ? steps.correction_1.planned
-          : employeeDueDate(task);
-        steps.correction_1 = fmsOfficeStep(planned, event.at);
-        pendingCorrection = null;
-      }
-      currentSubmissionAt = event.at;
-      verificationStart = null;
-      return;
-    }
-
-    if (event.action === 'start_verification') {
-      verificationStart = event;
-      return;
-    }
-
-    if (event.action === 'reschedule_approved' || event.action === 'rescheduled_by_admin') {
-      const hasPlannedDeadline = Object.prototype.hasOwnProperty.call(event, 'planned_work_due_at');
-      const planned = hasPlannedDeadline
-        ? event.planned_work_due_at
-        : event.action === 'reschedule_approved' && task.accepted_at
-          ? employeeDueDate(task)
-          : null;
-      if (planned) {
-        updateStagePlannedDeadline(latestPlanStage, planned);
-        waitingForRescheduleDeadline = false;
-      } else {
-        waitingForRescheduleDeadline = true;
-      }
-      return;
-    }
-
-    if (event.action === 'overdue_extend') {
-      updateStagePlannedDeadline(latestPlanStage, event.extended_until || null);
-      return;
-    }
-
-    if (event.action === 'resume') {
-      updateStagePlannedDeadline(latestPlanStage, event.work_due_at || null);
-      return;
-    }
-
-    if (
-      waitingForRescheduleDeadline
-      && ['start_task', 'reaccept_task', 'resume'].includes(event.action)
-    ) {
-      updateStagePlannedDeadline(latestPlanStage, event.work_due_at || employeeDueDate(task));
-      waitingForRescheduleDeadline = false;
-      return;
-    }
-
-    if (event.action === 'updation') {
-      latestPlanStage = 'updation';
-      recordVerificationAction(event, 'Updation requested');
-      pendingUpdate = { ...event, submitted_at: currentSubmissionAt };
-      steps.updation = updateStep(event, null);
-      pendingCorrection = null;
-      verificationStart = null;
-      return;
-    }
-
-    if (event.action === 'correction' || event.action === 'verification_rejected') {
-      recordVerificationAction(
-        event,
-        event.action === 'correction' ? 'Correction requested' : 'Verification rejected'
-      );
-      correctionCount += 1;
-      latestPlanStage = 'correction';
-      pendingCorrection = true;
-      const planned = Object.prototype.hasOwnProperty.call(event, 'planned_work_due_at')
-        ? event.planned_work_due_at
-        : employeeDueDate(task);
-      steps.correction_1 = fmsOfficeStep(
-        planned,
-        null
-      );
-      pendingUpdate = null;
-      verificationStart = null;
-      return;
-    }
-
-    if (event.action === 'verified' || event.action === 'forward_verification') {
-      recordVerificationAction(
-        event,
-        event.action === 'forward_verification' ? 'Forwarded to another verifier' : null
-      );
-      verificationStart = null;
-    }
-  });
-
-  if (pendingUpdate) steps.updation = updateStep(pendingUpdate, null);
-  if (pendingCorrection) {
-    steps.correction_1 = fmsOfficeStep(employeeDueDate(task), null);
-  }
-
-  const latestResume = [...events].reverse().find((event) => event.action === 'resume');
-  const latestSubmission = [...events].reverse().find((event) => event.action === 'send_for_verification');
-  if (
-    latestResume?.work_due_at
-    && (!latestSubmission || new Date(latestResume.at) > new Date(latestSubmission.at))
-  ) {
-    const activeStepKey = latestPlanStage === 'updation'
-      ? 'updation'
-      : latestPlanStage === 'correction'
-        ? 'correction_1'
-        : 'submit';
-    const activeStep = steps[activeStepKey] || {};
-    steps[activeStepKey] = {
-      ...activeStep,
-      ...fmsOfficeStep(latestResume.work_due_at, activeStep.actual || null),
-    };
-  }
-
-  if (!events.length) {
-    const sentAt = task.sent_for_verification_at || task.first_sent_for_verification_at || null;
-    const actualAt = task.verified_at
-      || task.first_verified_at
-      || task.verification_decided_at
-      || task.rejected_at
-      || null;
-    const startedAt = task.verification_started_at || task.first_verification_started_at;
-    if (sentAt && actualAt) {
-      steps.verification_1 = {
-        ...fmsVerificationDueStep(
-          startedAt,
-          actualAt,
-          task.verification_allowed_hours
-        ),
-        actor: task.verifier?.full_name || null,
-      };
-    } else if (task.verification_status === 'Pending Verification' && sentAt) {
-      steps.verification_1 = {
-        ...fmsVerificationDueStep(
-          startedAt,
-          null,
-          task.verification_allowed_hours
-        ),
-        actor: task.verifier?.full_name || null,
-      };
-    } else if (startedAt && actualAt) {
-      steps.verification_1 = {
-        ...fmsVerificationDueStep(
-          startedAt,
-          actualAt,
-          task.verification_allowed_hours || verificationAllowedHours(task)
-        ),
-        actor: task.verifier?.full_name || null,
-      };
-    }
-  } else if (task.verification_status === 'Pending Verification') {
-    const activeStart = verificationStart || (
-      task.verification_started_at
-        ? { at: task.verification_started_at, allowed_hours: task.verification_allowed_hours }
-        : null
-    );
-    steps[verificationStepKey()] = {
-      ...fmsVerificationDueStep(
-        activeStart?.at || null,
-        null,
-        activeStart?.allowed_hours ?? null
-      ),
-      actor: task.verifier?.full_name || null,
-    };
-  }
-  return steps;
-}
-
 router.get('/fms', requireAdminOrMis, async (req, res) => {
   try {
     const { range, from, to, project, person } = req.query;
@@ -3644,16 +3356,17 @@ router.get('/fms', requireAdminOrMis, async (req, res) => {
 
         const events = Array.isArray(t.task_events) ? t.task_events : [];
         const extraLeadTime = fmsExtraLeadTimeByAction(events);
+        const assignedHoursBreakdown = fmsAssignedHoursBreakdown(t);
         const verificationLeadTime = fmsVerificationLeadTimeByStep(events, t.verification_allowed_hours);
         const firstSubmission = events.find((event) => event?.action === 'send_for_verification')?.at
           || t.first_sent_for_verification_at
           || t.sent_for_verification_at
           || null;
-        const submitStep = fmsSubmitStep(t, firstSubmission);
+        const submitStep = fmsSubmitStep(t, firstSubmission, summaryAt);
         const steps = {
           accept: fmsAcceptStep(t),
           submit: submitStep,
-          ...fmsTaskHistorySteps(t),
+          ...fmsTaskHistorySteps(t, summaryAt),
         };
 
         return {
@@ -3696,7 +3409,8 @@ router.get('/fms', requireAdminOrMis, async (req, res) => {
           extra_hours: Number(t.extra_hours || 0),
           extra_days: Number(t.extra_days || 0),
           target_date: t.target_date,
-          total_hours_assigned: fmsTotalHoursAssigned(t),
+          total_hours_label: assignedHoursBreakdown.label,
+          total_hours_assigned: assignedHoursBreakdown.totalHours ?? 0,
           employee_hours_taken: fmsEmployeeHoursTaken(t, summaryAt),
           employee_due_date: fmsEmployeeDeadline(t),
           overdue_hours: fmsOverdueOrEarlyHours(steps),
