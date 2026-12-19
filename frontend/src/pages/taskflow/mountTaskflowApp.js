@@ -10,6 +10,7 @@ import {
 } from '../site/leaveWhatsAppMessage';
 import { sanitizeStorageKey, uploadViaApi } from '../../lib/ensureBucket';
 import { supabase } from '../../lib/supabase';
+import { isChristmasSeason } from '../../lib/christmasSeason';
 import { hasActiveVerifierGrant, verifierGrantWorkDueDate } from './employeeOverdueHistory';
 import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './fmsTimeFormat';
 
@@ -23,6 +24,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
   let _onLogout = null;
   let _listenersBound = false;
   let _sidebarResizeHandler = null;
+  let _christmasSeasonHandler = null;
   let _enterApp = null;
   let _cpTextToggleBound = false;
   let els = {};
@@ -269,10 +271,8 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       clientFormSubmit: document.getElementById('clientFormSubmit'),
       clientEditId: document.getElementById('client-edit-id'),
       clientFullname: document.getElementById('client-fullname'),
-      clientSite: document.getElementById('client-site'),
-      clientHead: document.getElementById('client-head'),
-      clientCoordinator: document.getElementById('client-coordinator'),
-      clientPc: document.getElementById('client-pc'),
+      clientSiteAssignments: document.getElementById('clientSiteAssignments'),
+      addClientSiteRow: document.getElementById('addClientSiteRow'),
       clientCredsNote: document.getElementById('clientCredsNote'),
       toast: document.getElementById('toast')
     };
@@ -1774,6 +1774,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         const dashBtn = makeNavButton('dashboard', 'Dashboard');
         dashBtn.classList.add('nav-btn--dashboard');
         els.navList.appendChild(dashBtn);
+        els.navList.appendChild(makeNavButton('all-site-deliverables', 'All Site Deliverables'));
       }
 
       if (taskItems.length) {
@@ -1916,6 +1917,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           { collapsed: true, sectionId: 'hr-hiring' }
         );
       }
+      setupSiteDeliverablesNav();
     }
 
     const NAV_SECTION_BY_VIEW = {
@@ -2023,11 +2025,220 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       }
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        switchView(key);
+        if (key === 'all-site-deliverables') {
+          state.siteDeliverablesOpen = true;
+          document.querySelectorAll('#siteDeliverablesNav [data-deliverable-target]').forEach((item) => {
+            item.classList.remove('active');
+            item.setAttribute('aria-selected', 'false');
+          });
+        } else {
+          state.siteDeliverablesOpen = false;
+        }
+        switchView(key, key === 'all-site-deliverables');
         // On mobile, auto-close the sidebar after selecting a menu item.
         if (isMobileNav()) closeSidebar();
       });
       return btn;
+    }
+
+    function setupSiteDeliverablesNav() {
+      const bar = document.getElementById('siteDeliverablesNav');
+      if (!bar || bar.dataset.tfBound === '1') return;
+      bar.dataset.tfBound = '1';
+
+      const track = bar.querySelector('.site-deliverables-nav-track');
+      if (!track) return;
+      const siteSelect = document.getElementById('siteDeliverablesSite');
+      let folderTypesForNav = Array.isArray(window.__tfDeliverableFolderTypes)
+        ? window.__tfDeliverableFolderTypes
+        : [];
+      let folderTypeCountDetail = window.__tfDeliverableFolderTypeCounts || null;
+      let reportCountDetail = window.__tfDeliverableReportCounts || null;
+
+      const updateSiteOptions = (sites) => {
+        if (!siteSelect || !Array.isArray(sites)) return;
+        const selected = siteSelect.value;
+        siteSelect.replaceChildren(new Option('All Sites', ''));
+        sites.forEach((site) => siteSelect.add(new Option(site, site)));
+        siteSelect.value = sites.includes(selected) ? selected : '';
+      };
+      const renderFolderTypeOptions = () => {
+        track.querySelectorAll('[data-deliverable-folder-type]').forEach((button) => button.remove());
+        const selectedSite = siteSelect?.value || '';
+        if (!folderTypeCountDetail || folderTypeCountDetail.site !== selectedSite) return;
+        const seen = new Set();
+        folderTypesForNav.forEach((folderType) => {
+          const name = String(folderType?.name || '').trim();
+          const key = name.toLowerCase();
+          if (!name || seen.has(key)) return;
+          const countRow = folderTypeCountDetail.counts?.find((item) =>
+            (item.id && folderType.id && String(item.id) === String(folderType.id)) ||
+            String(item.name || '').trim().toLowerCase() === key
+          );
+          if (!Number(countRow?.count)) return;
+          seen.add(key);
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.setAttribute('role', 'tab');
+          button.setAttribute('aria-selected', 'false');
+          button.dataset.deliverableTarget = 'site-deliverable-folder-type';
+          button.dataset.deliverableFolderType = '';
+          button.dataset.folderTypeId = String(folderType.id);
+          button.dataset.folderType = name;
+          button.textContent = name;
+          track.append(button);
+        });
+      };
+      const renderReportCategoryOptions = () => {
+        const selectedSite = siteSelect?.value || '';
+        const detailMatchesSite = reportCountDetail &&
+          String(reportCountDetail.site || '') === selectedSite;
+        track.querySelectorAll('[data-report-category]').forEach((button) => {
+          button.hidden = !detailMatchesSite ||
+            !Number(reportCountDetail.counts?.[button.dataset.reportCategory]);
+        });
+      };
+      const updateFolderTypeOptions = (folderTypes) => {
+        if (!Array.isArray(folderTypes)) return;
+        folderTypesForNav = folderTypes;
+        renderFolderTypeOptions();
+      };
+      window.addEventListener('tf-site-deliverable-sites', (event) => {
+        updateSiteOptions(event.detail);
+      });
+      window.addEventListener('tf-site-deliverable-folder-types', (event) => {
+        updateFolderTypeOptions(event.detail);
+      });
+      window.addEventListener('tf-site-deliverable-folder-type-counts', (event) => {
+        const detail = event.detail;
+        if (!detail || String(detail.site || '') !== String(siteSelect?.value || '')) return;
+        folderTypeCountDetail = detail;
+        renderFolderTypeOptions();
+      });
+      window.addEventListener('tf-site-deliverable-report-count', (event) => {
+        const detail = event.detail;
+        if (
+          !detail ||
+          !['dpr', 'wpr', 'svr'].includes(detail.type) ||
+          String(detail.site || '') !== String(siteSelect?.value || '')
+        ) return;
+        const currentCounts = reportCountDetail &&
+          String(reportCountDetail.site || '') === String(detail.site || '')
+          ? reportCountDetail.counts || {}
+          : {};
+        reportCountDetail = {
+          site: detail.site || '',
+          counts: { ...currentCounts, [detail.type]: detail.count },
+        };
+        window.__tfDeliverableReportCounts = reportCountDetail;
+        renderReportCategoryOptions();
+      });
+      updateSiteOptions(window.__tfDeliverableSiteNames);
+      if (folderTypeCountDetail &&
+        String(folderTypeCountDetail.site || '') !== String(siteSelect?.value || '')) {
+        folderTypeCountDetail = null;
+      }
+      if (reportCountDetail &&
+        String(reportCountDetail.site || '') !== String(siteSelect?.value || '')) {
+        reportCountDetail = null;
+      }
+      updateFolderTypeOptions(window.__tfDeliverableFolderTypes);
+      renderReportCategoryOptions();
+      siteSelect?.addEventListener('change', () => {
+        allFilesSelectedSite = siteSelect.value;
+        folderTypeCountDetail = null;
+        reportCountDetail = null;
+        window.__tfDeliverableReportCounts = null;
+        renderFolderTypeOptions();
+        renderReportCategoryOptions();
+        window.dispatchEvent(new CustomEvent('tf-site-deliverable-site-change', {
+          detail: siteSelect.value,
+        }));
+        const filesView = document.getElementById('view-drawings-all');
+        if (filesView && !filesView.hidden) renderAllFiles();
+      });
+
+      bar.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-deliverable-target]');
+        if (!button || bar.dataset.dragged === '1') {
+          bar.dataset.dragged = '';
+          return;
+        }
+        state.siteDeliverablesOpen = true;
+        document.querySelectorAll('#siteDeliverablesNav [data-deliverable-target]').forEach((item) => {
+          const active = item === button;
+          item.classList.toggle('active', active);
+          item.setAttribute('aria-selected', String(active));
+        });
+
+        if (button.dataset.reportTab) {
+          window.dispatchEvent(new CustomEvent('tf-site-deliverable-report', {
+            detail: button.dataset.reportTab,
+          }));
+        }
+        allFilesDeliverableFilter = button.dataset.deliverableTarget === 'drawings-all'
+          ? button.dataset.fileCategory || ''
+          : '';
+        allFilesDeliverableFolderType = button.dataset.deliverableTarget === 'drawings-all'
+          ? button.dataset.folderType || ''
+          : '';
+        const typeFilter = document.getElementById('allFilesTypeFilter');
+        if (typeFilter) typeFilter.value = '';
+        if (button.dataset.deliverableTarget === 'site-deliverable-folder-type') {
+          window.dispatchEvent(new CustomEvent('tf-site-deliverable-folder-type-open', {
+            detail: {
+              id: button.dataset.folderTypeId,
+              name: button.dataset.folderType,
+            },
+          }));
+        }
+        if (button.dataset.deliverableTarget === 'site-deliverable-monthly-reports') {
+          window.dispatchEvent(new Event('tf-site-deliverable-monthly-reports-open'));
+        }
+        if (button.dataset.deliverableTarget === 'site-deliverable-photos') {
+          window.dispatchEvent(new Event('tf-site-deliverable-photos-open'));
+        }
+        if (button.dataset.deliverableTarget === 'site-deliverable-drawings') {
+          window.dispatchEvent(new Event('tf-site-deliverable-drawings-open'));
+        }
+        switchView(button.dataset.deliverableTarget, true);
+      });
+
+      bar.addEventListener('wheel', (event) => {
+        if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+          track.scrollLeft += event.deltaY;
+          event.preventDefault();
+        }
+      }, { passive: false });
+
+      let pointerStartX = 0;
+      let scrollStart = 0;
+      let dragging = false;
+      track.addEventListener('pointerdown', (event) => {
+        if (event.pointerType !== 'mouse' || event.button !== 0) return;
+        pointerStartX = event.clientX;
+        scrollStart = track.scrollLeft;
+        dragging = false;
+      });
+      track.addEventListener('pointermove', (event) => {
+        if (event.pointerType !== 'mouse' || !event.buttons) return;
+        const distance = event.clientX - pointerStartX;
+        if (!dragging && Math.abs(distance) < 5) return;
+        dragging = true;
+        bar.dataset.dragged = '1';
+        track.classList.add('is-dragging');
+        track.scrollLeft = scrollStart - distance;
+        event.preventDefault();
+      });
+      const stopDragging = () => {
+        if (!dragging) return;
+        dragging = false;
+        track.classList.remove('is-dragging');
+        window.setTimeout(() => { bar.dataset.dragged = ''; }, 0);
+      };
+      track.addEventListener('pointerup', stopDragging);
+      track.addEventListener('pointercancel', stopDragging);
+      track.addEventListener('pointerleave', stopDragging);
     }
 
     // Updates badge on an existing nav button (or creates one if missing)
@@ -2204,7 +2415,10 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       } catch (e) { /* silently fail — badges are non-critical */ }
     }
 
-    function switchView(viewKey) {
+    function switchView(viewKey, keepSiteDeliverables = false) {
+      if (viewKey !== 'all-site-deliverables' && !keepSiteDeliverables) {
+        state.siteDeliverablesOpen = false;
+      }
       if (viewKey === 'dashboard' && state.user?.role !== 'admin') {
         switchView('my');
         return;
@@ -2225,6 +2439,9 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       }
       state.activeView = viewKey;
       window.__tfActiveView = viewKey;
+      const deliverablesBar = document.getElementById('siteDeliverablesNav');
+      if (deliverablesBar) deliverablesBar.hidden = !state.siteDeliverablesOpen;
+      els.appScreen?.classList.toggle('site-deliverables-open', !!state.siteDeliverablesOpen);
       ensureNavSectionOpen(viewKey);
       document.querySelectorAll('.view').forEach((v) => { v.hidden = true; });
 
@@ -2234,8 +2451,16 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       if (viewEl) viewEl.hidden = false;
 
       document.querySelectorAll('.nav-btn').forEach((b) => {
-        b.classList.toggle('active', b.dataset.view === viewKey);
+        b.classList.toggle(
+          'active',
+          b.dataset.view === viewKey ||
+            (b.dataset.view === 'all-site-deliverables' && !!state.siteDeliverablesOpen)
+        );
       });
+      if (viewKey === 'all-site-deliverables') {
+        const overview = document.getElementById('view-all-site-deliverables');
+        if (overview) overview.hidden = false;
+      }
       if (viewKey === 'dashboard') loadDashboard();
       if (viewKey === 'add') loadMasterData();
       if (viewKey === 'taskbank') loadTaskBank();
@@ -4763,6 +4988,8 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
             'error'
           );
         }
+        // Christmas celebration popup
+        if (typeof window.__showXmasVerifyPopup === 'function') window.__showXmasVerifyPopup();
         if (els.verifyModal) els.verifyModal.hidden = true;
         reloadCurrentTaskView();
       } catch (err) {
@@ -4948,6 +5175,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       try {
         const res = await api(`/tasks/${taskId}/verify`, { method: 'PATCH', body: review || { approved: true } });
         showToast('Task verified & rated ✅', 'success');
+        if (typeof window.__showXmasVerifiedPopup === 'function') window.__showXmasVerifiedPopup();
         if (review?.send_whatsapp) {
           if (res?._feedbackWhatsapp?.ok) showToast('Feedback sent to employee on WhatsApp 📲', 'success');
           else {
@@ -9560,11 +9788,17 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     });
 
     // ─── Manage Clients ───────────────────────────────────────────────────────────
-    function fillClientPeopleDropdowns(employees) {
-      const list = employees || state.master.employees || [];
-      fillSelect(els.clientHead, list, { placeholder: 'Select head', labelKey: 'full_name' });
-      fillSelect(els.clientCoordinator, list, { placeholder: 'Select coordinator', labelKey: 'full_name' });
-      fillSitePcDropdownFor(els.clientPc, list);
+    function fillClientPeopleDropdowns(row, contacts = {}) {
+      const list = state.master.employees || [];
+      const head = row.querySelector('.client-site-head');
+      const coordinator = row.querySelector('.client-site-coordinator');
+      const pc = row.querySelector('.client-site-pc');
+      fillSelect(head, list, { placeholder: 'Select head', labelKey: 'full_name' });
+      fillSelect(coordinator, list, { placeholder: 'Select coordinator', labelKey: 'full_name' });
+      fillSitePcDropdownFor(pc, list, matchEmployeeIdByName(list, contacts.pc_name));
+      if (head) head.value = matchEmployeeIdByName(list, contacts.head_name);
+      if (coordinator) coordinator.value = matchEmployeeIdByName(list, contacts.incharge_name);
+      if (pc) pc.value = matchEmployeeIdByName(list, contacts.pc_name);
     }
 
     function fillSitePcDropdownFor(selectEl, employees, keepId) {
@@ -9583,32 +9817,96 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       return hit?.id || '';
     }
 
+    function updateClientSiteAssignmentOptions() {
+      const rows = [...(els.clientSiteAssignments?.querySelectorAll('.client-site-assignment') || [])];
+      rows.forEach((row) => {
+        const select = row.querySelector('.client-site-select');
+        const selectedElsewhere = new Set(rows
+          .filter((other) => other !== row)
+          .map((other) => other.querySelector('.client-site-select')?.value)
+          .filter(Boolean));
+        [...(select?.options || [])].forEach((option) => {
+          option.disabled = !!option.value && option.value !== select.value && selectedElsewhere.has(option.value);
+        });
+        const removeButton = row.querySelector('.client-site-remove');
+        if (removeButton) removeButton.disabled = rows.length <= 1;
+      });
+    }
+
+    function addClientSiteAssignment(assignment = {}) {
+      const container = els.clientSiteAssignments;
+      if (!container) return;
+
+      const row = document.createElement('div');
+      row.className = 'client-site-assignment';
+      row.innerHTML = `
+        <div class="client-site-assignment-top">
+          <div class="field">
+            <label>Project / Site <span class="req">*</span></label>
+            <select class="client-site-select" aria-label="Project or site" required></select>
+          </div>
+          <button type="button" class="ghost-btn-text client-site-remove">Remove site</button>
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <label>Head <span class="req">*</span></label>
+            <select class="client-site-head" aria-label="Head for site" required></select>
+          </div>
+          <div class="field">
+            <label>Coordinator <span class="req">*</span></label>
+            <select class="client-site-coordinator" aria-label="Coordinator for site" required></select>
+          </div>
+        </div>
+        <div class="field">
+          <label>PC <span class="req">*</span></label>
+          <select class="client-site-pc" aria-label="PC for site" required></select>
+        </div>
+      `;
+
+      const siteSelect = row.querySelector('.client-site-select');
+      fillSelect(siteSelect, state.master.projects || [], {
+        placeholder: 'Select project',
+        labelKey: 'name',
+        valueKey: 'name',
+      });
+      if (siteSelect) siteSelect.value = assignment.site_name || '';
+      fillClientPeopleDropdowns(row, assignment.contacts || assignment);
+      siteSelect?.addEventListener('change', updateClientSiteAssignmentOptions);
+      row.querySelector('.client-site-remove')?.addEventListener('click', () => {
+        row.remove();
+        updateClientSiteAssignmentOptions();
+      });
+      container.appendChild(row);
+      updateClientSiteAssignmentOptions();
+    }
+
     function openClientModal(client) {
       els.clientForm?.reset();
       if (els.clientFormMsg) els.clientFormMsg.hidden = true;
-      fillSelect(els.clientSite, state.master.projects || [], {
-        placeholder: 'Select project', labelKey: 'name', valueKey: 'name'
-      });
-      fillClientPeopleDropdowns(state.master.employees || []);
+      if (els.clientSiteAssignments) els.clientSiteAssignments.innerHTML = '';
       if (client) {
         if (els.clientEditId) els.clientEditId.value = client.id;
         if (els.clientModalTitle) els.clientModalTitle.textContent = 'Edit client';
         if (els.clientFormSubmit) els.clientFormSubmit.textContent = 'Save changes';
         if (els.clientCredsNote) els.clientCredsNote.textContent = 'Username stays the same. Use Reset password from the list if needed.';
         if (els.clientFullname) els.clientFullname.value = client.full_name || '';
-        if (els.clientSite) els.clientSite.value = client.site_name || '';
-        const sc = client.site_contacts || {};
-        const emps = state.master.employees || [];
-        if (els.clientHead) els.clientHead.value = matchEmployeeIdByName(emps, sc.head_name);
-        if (els.clientCoordinator) els.clientCoordinator.value = matchEmployeeIdByName(emps, sc.incharge_name);
-        fillSitePcDropdownFor(els.clientPc, emps, matchEmployeeIdByName(emps, sc.pc_name));
-        if (els.clientPc) els.clientPc.value = matchEmployeeIdByName(emps, sc.pc_name);
+        const names = parseEmployeeSites(client);
+        const contactsBySite = client.site_contacts_by_site || [];
+        names.forEach((siteName) => {
+          const contacts = contactsBySite.find((site) =>
+            String(site.site_name || '').trim().toLowerCase() === siteName.toLowerCase()
+          ) || (siteName.toLowerCase() === String(client.site_name || '').trim().toLowerCase()
+            ? client.site_contacts || {}
+            : {});
+          addClientSiteAssignment({ site_name: siteName, contacts });
+        });
       } else {
         if (els.clientEditId) els.clientEditId.value = '';
         if (els.clientModalTitle) els.clientModalTitle.textContent = 'Add client';
         if (els.clientFormSubmit) els.clientFormSubmit.textContent = 'Add client';
         if (els.clientCredsNote) els.clientCredsNote.textContent = 'Username and password will be auto-generated after save.';
       }
+      if (!els.clientSiteAssignments?.children.length) addClientSiteAssignment();
       if (els.clientModal) els.clientModal.hidden = false;
     }
 
@@ -9629,7 +9927,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const sel = els.clientFilterSite;
       if (!sel) return;
       const prev = sel.value;
-      const sites = [...new Set((clients || []).map((c) => c.site_name).filter(Boolean))]
+      const sites = [...new Set((clients || []).flatMap(parseEmployeeSites))]
         .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
       sel.innerHTML = '<option value="">All projects</option>';
       sites.forEach((s) => {
@@ -9647,14 +9945,17 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const status = els.clientFilterStatus?.value || '';
       return clientsCache
         .filter((c) => {
-          if (site && String(c.site_name || '') !== site) return false;
+          if (site && !parseEmployeeSites(c).includes(site)) return false;
           if (status === 'active' && c.is_active === false) return false;
           if (status === 'inactive' && c.is_active !== false) return false;
           if (q) {
-            const sc = c.site_contacts || {};
+            const contacts = (c.site_contacts_by_site || []).flatMap((siteContacts) => [
+              siteContacts.head_name,
+              siteContacts.incharge_name,
+              siteContacts.pc_name,
+            ]);
             const hay = [
-              c.full_name, c.username, c.site_name,
-              sc.head_name, sc.incharge_name, sc.pc_name
+              c.full_name, c.username, ...parseEmployeeSites(c), ...contacts,
             ].map((x) => String(x || '').toLowerCase()).join(' ');
             if (!hay.includes(q)) return false;
           }
@@ -9694,15 +9995,21 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       }
       els.clientsTableBody.innerHTML = '';
       clients.forEach((c) => {
-        const sc = c.site_contacts || {};
+        const siteNames = parseEmployeeSites(c);
+        const contactsBySite = c.site_contacts_by_site?.length
+          ? c.site_contacts_by_site
+          : [{ site_name: c.site_name, ...(c.site_contacts || {}) }];
+        const contactCell = (key) => contactsBySite.map((siteContacts) =>
+          `<div class="client-contact-site"><small>${escapeHtml(siteContacts.site_name || 'Site')}:</small> ${escapeHtml(siteContacts[key] || '—')}</div>`
+        ).join('');
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td><strong style="font-weight:600">${escapeHtml(c.full_name || '—')}</strong></td>
           <td>${escapeHtml(c.username || '—')}</td>
-          <td>${escapeHtml(c.site_name || '—')}</td>
-          <td>${escapeHtml(sc.head_name || '—')}</td>
-          <td>${escapeHtml(sc.incharge_name || '—')}</td>
-          <td>${escapeHtml(sc.pc_name || '—')}</td>
+          <td>${escapeHtml(siteNames.join(', ') || c.site_name || '—')}</td>
+          <td>${contactCell('head_name')}</td>
+          <td>${contactCell('incharge_name')}</td>
+          <td>${contactCell('pc_name')}</td>
           <td></td>
           <td class="row-actions"></td>
         `;
@@ -9760,18 +10067,37 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     }
 
     els.openAddClient?.addEventListener('click', () => openClientModal(null));
+    els.addClientSiteRow?.addEventListener('click', () => addClientSiteAssignment());
     els.closeClientModal?.addEventListener('click', () => { if (els.clientModal) els.clientModal.hidden = true; });
     els.cancelClientModal?.addEventListener('click', () => { if (els.clientModal) els.clientModal.hidden = true; });
     els.clientForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (els.clientFormMsg) els.clientFormMsg.hidden = true;
       const editId = (els.clientEditId?.value || '').trim();
+      const sites = [...(els.clientSiteAssignments?.querySelectorAll('.client-site-assignment') || [])]
+        .map((row) => ({
+          site_name: row.querySelector('.client-site-select')?.value || '',
+          head_id: row.querySelector('.client-site-head')?.value || '',
+          coordinator_id: row.querySelector('.client-site-coordinator')?.value || '',
+          pc_id: row.querySelector('.client-site-pc')?.value || '',
+        }));
+      const selectedSiteNames = sites.map((site) => site.site_name.toLowerCase());
+      if (
+        !sites.length ||
+        sites.some((site) => !site.site_name || !site.head_id || !site.coordinator_id || !site.pc_id)
+      ) {
+        els.clientFormMsg.textContent = 'Select a site, Head, Coordinator and PC for every site.';
+        els.clientFormMsg.hidden = false;
+        return;
+      }
+      if (new Set(selectedSiteNames).size !== selectedSiteNames.length) {
+        els.clientFormMsg.textContent = 'Each site can only be assigned once to this client.';
+        els.clientFormMsg.hidden = false;
+        return;
+      }
       const body = {
         full_name: els.clientFullname?.value.trim() || '',
-        site_name: els.clientSite?.value || '',
-        head_id: els.clientHead?.value || '',
-        coordinator_id: els.clientCoordinator?.value || '',
-        pc_id: els.clientPc?.value || '',
+        sites,
       };
       try {
         if (editId) {
@@ -11775,6 +12101,10 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
               body: { name },
             });
             drawingFolderTypes = [...drawingFolderTypes, created];
+            window.__tfDeliverableFolderTypes = drawingFolderTypes;
+            window.dispatchEvent(new CustomEvent('tf-site-deliverable-folder-types', {
+              detail: drawingFolderTypes,
+            }));
             fillSelect(typeSel, drawingFolderTypes, {
               placeholder: '-- Select Folder Type --',
               extraOption: { value: ADD_FOLDER_TYPE_VALUE, label: '+ Add new folder type…' },
@@ -11934,6 +12264,9 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
     // ─── All Files View ──────────────────────────────────────────────────
     let allFilesCache = [];
+    let allFilesDeliverableFilter = '';
+    let allFilesDeliverableFolderType = '';
+    let allFilesSelectedSite = document.getElementById('siteDeliverablesSite')?.value || '';
 
     function normalizeAllFileUrls(raw) {
       let files = raw;
@@ -11943,11 +12276,14 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       if (!Array.isArray(files)) files = files ? [files] : [];
       const seen = new Set();
       return files.map((file, index) => {
-        const url = typeof file === 'string' ? file : file?.url || file?.publicUrl || file?.public_url;
+        const url = typeof file === 'string'
+          ? file
+          : file?.url || file?.publicUrl || file?.public_url || file?.supabaseUrl;
         if (!url) return null;
+        const urlName = String(url).split(/[?#]/)[0].split('/').pop();
         const name = typeof file === 'string'
-          ? file.split('/').pop()?.replace(/^\d+[-_]/, '') || `File ${index + 1}`
-          : file.name || `File ${index + 1}`;
+          ? urlName?.replace(/^\d+[-_]/, '') || `File ${index + 1}`
+          : file.name || file.caption || urlName || `File ${index + 1}`;
         const key = String(name).trim().toLowerCase();
         if (seen.has(key)) return null;
         seen.add(key);
@@ -12079,11 +12415,38 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const tbody = view.querySelector('#allFilesBody');
       const countEl = view.querySelector('#drawingsCount');
       const site = view.querySelector('#drwFilterProject').value.trim().toLowerCase();
+      const sharedSite = allFilesSelectedSite.trim().toLowerCase();
+      const normalizeSite = (value) => String(value || '')
+        .toLowerCase()
+        .replace(/\s+project\s*$/i, '')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+      const siteGroup = (window.__tfDeliverableSiteGroups || []).find(
+        (group) => normalizeSite(group.name) === normalizeSite(allFilesSelectedSite),
+      );
+      const sharedSiteNames = new Set(
+        (siteGroup?.siteNames || (allFilesSelectedSite ? [allFilesSelectedSite] : []))
+          .map(normalizeSite),
+      );
       const type = view.querySelector('#allFilesTypeFilter').value;
       const query = view.querySelector('#allFilesSearch').value.trim().toLowerCase();
       const files = allFilesCache.filter((file) => {
         if (site && file.siteName.toLowerCase() !== site) return false;
+        if (sharedSite && !sharedSiteNames.has(normalizeSite(file.siteName))) return false;
         if (type && file.folderType !== type) return false;
+        const folderType = String(file.folderType || '').toLowerCase();
+        if (allFilesDeliverableFilter === 'drawings' && !folderType.includes('drawing')) return false;
+        if (
+          allFilesDeliverableFilter === 'folder-type' &&
+          folderType !== allFilesDeliverableFolderType.trim().toLowerCase()
+        ) return false;
+        if (allFilesDeliverableFilter === 'photos') {
+          const isPhoto = folderType.includes('photo') || file.files.some((attached) =>
+            /\.(avif|gif|jpe?g|png|webp|heic|heif|bmp|tiff?)($|\?)/i.test(attached.name || '') ||
+            /\.(avif|gif|jpe?g|png|webp|heic|heif|bmp|tiff?)($|\?)/i.test(attached.url || '')
+          );
+          if (!isPhoto) return false;
+        }
         const searchable = [
           file.siteName, file.folderType, file.info, file.detail, file.uploadedBy,
           ...file.files.map((attached) => attached.name),
@@ -13558,6 +13921,10 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       for (let d = 1; d <= daysInMonth; d++) cells.push(`${y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`);
       while (cells.length % 7) cells.push(null);
       const weekDays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+      const department = String(state.user?.department || '').toLowerCase().replace(/[^a-z]/g, '');
+      const isChristmasPortal = String(state.user?.role || '').toLowerCase() === 'admin'
+        || department === 'enggdivision'
+        || department === 'engineeringdivision';
       const esc = (v) => escapeHtml(String(v ?? ''));
       const grid = document.getElementById('dbCalendar');
       if (grid) {
@@ -13567,10 +13934,13 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           const leaves = leaveCounts[iso] || 0;
           const names = (leaveNames && leaveNames[iso]) || [];
           const tasks = taskCounts[iso] || 0;
-          const cls = ['tf-dash-cal-day', iso===todayKey?'is-today':'', iso===selected?'is-selected':'', hol?'is-holiday':''].filter(Boolean).join(' ');
+          const christmasDay = isChristmasPortal && isChristmasSeason() && y === 2026 && m === 11 && Number(iso.slice(8)) === 25;
+          const cls = ['tf-dash-cal-day', iso===todayKey?'is-today':'', iso===selected?'is-selected':'', hol?'is-holiday':'', christmasDay?'is-christmas-day':''].filter(Boolean).join(' ');
           const leaveTitle = names.length ? `On leave: ${names.join(', ')}` : '';
+          const treeUrl = window.__xmasTreeUrl || '';
           return `<button type="button" class="${cls}" data-db-cal-day="${iso}"${leaveTitle ? ` title="${esc(leaveTitle)}"` : ''}>
             <span class="tf-dash-cal-num">${Number(iso.slice(8))}</span>
+            ${christmasDay && treeUrl ? `<img class="tf-christmas-cal-tree-img" src="${esc(treeUrl)}" alt="Christmas Tree" aria-label="Christmas" draggable="false">` : christmasDay ? '<span class="tf-christmas-cal-tree" aria-label="Christmas">🎄</span>' : ''}
             ${hol ? `<span class="tf-dash-cal-hol">${esc(hol)}</span>` : ''}
             ${leaves ? `<span class="tf-dash-cal-label" title="${esc(leaveTitle)}">${leaves} on leave</span>` : ''}
             ${!leaves && tasks ? `<span class="tf-dash-cal-label is-task">${tasks} task${tasks===1?'':'s'}</span>` : ''}
@@ -13598,6 +13968,12 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         detailText.textContent = parts.length ? parts.join(' \u00b7 ') : 'No holiday, leave, or task markers for this date.';
       }
     }
+
+    if (_christmasSeasonHandler) {
+      window.removeEventListener('tf-christmas-season-changed', _christmasSeasonHandler);
+    }
+    _christmasSeasonHandler = dbCalRender;
+    window.addEventListener('tf-christmas-season-changed', _christmasSeasonHandler);
 
     function bindDashboardEvents() {
       const root = document.getElementById('view-dashboard');
@@ -17540,6 +17916,10 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
   /** Stop background polls when leaving /app (e.g. navigate to /hr). */
   export function unmountTaskflowApp() {
+    if (_christmasSeasonHandler) {
+      window.removeEventListener('tf-christmas-season-changed', _christmasSeasonHandler);
+      _christmasSeasonHandler = null;
+    }
     if (window._badgeInterval) {
       clearInterval(window._badgeInterval);
       window._badgeInterval = null;

@@ -170,7 +170,7 @@ if (!process.env.VERCEL) {
       .status(503)
       .type('html')
       .send(
-        '<!doctype html><meta charset=utf-8><title>DIP TaskFlow</title>' +
+        '<!doctype html><meta charset=utf-8><title>Dip Projects PMC</title>' +
           '<body style="font-family:sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem">' +
           '<h1>Deploy config</h1>' +
           '<p>UI is not being served. In Vercel → Settings → General → <b>Root Directory</b>, clear it (use repo root), then Redeploy.</p>' +

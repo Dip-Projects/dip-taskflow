@@ -3,6 +3,7 @@ const supabase = require('../lib/supabaseClient');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const {
   createClientAccount,
+  normalizeClientSites,
   contactsFromPeopleIds,
   upsertSiteContacts,
 } = require('../lib/createClientAccount');
@@ -15,6 +16,26 @@ function isClientRow(u) {
   const role = String(u.role || '').toLowerCase();
   const dept = String(u.department || '').toLowerCase();
   return role === 'client' || dept === 'client';
+}
+
+function parseSiteNames(client) {
+  const names = [];
+  const add = (value) => {
+    const name = String(value || '').trim();
+    if (name && !names.some((existing) => existing.toLowerCase() === name.toLowerCase())) names.push(name);
+  };
+  if (Array.isArray(client.site_names)) client.site_names.forEach(add);
+  else if (typeof client.site_names === 'string' && client.site_names.trim()) {
+    try {
+      const parsed = JSON.parse(client.site_names);
+      if (Array.isArray(parsed)) parsed.forEach(add);
+      else add(client.site_names);
+    } catch {
+      add(client.site_names);
+    }
+  }
+  add(client.site_name);
+  return names;
 }
 
 async function loadSiteDetailsForSites(siteNames) {
@@ -46,11 +67,19 @@ router.get('/', async (req, res) => {
       .order('created_at', { ascending: false });
     if (error) throw error;
     const clients = (data || []).filter(isClientRow);
-    const detailsBySite = await loadSiteDetailsForSites(clients.map((c) => c.site_name));
-    res.json(clients.map((c) => ({
-      ...c,
-      site_contacts: matchSiteDetails(detailsBySite, c.site_name),
-    })));
+    const allSiteNames = clients.flatMap(parseSiteNames);
+    const detailsBySite = await loadSiteDetailsForSites(allSiteNames);
+    res.json(clients.map((client) => {
+      const site_contacts_by_site = parseSiteNames(client).map((site_name) => ({
+        site_name,
+        ...(matchSiteDetails(detailsBySite, site_name) || {}),
+      }));
+      return {
+        ...client,
+        site_contacts: matchSiteDetails(detailsBySite, client.site_name),
+        site_contacts_by_site,
+      };
+    }));
   } catch (err) {
     console.error('List clients error:', err.message);
     res.status(500).json({ error: 'Could not load clients' });
@@ -82,7 +111,7 @@ router.post('/', async (req, res) => {
     });
   } catch (err) {
     console.error('Add client error:', err.message);
-    res.status(500).json({ error: err.message || 'Could not add client' });
+    res.status(err.statusCode || 500).json({ error: err.message || 'Could not add client' });
   }
 });
 
@@ -102,6 +131,46 @@ router.patch('/:id', async (req, res) => {
     if (exErr) throw exErr;
     if (!existing || !isClientRow(existing)) {
       return res.status(404).json({ error: 'Client not found' });
+    }
+
+    if (Array.isArray(req.body?.sites)) {
+      const assignments = normalizeClientSites({ sites: req.body.sites });
+      const clientName = full_name === undefined ? existing.full_name : String(full_name).trim();
+      if (!clientName) {
+        return res.status(400).json({ error: 'Client name is required' });
+      }
+      const contactsBySite = await Promise.all(assignments.map(async (assignment) => ({
+        site_name: assignment.site_name,
+        contacts: await contactsFromPeopleIds(assignment),
+      })));
+      if (contactsBySite.some(({ contacts }) => !contacts.head_name || !contacts.incharge_name || !contacts.pc_name)) {
+        return res.status(400).json({ error: 'Selected Head, Coordinator and PC must be valid employees' });
+      }
+      const { data: updated, error } = await supabase
+        .from('users')
+        .update({
+          full_name: clientName,
+          department: 'Client',
+          designation: existing.designation || 'Client',
+          site_name: assignments[0].site_name,
+          site_names: assignments.map((site) => site.site_name),
+        })
+        .eq('id', id)
+        .select('id, username, full_name, department, designation, role, is_active, site_name, site_names')
+        .single();
+      if (error) throw error;
+
+      for (const { site_name: assignedSite, contacts } of contactsBySite) {
+        await upsertSiteContacts(assignedSite, updated.full_name, contacts);
+      }
+      return res.json({
+        ...updated,
+        site_contacts: contactsBySite[0].contacts,
+        site_contacts_by_site: contactsBySite.map(({ site_name: assignedSite, contacts }) => ({
+          site_name: assignedSite,
+          ...contacts,
+        })),
+      });
     }
 
     const updates = {};
@@ -157,7 +226,7 @@ router.patch('/:id', async (req, res) => {
     res.json(data);
   } catch (err) {
     console.error('Update client error:', err.message);
-    res.status(500).json({ error: err.message || 'Could not update client' });
+    res.status(err.statusCode || 500).json({ error: err.message || 'Could not update client' });
   }
 });
 

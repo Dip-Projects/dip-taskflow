@@ -96,26 +96,64 @@ async function upsertSiteContacts(siteName, clientName, contacts) {
   }
 }
 
+function normalizeClientSites({ sites, site_name, head_id, coordinator_id, pc_id }) {
+  const assignments = Array.isArray(sites)
+    ? sites
+    : [{ site_name, head_id, coordinator_id, pc_id }];
+  const normalized = assignments.map((site) => ({
+    site_name: String(site?.site_name || '').trim(),
+    head_id: site?.head_id,
+    coordinator_id: site?.coordinator_id,
+    pc_id: site?.pc_id,
+  }));
+  const fail = (message) => {
+    const error = new Error(message);
+    error.statusCode = 400;
+    throw error;
+  };
+  if (!normalized.length || normalized.some((site) => !site.site_name)) {
+    fail('Please select the project / site');
+  }
+  if (normalized.some((site) => !site.head_id || !site.coordinator_id || !site.pc_id)) {
+    fail('Please select Head, Coordinator and PC for every site');
+  }
+  const siteKeys = normalized.map((site) => site.site_name.toLowerCase());
+  if (new Set(siteKeys).size !== siteKeys.length) {
+    fail('Each site can only be assigned once to this client');
+  }
+  return normalized;
+}
+
 /**
  * Create client login + save Head/Coordinator/PC on site_details.
- * Returns { user, generated_password, site_contacts }.
+ * Returns { user, generated_password, site_contacts, site_contacts_by_site }.
  */
 async function createClientAccount({
   full_name,
+  sites,
   site_name,
   head_id,
   coordinator_id,
   pc_id,
 }) {
   const clientName = String(full_name || '').trim();
-  const site = String(site_name || '').trim();
-  if (!clientName) throw new Error('Client name is required');
-  if (!site) throw new Error('Please select the project / site');
-  if (!head_id || !coordinator_id || !pc_id) {
-    throw new Error('Please select Head, Coordinator and PC');
+  if (!clientName) {
+    const error = new Error('Client name is required');
+    error.statusCode = 400;
+    throw error;
   }
-
-  const contacts = await contactsFromPeopleIds({ head_id, coordinator_id, pc_id });
+  const assignments = normalizeClientSites({ sites, site_name, head_id, coordinator_id, pc_id });
+  const contactsBySite = await Promise.all(assignments.map(async (assignment) => ({
+    site_name: assignment.site_name,
+    contacts: await contactsFromPeopleIds(assignment),
+  })));
+  if (contactsBySite.some(({ contacts }) => !contacts.head_name || !contacts.incharge_name || !contacts.pc_name)) {
+    const error = new Error('Selected Head, Coordinator and PC must be valid employees');
+    error.statusCode = 400;
+    throw error;
+  }
+  const site = assignments[0].site_name;
+  const siteNames = assignments.map((assignment) => assignment.site_name);
   const username = await generateUniqueUsername(clientName);
   const password = generatePassword();
   const password_hash = await bcrypt.hash(password, 10);
@@ -133,7 +171,7 @@ async function createClientAccount({
       is_active: true,
       is_head: false,
       site_name: site,
-      site_names: [site],
+      site_names: siteNames,
     })
     .select('id, username, full_name, department, designation, role, is_active, site_name, site_names')
     .single();
@@ -152,24 +190,31 @@ async function createClientAccount({
         is_active: true,
         is_head: false,
         site_name: site,
-        site_names: [site],
+        site_names: siteNames,
       })
       .select('id, username, full_name, department, designation, role, is_active, site_name, site_names')
       .single());
   }
   if (error) throw error;
 
-  await upsertSiteContacts(site, clientName, contacts);
+  for (const { site_name: assignedSite, contacts } of contactsBySite) {
+    await upsertSiteContacts(assignedSite, clientName, contacts);
+  }
 
   return {
     user: data,
     generated_password: password,
-    site_contacts: contacts,
+    site_contacts: contactsBySite[0].contacts,
+    site_contacts_by_site: contactsBySite.map(({ site_name: assignedSite, contacts }) => ({
+      site_name: assignedSite,
+      ...contacts,
+    })),
   };
 }
 
 module.exports = {
   createClientAccount,
+  normalizeClientSites,
   contactsFromPeopleIds,
   upsertSiteContacts,
   generateUniqueUsername,

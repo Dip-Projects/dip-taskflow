@@ -60,10 +60,19 @@ function parseSiteNames(raw) {
   if (!raw) return [];
   if (Array.isArray(raw)) return raw.filter(Boolean);
   if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = null;
+    }
+    if (Array.isArray(parsed)) return parsed.filter(Boolean);
+
     // Postgres array literal: {"Site A","Site B"}
-    if (raw.startsWith("{") && raw.endsWith("}")) {
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
       return (
-        raw
+        trimmed
           .slice(1, -1)
           .match(/("(?:[^"\\]|\\.)*"|[^,]+)/g)
           ?.map((s) => s.replace(/^"|"$/g, "").trim())
@@ -71,7 +80,7 @@ function parseSiteNames(raw) {
       );
     }
 
-    return [raw.trim()].filter(Boolean);
+    return [trimmed].filter(Boolean);
   }
 
   return [];
@@ -110,9 +119,11 @@ function groupKey(dateStr, mode) {
   return "Recent";
 }
 
-function groupItems(items, mode) {
+function groupItems(items, mode, includeAllRecent = false) {
   if (mode === "recent" || mode === "range")
-    return { Recent: mode === "range" ? items : items.slice(0, 25) };
+    return {
+      Recent: mode === "range" || includeAllRecent ? items : items.slice(0, 25),
+    };
   const groups = {};
   items.forEach((it) => {
     const k = groupKey(it.date, mode);
@@ -528,13 +539,6 @@ function todayYmd() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function shiftYmd(key, days) {
-  const [y, m, d] = String(key).split("-").map(Number);
-  if (!y || !m || !d) return "";
-  const dt = new Date(y, m - 1, d + days);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-}
-
 function parseYmd(key) {
   const [y, m, d] = String(key).split("-").map(Number);
   return new Date(y, (m || 1) - 1, d || 1);
@@ -637,7 +641,6 @@ function weekRangeLabel(monthKey, weekNum) {
 
 /** Type → Month → Week → Day; Drawings → Category only */
 function buildBrowseTree(media) {
-  const today = todayYmd();
   /** type → monthKey → weekKey → dayKey → count */
   const root = {};
   /** drawing category → count */
@@ -2277,6 +2280,7 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
       title: p.caption || "Site Photo",
       meta: p.source === "dpr" ? "Daily Report" : "Weekly Report",
       url: p.public_url,
+      fallbackUrl: p.fallback_url,
       kind: isImageFile(p.public_url) ? "image" : "doc",
       isOffice: isOfficeFile(p.public_url),
     })),
@@ -2346,15 +2350,6 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
       return rows;
     }
     const today = todayYmd();
-    const yesterday = shiftYmd(today, -1);
-    if (type === "photo") {
-      const todayRows = rows.filter((it) => ymdKey(it.date) === today);
-      if (todayRows.length) return todayRows;
-      const yestRows = rows.filter((it) => ymdKey(it.date) === yesterday);
-      if (yestRows.length) return yestRows;
-      const latest = rows.map((it) => ymdKey(it.date)).filter(Boolean).sort().pop();
-      return latest ? rows.filter((it) => ymdKey(it.date) === latest) : [];
-    }
     if (type === "dpr") {
       return rows.filter((it) => {
         const k = ymdKey(it.date);
@@ -2410,7 +2405,7 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
     if (rangeEnd && d > rangeEnd) return false;
     return true;
   });
-  const grouped = groupItems(scoped, viewMode);
+  const grouped = groupItems(scoped, viewMode, typeFilter === "photo");
   const monthlySeries = buildMonthlySeries(unified);
   const monthItems = selectedMonth
     ? unified.filter((it) => monthKeyOf(it.date) === selectedMonth)
@@ -2695,6 +2690,11 @@ function ReportsAndPhotos({ siteName, browse, onClearBrowse, onBrowse }) {
                         className="cp-media-photo"
                         src={it.url}
                         alt=""
+                        onError={(event) => {
+                          if (it.fallbackUrl && event.currentTarget.src !== it.fallbackUrl) {
+                            event.currentTarget.src = it.fallbackUrl;
+                          }
+                        }}
                         onClick={openView}
                       />
                     ) : (
@@ -3509,6 +3509,24 @@ function assignedSitesFromUser(u) {
   });
 }
 
+function ClientSiteSwitcher({ sites, value, onChange }) {
+  return (
+    <div className="cp-sidebar-section">
+      <div className="cp-sidebar-eyebrow">Site</div>
+      <select
+        className="cp-site-select"
+        aria-label="Switch site"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {sites.map((site) => (
+          <option key={site} value={site}>{site}</option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 export default function ClientPortal() {
   const [user, setUser] = useState(null);
   const [siteLoadError, setSiteLoadError] = useState("");
@@ -3545,23 +3563,20 @@ export default function ClientPortal() {
     setSection("media");
     scrollToTop();
   };
+  const switchSite = (site) => {
+    setActiveSite(site);
+    setBrowse(null);
+  };
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      let activeSites;
-      try {
-        activeSites = await fetchActiveSiteNames();
-      } catch (error) {
-        if (!cancelled) setSiteLoadError(error.message || "Could not load active sites.");
-        return;
-      }
       try {
         const portal = await api("/client/portal");
         if (cancelled) return;
-        const sites = filterClientSites(assignedSitesFromUser({
+        const sites = assignedSitesFromUser({
           site_name: portal.user?.site_name,
-          site_names: portal.sites || portal.user?.site_names,
-        }), activeSites);
+          site_names: Array.isArray(portal.sites) ? portal.sites : portal.user?.site_names,
+        });
         const u = portal.user || {};
         setUser({
           name: u.full_name || authUser?.full_name || "Client",
@@ -3574,6 +3589,13 @@ export default function ClientPortal() {
         setAllSites(sites);
         setActiveSite(sites[0] || "");
       } catch (_) {
+        if (cancelled) return;
+        let activeSites = [];
+        try {
+          activeSites = await fetchActiveSiteNames();
+        } catch (error) {
+          setSiteLoadError(error.message || "Could not load active sites.");
+        }
         if (cancelled) return;
         const stored = localStorage.getItem("user");
         if (stored) {
@@ -3661,27 +3683,14 @@ export default function ClientPortal() {
           <div className={`cp-mobile-drawer${mobileNavOpen ? " open" : ""}`}>
             <div className="cp-drawer-scroll">
               {allSites.length > 1 && (
-                <div
-                  className="cp-sidebar-section"
-                  style={{ padding: "0 4px 8px" }}
-                >
-                  <div className="cp-sidebar-eyebrow">Site</div>
-                  <div className="cp-site-list">
-                    {allSites.map((s) => (
-                      <button
-                        key={s}
-                        className={`cp-site-btn${activeSite === s ? " act" : ""}`}
-                        onClick={() => {
-                          setActiveSite(s);
-                          setBrowse(null);
-                          setMobileNavOpen(false);
-                        }}
-                      >
-                        <span className="cp-site-dot" /> {s}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <ClientSiteSwitcher
+                  sites={allSites}
+                  value={activeSite}
+                  onChange={(site) => {
+                    switchSite(site);
+                    setMobileNavOpen(false);
+                  }}
+                />
               )}
 
                 <nav className="cp-nav" style={{ padding: "8px 4px 10px" }}>
@@ -3739,23 +3748,11 @@ export default function ClientPortal() {
             <aside className="cp-sidebar">
               <div className="cp-sidebar-scroll">
                 {allSites.length > 1 && (
-                  <div className="cp-sidebar-section">
-                    <div className="cp-sidebar-eyebrow">Site</div>
-                    <div className="cp-site-list">
-                      {allSites.map((s) => (
-                        <button
-                          key={s}
-                          className={`cp-site-btn${activeSite === s ? " act" : ""}`}
-                          onClick={() => {
-                            setActiveSite(s);
-                            setBrowse(null);
-                          }}
-                        >
-                          <span className="cp-site-dot" /> {s}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  <ClientSiteSwitcher
+                    sites={allSites}
+                    value={activeSite}
+                    onChange={switchSite}
+                  />
                 )}
 
                 <nav className="cp-nav">

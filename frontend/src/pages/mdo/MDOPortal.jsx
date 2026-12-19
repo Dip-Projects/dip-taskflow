@@ -6229,7 +6229,8 @@ useEffect(() => {
               flexDirection: "column",
               flex: "1 1 auto",
               minHeight: 0,
-              overflow: "visible",
+              overflowY: "auto",
+              overflowX: "hidden",
             }}
           >
           {NAV.map((n) => {
@@ -6274,6 +6275,7 @@ useEffect(() => {
               </button>
             );
           })}
+          </nav>
 
           <button
             type="button"
@@ -6291,9 +6293,8 @@ useEffect(() => {
               height: "auto",
               minHeight: 40,
               flexShrink: 0,
-              marginTop: "auto",
-              position: "sticky",
-              bottom: 0,
+              width: "calc(100% - 20px)",
+              margin: "8px 10px 10px",
               background:
                 hoveredNavKey === "theme"
                   ? "rgba(217, 119, 6, 0.12)"
@@ -6335,7 +6336,6 @@ useEffect(() => {
               />
             </span>
           </button>
-        </nav>
         </aside>
 
         <main className="main">

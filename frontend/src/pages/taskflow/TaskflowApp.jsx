@@ -2,8 +2,10 @@ import { useEffect, memo } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
 import { isHr, isSitePortalOnlyStaff } from '../../lib/api';
+import { useChristmasSeason } from '../../lib/christmasSeason';
 import TaskflowDom from './TaskflowDom';
 import { mountTaskflowApp, unmountTaskflowApp } from './mountTaskflowApp';
+import ChristmasDecor from '../../components/ChristmasDecor';
 import './taskflow.css';
 import '../SurfaceToggle.css';
 
@@ -16,7 +18,14 @@ const StableTaskflowDom = memo(TaskflowDom, () => true);
 export default function TaskflowApp() {
   const { user, token, isAuthenticated, logout, canToggleSite, canToggleMdo } = useAuth();
   const navigate = useNavigate();
+  const christmasSeason = useChristmasSeason();
   const userId = user?.id || '';
+  const department = String(user?.department || '').toLowerCase().replace(/[^a-z]/g, '');
+  const christmasPortal = christmasSeason && (
+    String(user?.role || '').toLowerCase() === 'admin' ||
+    department === 'enggdivision' ||
+    department === 'engineeringdivision'
+  );
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -91,7 +100,8 @@ export default function TaskflowApp() {
   };
 
   return (
-    <div className="tf-shell">
+    <div className={`tf-shell${christmasPortal ? ' christmas-office' : ''}`}>
+      {christmasPortal && <ChristmasDecor />}
       {(canToggleMdo || canToggleSite) && (
         <div className="tf-surface-bar">
           <span className="tf-surface-label">Switch view</span>

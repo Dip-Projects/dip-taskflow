@@ -1,8 +1,15 @@
-  /* Auto-converted from backend/legacy/index.html — keep element IDs for mountTaskflowApp bridge */
+   /* Auto-converted from backend/legacy/index.html — keep element IDs for mountTaskflowApp bridge */
 import { useEffect, useLayoutEffect, useState } from 'react';
 import MonthlyReport from '../site/MonthlyReport';
 import SiteReport from '../site/Sitereport';
 import MyReports from '../site/MyReports';
+import AdminSiteDeliverables, {
+  AdminDprSitePhotos,
+  AdminSiteDeliverablesOverview,
+  AdminSiteDeliverableFolderType,
+  AdminSiteMonthlyReports,
+  AdminSiteDrawings,
+} from './AdminSiteDeliverables';
 import BotLetterPanel from './BotLetterPanel';
 import TaskChecklistAdmin from './checklist/TaskChecklistAdmin';
 import ChecklistModal from './checklist/ChecklistModal';
@@ -115,6 +122,24 @@ export default function TaskflowDom() {
           </div>
         </header>
 
+        <nav id="siteDeliverablesNav" className="site-deliverables-nav" aria-label="All site deliverables" hidden>
+          <div className="site-deliverables-nav-track" role="tablist" aria-label="Deliverable categories">
+            <button type="button" className="site-deliverables-overview" role="tab" aria-selected="false" data-deliverable-target="all-site-deliverables">Overview</button>
+            <button type="button" role="tab" aria-selected="false" data-report-category="dpr" data-deliverable-target="site-deliverable-reports" data-report-tab="dpr" hidden={true}>DPR</button>
+            <button type="button" role="tab" aria-selected="false" data-report-category="wpr" data-deliverable-target="site-deliverable-reports" data-report-tab="wpr" hidden={true}>WPR</button>
+            <button type="button" role="tab" aria-selected="false" data-report-category="svr" data-deliverable-target="site-deliverable-reports" data-report-tab="svr" hidden={true}>SVR</button>
+            <button type="button" role="tab" aria-selected="false" data-deliverable-target="site-deliverable-drawings">Drawings</button>
+            <button type="button" role="tab" aria-selected="false" data-deliverable-target="site-deliverable-monthly-reports">Monthly Reports</button>
+            <button type="button" role="tab" aria-selected="false" data-deliverable-target="site-deliverable-photos">Site Photos</button>
+          </div>
+          <label className="site-deliverables-site-control" htmlFor="siteDeliverablesSite">
+            <span>Site</span>
+            <select id="siteDeliverablesSite" aria-label="Filter deliverables by site">
+              <option value="">All Sites</option>
+            </select>
+          </label>
+        </nav>
+
         <div className="app-body">
           <aside
             id="sidebar"
@@ -209,6 +234,9 @@ export default function TaskflowDom() {
                   </section>
 
                   <section className="tf-dash-card tf-dash-calendar">
+                    <div className="tf-christmas-calendar-flakes" aria-hidden="true">
+                      <span>❄</span><span>❄</span><span>❄</span><span>❄</span><span>❄</span>
+                    </div>
                     <div className="tf-dash-card-head">
                       <h3>Attendance &amp; holiday calendar</h3>
                       <div className="tf-dash-cal-nav">
@@ -224,6 +252,15 @@ export default function TaskflowDom() {
                     <div className="tf-dash-cal-detail" id="dbCalDetail">
                       <span className="tf-dash-chip" id="dbCalDetailDate">Select a date</span>
                       <span className="tf-dash-cal-detail-text" id="dbCalDetailText"></span>
+                    </div>
+                    <div className="tf-christmas-calendar-corner" aria-hidden="true">
+                      <span className="tf-christmas-cal-snow-bottom"></span>
+                      <span className="tf-christmas-cal-snow"></span>
+                      <span className="tf-christmas-cal-gifts">
+                        <span className="tf-christmas-gift tf-christmas-gift--red"><i></i></span>
+                        <span className="tf-christmas-gift tf-christmas-gift--green"><i></i></span>
+                        <span className="tf-christmas-gift tf-christmas-gift--gold"><i></i></span>
+                      </span>
                     </div>
                   </section>
 
@@ -246,6 +283,9 @@ export default function TaskflowDom() {
                         <button type="button" className="tf-dash-link" data-db-nav="rating-report">Details</button>
                       </div>
                       <div className="tf-dash-score-body">
+                        <div className="tf-christmas-rating-snow" aria-hidden="true">
+                          <span>❄</span><span>❄</span><span>❄</span>
+                        </div>
                         <div className="tf-dash-gauge" id="dbGauge">
                           <svg viewBox="0 0 120 120" className="tf-dash-gauge-svg" aria-hidden="true">
                             <circle cx="60" cy="60" r="52" className="tf-dash-gauge-track"></circle>
@@ -319,6 +359,30 @@ export default function TaskflowDom() {
                   </section>
                 </div>
               </div>
+            </section>
+
+            <section id="view-all-site-deliverables" className="view" hidden={true}>
+              <AdminSiteDeliverablesOverview />
+            </section>
+
+            <section id="view-site-deliverable-reports" className="view" hidden={true}>
+              <AdminSiteDeliverables />
+            </section>
+
+            <section id="view-site-deliverable-photos" className="view" hidden={true}>
+              <AdminDprSitePhotos />
+            </section>
+
+            <section id="view-site-deliverable-drawings" className="view" hidden={true}>
+              <AdminSiteDrawings />
+            </section>
+
+            <section id="view-site-deliverable-folder-type" className="view" hidden={true}>
+              <AdminSiteDeliverableFolderType />
+            </section>
+
+            <section id="view-site-deliverable-monthly-reports" className="view" hidden={true}>
+              <AdminSiteMonthlyReports />
             </section>
 
             {/* ADD TASK */}
@@ -2850,26 +2914,12 @@ export default function TaskflowDom() {
               <input id="client-fullname" type="text" placeholder="Enter client name" required />
             </div>
             <div className="field">
-              <label htmlFor="client-site">Project / Site <span className="req">*</span></label>
-              <select id="client-site" required>
-                <option value="">Select project</option>
-              </select>
-              <p className="form-note">Client login only shows this project’s reports and materials.</p>
-            </div>
-            <div className="field-grid">
-              <div className="field">
-                <label htmlFor="client-head">Head <span className="req">*</span></label>
-                <select id="client-head" required><option value="">Select head</option></select>
+              <div className="client-sites-label-row">
+                <label>Projects / Sites <span className="req">*</span></label>
+                <button type="button" className="ghost-btn-text" id="addClientSiteRow">+ Add site</button>
               </div>
-              <div className="field">
-                <label htmlFor="client-coordinator">Coordinator <span className="req">*</span></label>
-                <select id="client-coordinator" required><option value="">Select coordinator</option></select>
-              </div>
-            </div>
-            <div className="field">
-              <label htmlFor="client-pc">PC <span className="req">*</span></label>
-              <select id="client-pc" required><option value="">Select PC</option></select>
-              <p className="form-note">These names (and WhatsApp if saved on employee) show on client My Profile.</p>
+              <div id="clientSiteAssignments" className="client-site-assignments"></div>
+              <p className="form-note">Assign Head, Coordinator and PC separately for each site. The client can switch between all assigned sites in their portal.</p>
             </div>
             <p className="form-note" id="clientCredsNote">Username and password will be auto-generated after save.</p>
             <p id="clientFormMsg" className="form-error" hidden={true}></p>

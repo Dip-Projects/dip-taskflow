@@ -9,6 +9,7 @@ const {
 } = require('../lib/siteHierarchy');
 
 const router = express.Router();
+const SITE_FILES_BUCKET = 'site-files';
 router.use(requireAuth);
 
 function isClientUser(user) {
@@ -47,16 +48,25 @@ function parseSiteNames(raw) {
   if (!raw) return [];
   if (Array.isArray(raw)) return raw.filter(Boolean);
   if (typeof raw === 'string') {
-    if (raw.startsWith('{') && raw.endsWith('}')) {
+    const trimmed = raw.trim();
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = null;
+    }
+    if (Array.isArray(parsed)) return parsed.filter(Boolean);
+
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       return (
-        raw
+        trimmed
           .slice(1, -1)
           .match(/("(?:[^"\\]|\\.)*"|[^,]+)/g)
           ?.map((s) => s.replace(/^"|"$/g, '').trim())
           .filter(Boolean) || []
       );
     }
-    return [raw.trim()].filter(Boolean);
+    return [trimmed].filter(Boolean);
   }
   return [];
 }
@@ -128,10 +138,49 @@ function parseJson(value, fallback) {
   return value;
 }
 
+function siteFilePublicUrl(siteName, storagePath) {
+  const rawPath = String(storagePath || '').trim().replace(/^\/+/, '');
+  if (!rawPath) return null;
+  if (/^https?:\/\//i.test(rawPath)) return rawPath;
+
+  const sitePrefix = String(siteName || 'site')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 63) || 'site';
+  const alreadyPrefixed = rawPath === sitePrefix ||
+    rawPath.startsWith(`${sitePrefix}/`) ||
+    /^[a-z0-9-]+\/(?:19|20)\d{2}\//i.test(rawPath);
+  const objectPath = alreadyPrefixed
+    ? rawPath
+    : `${sitePrefix}/${rawPath}`;
+  return supabase.storage.from(SITE_FILES_BUCKET).getPublicUrl(objectPath).data?.publicUrl || null;
+}
+
+async function fetchAllQueryRows(createQuery) {
+  const rows = [];
+  const pageSize = 1000;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await createQuery().range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    const page = Array.isArray(data) ? data : [];
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
+}
+
 function extractDprPhotos(payload) {
   const p = parseJson(payload, null);
   if (!p || typeof p !== 'object') return [];
-  const bags = [p.photos, p.checklistPhotos, p.checklist_photos, p.workProgressPhotos];
+  const bags = [
+    p.photos,
+    p.checklistPhotos,
+    p.checklist_photos,
+    p.workProgressPhotos,
+    p.visitPhotos,
+    p.visit_photos,
+  ];
   const out = [];
   for (const bag of bags) {
     if (!Array.isArray(bag)) continue;
@@ -212,11 +261,7 @@ async function loadClientSites(userId, jwtUser) {
       allowed.has(normalizeSiteKey(project.name))
     );
     projects = collapseAssignedSiteProjects(assignedProjects);
-    const visibleIds = new Set(projects.map((project) => String(project.id)));
-    const collapsedNames = new Set(assignedProjects
-      .filter((project) => !visibleIds.has(String(project.id)))
-      .map((project) => normalizeSiteKey(project.name)));
-    sites = uniqueSiteNames(assignedSites.filter((site) => !collapsedNames.has(normalizeSiteKey(site))));
+    sites = uniqueSiteNames(assignedProjects.map((project) => project.name));
   }
 
   return { user: u, sites, projects };
@@ -383,64 +428,89 @@ router.get('/media', async (req, res) => {
     await assertSite(req, siteName);
     const { aliases, projectIds } = await resolveSiteScope(siteName);
 
-    const { data: dprLite } = await supabase
-      .from('dpr_reports')
-      .select('id, site, engineer, report_type, date, pdf_url, created_at')
-      .order('date', { ascending: false });
+    const dprLite = await fetchAllQueryRows(() =>
+      supabase
+        .from('dpr_reports')
+        .select('id, site, engineer, report_type, date, pdf_url, created_at')
+        .order('date', { ascending: false })
+        .order('id', { ascending: false })
+    );
     const dprMatched = (dprLite || []).filter(
       (r) => rowMatchesSite(r.site, aliases) && !isMorningDpr(r)
     );
-    let dprData = dprMatched;
-    if (dprMatched.length) {
-      const { data: withPayload } = await supabase
+    const dprPayloadRows = [];
+    for (let offset = 0; offset < dprMatched.length; offset += 100) {
+      const ids = dprMatched.slice(offset, offset + 100).map((report) => report.id);
+      const { data, error } = await supabase
         .from('dpr_reports')
         .select('id, payload')
-        .in('id', dprMatched.map((r) => r.id));
-      const payloadById = Object.fromEntries((withPayload || []).map((r) => [r.id, r.payload]));
-      dprData = dprMatched.map((r) => ({ ...r, payload: payloadById[r.id] }));
+        .in('id', ids);
+      if (error) throw error;
+      dprPayloadRows.push(...(data || []));
     }
+    const payloadById = Object.fromEntries(dprPayloadRows.map((row) => [row.id, row.payload]));
+    const dprData = dprMatched.map((report) => ({
+      ...report,
+      payload: payloadById[report.id],
+    }));
 
-    const { data: wprAll } = await supabase
-      .from('wpr_reports')
-      .select('id, site_name, engineer_name, report_date, report_number, presentation_url, created_at')
-      .order('report_date', { ascending: false });
+    const wprAll = await fetchAllQueryRows(() =>
+      supabase
+        .from('wpr_reports')
+        .select('id, site_name, engineer_name, report_date, report_number, presentation_url, created_at')
+        .order('report_date', { ascending: false })
+        .order('id', { ascending: false })
+    );
     const wprData = (wprAll || []).filter((r) => rowMatchesSite(r.site_name, aliases));
 
     const wprIds = (wprData || []).map((w) => w.id);
     let wprPhotoRows = [];
-    if (wprIds.length) {
-      const { data: imgData } = await supabase
-        .from('wpr_images')
-        .select('id, wpr_report_id, image_type, public_url, storage_path, caption, created_at')
-        .in('wpr_report_id', wprIds);
+    for (let offset = 0; offset < wprIds.length; offset += 100) {
+      const ids = wprIds.slice(offset, offset + 100);
+      const imgData = await fetchAllQueryRows(() =>
+        supabase
+          .from('wpr_images')
+          .select('id, wpr_report_id, image_type, public_url, storage_path, caption, created_at')
+          .in('wpr_report_id', ids)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+      );
       const wprById = Object.fromEntries((wprData || []).map((w) => [w.id, w]));
-      wprPhotoRows = (imgData || [])
+      wprPhotoRows.push(...(imgData || [])
         .filter((p) => p.public_url || p.storage_path)
         .map((p) => {
           const parent = wprById[p.wpr_report_id];
           return {
             ...p,
             source: 'wpr',
-            public_url: p.public_url || null,
+            public_url: p.public_url || siteFilePublicUrl(parent?.site_name, p.storage_path),
+            fallback_url: siteFilePublicUrl(parent?.site_name, p.storage_path),
             created_at: p.created_at || parent?.created_at || parent?.report_date,
             actual_created_at: p.created_at,
             image_type: isWprDrawingImage(p.image_type) ? 'graphical' : 'photos',
           };
-        });
+        }));
     }
 
     const dprPhotoRows = (dprData || []).flatMap((report) => {
-      return extractDprPhotos(report?.payload).map((photo, photoIndex) => ({
-        id: `${report.id}-${photoIndex}`,
-        dpr_report_id: report.id,
-        public_url: photo.supabaseUrl || photo.publicUrl || photo.public_url || photo.url || null,
-        storage_path: photo.storagePath || photo.storage_path || null,
-        caption: photo.caption || '',
-        created_at: report.created_at || report.date,
-        actual_created_at: report.created_at || report.date,
-        source: 'dpr',
-        image_type: 'photos',
-      }));
+      const payload = parseJson(report?.payload, {});
+      const reportDate = payload?.date || report.date || report.created_at;
+      return extractDprPhotos(payload).map((photo, photoIndex) => {
+        const storagePath = photo.storagePath || photo.storage_path || null;
+        return {
+          id: `${report.id}-${photoIndex}`,
+          dpr_report_id: report.id,
+          public_url: photo.supabaseUrl || photo.publicUrl || photo.public_url || photo.url ||
+            siteFilePublicUrl(report.site, storagePath),
+          fallback_url: siteFilePublicUrl(report.site, storagePath),
+          storage_path: storagePath,
+          caption: photo.caption || '',
+          created_at: reportDate,
+          actual_created_at: reportDate,
+          source: 'dpr',
+          image_type: 'photos',
+        };
+      });
     });
 
     const drawingData = await loadDrawingsForScope(projectIds, aliases);
