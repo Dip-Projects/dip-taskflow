@@ -259,9 +259,13 @@ function fmsTaskHistorySteps(task, now = new Date()) {
   }
 
   const latestResume = [...events].reverse().find((event) => event.action === 'resume');
+  const latestReschedule = [...events].reverse().find((event) =>
+    ['reschedule_approved', 'rescheduled_by_admin'].includes(event.action)
+  );
   const latestSubmission = [...events].reverse().find((event) => event.action === 'send_for_verification');
   if (
     latestResume?.work_due_at
+    && (!latestReschedule || new Date(latestResume.at) > new Date(latestReschedule.at))
     && (!latestSubmission || new Date(latestResume.at) > new Date(latestSubmission.at))
   ) {
     const activeStepKey = latestPlanStage === 'updation'

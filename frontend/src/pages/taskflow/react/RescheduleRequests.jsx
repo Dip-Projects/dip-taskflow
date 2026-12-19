@@ -236,15 +236,15 @@ export default function RescheduleRequests() {
               <div><strong>Assigned hours:</strong> {fmtHrs(sum.assigned)}</div>
               <div><strong>Hours done:</strong> {fmtHrs(sum.done)}</div>
               <div><strong>Current hours remaining:</strong> {fmtHrs(sum.remaining)}</div>
-              <div><strong>Employee requested extra hours:</strong> {fmtAdditionalHours(approveTask.reschedule_requested_additional_hours)}</div>
+              <div><strong>Employee requested timer hours:</strong> {fmtAdditionalHours(approveTask.reschedule_requested_additional_hours)}</div>
               <div><strong>Work time at request:</strong> {fmtRequestWorkBalance(approveTask, 'reschedule_remaining_hours_at_request')}</div>
-              <div><strong>After requested extra hours:</strong> {fmtRequestWorkBalance(approveTask, 'reschedule_remaining_hours_after_requested_extra')}</div>
+              <div><strong>Timer after reschedule:</strong> {fmtRequestWorkBalance(approveTask, 'reschedule_remaining_hours_after_requested_extra')}</div>
               <div style={{ marginTop: 6 }}>
                 <strong>Employee requested date:</strong> {String(approveTask.reschedule_requested_date || '—').slice(0, 10)}
               </div>
             </div>
             <label style={{ display: 'block', fontSize: 13, marginBottom: 4 }} htmlFor="reschedule-approve-hours">
-              Additional hours to approve
+              Hours for the new timer
             </label>
             <input
               id="reschedule-approve-hours"
@@ -255,8 +255,11 @@ export default function RescheduleRequests() {
               onChange={(e) => setAdditionalHours(e.target.value)}
               style={{ width: '100%', marginBottom: 4 }}
             />
+            <small style={{ display: 'block', marginBottom: 8, color: '#667085' }}>
+              A positive value replaces the current remaining time; 0 keeps it.
+            </small>
             <p style={{ fontSize: 12, margin: '0 0 10px', color: '#667085' }}>
-              Remaining now {fmtHrs(preview?.remaining_hours)} + {fmtHrs(Number(additionalHours) || 0)} extra = {fmtHrs(preview?.total_remaining_hours)}
+              New timer after reschedule: {fmtHrs(preview?.total_remaining_hours)}
             </p>
             <p style={{
               fontSize: 13,
@@ -277,7 +280,7 @@ export default function RescheduleRequests() {
               color: preview?.exceeds ? '#dc2626' : '#667085',
               margin: '0 0 12px',
             }}>
-              {preview ? `Projected employee due (remaining work + extra hours): ${fmtDateTime(preview.employee_work_due_at)}` : ''}
+              {preview ? `Projected employee due (new timer): ${fmtDateTime(preview.employee_work_due_at)}` : ''}
             </p>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 8 }}>
               <input type="checkbox" checked={changeTarget} onChange={(e) => setChangeTarget(e.target.checked)} />

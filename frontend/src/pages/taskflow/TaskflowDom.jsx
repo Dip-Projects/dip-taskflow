@@ -3360,9 +3360,10 @@ export default function TaskflowDom() {
               <input id="reschedule-date" type="datetime-local" required />
             </div>
             <div className="field">
-              <label htmlFor="reschedule-additional-hours">Additional hours</label>
+              <label htmlFor="reschedule-additional-hours">Hours for the new timer</label>
               <input id="reschedule-additional-hours" type="number" min="0" step="0.25" value="0" />
-              <small className="form-note">Extra work time to assign when the task is accepted again.</small>
+              <small className="form-note">A positive value replaces the previous timer balance. Leave 0 to retain the current assigned hours.</small>
+              <p id="reschedule-hours-preview" className="form-note" role="status" style={{ marginTop: 4 }}></p>
             </div>
             <div className="field">
               <label htmlFor="reschedule-reason">Reason</label>
@@ -3391,9 +3392,9 @@ export default function TaskflowDom() {
               <input id="reschedreq-date" type="date" required />
             </div>
             <div className="field">
-              <label htmlFor="reschedreq-additional-hours">Additional Hours</label>
+              <label htmlFor="reschedreq-additional-hours">Hours requested for the new timer</label>
               <input id="reschedreq-additional-hours" type="number" min="0" step="0.25" placeholder="e.g. 2" required />
-              <small className="form-note">Extra time needed to complete this task, in hours.</small>
+              <small className="form-note">A positive grant replaces the remaining timer balance; 0 keeps the current balance.</small>
             </div>
             <div className="field">
               <label htmlFor="reschedreq-reason">Reason <span className="optional">(optional)</span></label>
@@ -3442,7 +3443,7 @@ export default function TaskflowDom() {
               </div>
               <div className="resched-approve-metric">
                 <span className="resched-metric-icon metric-violet"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2M19 8v6M16 11h6" /></svg></span>
-                <span><span className="resched-metric-label">Employee requested extra hours</span><strong id="reschedApproveAdditionalHours">—</strong></span>
+                <span><span className="resched-metric-label">Employee requested timer hours</span><strong id="reschedApproveAdditionalHours">—</strong></span>
               </div>
               <div className="resched-approve-metric metric-requested-date">
                 <span className="resched-metric-icon metric-blue"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18M8 14h3" /></svg></span>
@@ -3456,8 +3457,9 @@ export default function TaskflowDom() {
             </p>
             <div className="field-grid">
               <div className="field">
-                <label htmlFor="reschedApproveExtraHours">Additional hours to approve</label>
+                <label htmlFor="reschedApproveExtraHours">Hours for the new timer</label>
                 <input id="reschedApproveExtraHours" type="number" min="0" step="0.25" placeholder="Hours" />
+                <small className="form-note">A positive value replaces the current remaining time; 0 keeps it.</small>
                 <p className="form-note" id="reschedApproveHoursInfo" style={{ marginTop: 4 }}></p>
               </div>
               <div className="field">

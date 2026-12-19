@@ -11,7 +11,6 @@ import {
 import { sanitizeStorageKey, uploadViaApi } from '../../lib/ensureBucket';
 import { supabase } from '../../lib/supabase';
 import { isChristmasSeason } from '../../lib/christmasSeason';
-import { addWorkingHours as addIstWorkingHours, elapsedWorkingHours } from '../../lib/workingHours';
 import { hasActiveVerifierGrant, verifierGrantWorkDueDate } from './employeeOverdueHistory';
 import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './fmsTimeFormat';
 
@@ -752,7 +751,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     function workTimerBudgetHours(task) {
       if (task?.is_on_hold) {
         const rem = Number(task.hold_remaining_hours);
-        if (rem > 0) return rem;
+        if (Number.isFinite(rem) && task.hold_remaining_hours != null) return Math.max(0, rem);
         return Number(task.hours_to_complete) || 0;
       }
       if (task?.resumed_at && task.hold_remaining_hours != null) {
@@ -954,7 +953,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       if (!task?.accepted_at) return null;
       const events = taskEventsOf(task).filter((event) => event?.at);
       const latestGrant = events
-        .filter((event) => ['updation', 'correction', 'verification_rejected'].includes(event.action))
+        .filter((event) => ['reschedule_approved', 'updation', 'correction', 'verification_rejected'].includes(event.action))
         .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
       const latestExtension = events
         .filter((event) => event.action === 'overdue_extend' && event.extended_until)
@@ -962,7 +961,10 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const latestResume = events
         .filter((event) => event.action === 'resume' && event.work_due_at)
         .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
-      const latestDeadlineEvent = [latestGrant, latestExtension, latestResume]
+      const latestAcceptance = events
+        .filter((event) => ['start_task', 'reaccept_task'].includes(event.action) && event.work_due_at)
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      const latestDeadlineEvent = [latestGrant, latestExtension, latestResume, latestAcceptance]
         .filter(Boolean)
         .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
       if (latestDeadlineEvent) {
@@ -972,6 +974,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
             : latestDeadlineEvent.planned_work_due_at || latestDeadlineEvent.work_due_at
         );
       }
+      if (latestDeadlineEvent?.action === 'reschedule_approved') return null;
       const verifierGrantDue = verifierGrantWorkDueDate(task);
       if (verifierGrantDue) return verifierGrantDue;
       if (['Updation Required', 'Verification Rejected'].includes(task.verification_status)) {
@@ -1124,13 +1127,100 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       return hours != null ? `${d} · ${hours}h` : d;
     }
 
+    const OFFICE_HOURS = {
+      startH: 9, startM: 30,
+      endH: 18, endM: 30,
+      lunchStartH: 13, lunchStartM: 0,
+      lunchEndH: 14, lunchEndM: 0
+    };
+
+    function atTime(date, h, m) {
+      const d = new Date(date);
+      d.setHours(h, m, 0, 0);
+      return d;
+    }
+
+    // Moves a moment forward to the next valid working instant: not on a Sunday,
+    // not before opening, not after closing, and not during lunch.
+    function snapToWorkingMoment(date) {
+      let d = new Date(date);
+      for (let guard = 0; guard < 30; guard++) { // guard against any edge-case infinite loop
+        if (d.getDay() === 0) { // Sunday — jump to Monday 9:30
+          d.setDate(d.getDate() + 1);
+          d = atTime(d, OFFICE_HOURS.startH, OFFICE_HOURS.startM);
+          continue;
+        }
+        const dayStart = atTime(d, OFFICE_HOURS.startH, OFFICE_HOURS.startM);
+        const dayEnd = atTime(d, OFFICE_HOURS.endH, OFFICE_HOURS.endM);
+        const lunchStart = atTime(d, OFFICE_HOURS.lunchStartH, OFFICE_HOURS.lunchStartM);
+        const lunchEnd = atTime(d, OFFICE_HOURS.lunchEndH, OFFICE_HOURS.lunchEndM);
+
+        if (d < dayStart) { d = dayStart; continue; }
+        if (d >= dayEnd) {
+          d.setDate(d.getDate() + 1);
+          d = atTime(d, OFFICE_HOURS.startH, OFFICE_HOURS.startM);
+          continue;
+        }
+        if (d >= lunchStart && d < lunchEnd) { d = new Date(lunchEnd); continue; }
+        return d; // valid working instant
+      }
+      return d;
+    }
+    
     function addWorkingHours(startDate, hours, { fromNowIfToday = true } = {}) {
-      return addIstWorkingHours(parseLocalDate(startDate), hours, { fromNowIfToday });
+      let remainingMs = (Number(hours) || 0) * 3600000;
+      let current = snapToWorkingMoment(parseLocalDate(startDate));
+
+      // For a target date of today, start from "now" so the preview is not already
+      // in the past. Employee due dates pass fromNowIfToday:false so they stay
+      // anchored to the real assign/create time.
+      if (fromNowIfToday) {
+        const now = snapToWorkingMoment(new Date());
+        const targetDay = parseLocalDate(startDate);
+        const isSameCalendarDay = targetDay.getFullYear() === new Date().getFullYear()
+          && targetDay.getMonth() === new Date().getMonth()
+          && targetDay.getDate() === new Date().getDate();
+        if (isSameCalendarDay && now > current) {
+          current = now;
+        }
+      }
+
+      if (remainingMs <= 0) return current;
+
+      for (let guard = 0; guard < 1000 && remainingMs > 0; guard++) {
+        const dayEnd = atTime(current, OFFICE_HOURS.endH, OFFICE_HOURS.endM);
+        const lunchStart = atTime(current, OFFICE_HOURS.lunchStartH, OFFICE_HOURS.lunchStartM);
+        const segmentEnd = current < lunchStart ? lunchStart : dayEnd;
+        const availableMs = segmentEnd - current;
+
+        if (remainingMs <= availableMs) {
+          current = new Date(current.getTime() + remainingMs);
+          remainingMs = 0;
+        } else {
+          remainingMs -= availableMs;
+          current = snapToWorkingMoment(segmentEnd);
+        }
+      }
+      return current;
     }
 
     /** Working hours elapsed between two instants (office hours, minus lunch, Sun off). */
     function elapsedWorkingHoursBetween(startDate, endDate) {
-      return elapsedWorkingHours(parseLocalDate(startDate), parseLocalDate(endDate));
+      const start = snapToWorkingMoment(parseLocalDate(startDate));
+      const end = snapToWorkingMoment(new Date(endDate));
+      if (!start || !end || end <= start) return 0;
+      let totalMs = 0;
+      let current = new Date(start);
+      for (let guard = 0; guard < 1000 && current < end; guard++) {
+        const dayEnd = atTime(current, OFFICE_HOURS.endH, OFFICE_HOURS.endM);
+        const lunchStart = atTime(current, OFFICE_HOURS.lunchStartH, OFFICE_HOURS.lunchStartM);
+        const segmentEnd = current < lunchStart ? lunchStart : dayEnd;
+        const effectiveEnd = end < segmentEnd ? end : segmentEnd;
+        if (effectiveEnd > current) totalMs += effectiveEnd - current;
+        if (end <= segmentEnd) break;
+        current = snapToWorkingMoment(segmentEnd);
+      }
+      return totalMs / 3600000;
     }
 
     function formatDurationShort(ms) {
@@ -2944,6 +3034,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       'resume',
       'start_task',
       'reaccept_task',
+      'reschedule_approved',
     ];
     const VERIFIER_PHASE_END_ACTIONS = [
       'verified',
@@ -3006,6 +3097,9 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const latestHold = events
         .filter((event) => event?.action === 'hold' && event?.at)
         .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      const latestReschedule = events
+        .filter((event) => ['reschedule_approved', 'rescheduled_by_admin'].includes(event?.action) && event?.at)
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
       const overdueAtHold = Number(latestHold?.overdue_hours_at_hold);
       if (
         latestResume
@@ -3013,6 +3107,8 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         && Number.isFinite(overdueAtHold)
         && overdueAtHold > 0
         && new Date(latestResume.at) <= end
+        && new Date(latestResume.at) > new Date(latestHold.at)
+        && (!latestReschedule || new Date(latestResume.at) > new Date(latestReschedule.at))
       ) {
         return overdueAtHold + elapsedWorkingHoursBetween(latestResume.at, end);
       }
@@ -4206,7 +4302,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       if (isAdminManaging) {
         items.push({
           label: 'Reschedule', legacyLabel: '🗓️ Reschedule', icon: 'calendar',
-          actionClass: 'menu-action-info', onClick: () => openRescheduleModal(task.id, task.target_date)
+          actionClass: 'menu-action-info', onClick: () => openRescheduleModal(task)
         });
         items.push({
           label: 'Reassign', legacyLabel: '🔁 Reassign', icon: 'users',
@@ -5692,7 +5788,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
             ? `<strong>${escapeHtml(fmtDate(preview.target_date))}</strong>`
             : 'No current target date.';
         }
-        finalEl.textContent = `Projected employee due (remaining work + extra hours): ${fmtDate(preview.employee_work_due_at)}`;
+        finalEl.textContent = `Projected employee due (new timer): ${fmtDate(preview.employee_work_due_at)}`;
         finalEl.style.color = preview.exceeds ? '#dc2626' : '';
         finalEl.style.fontWeight = preview.exceeds ? '700' : '';
         if (statusEl) {
@@ -5704,7 +5800,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           statusEl.style.color = !preview.target_date ? '' : preview.exceeds ? '#dc2626' : '#15803d';
         }
         if (infoEl) {
-          infoEl.textContent = `Remaining now ${preview.remaining_hours}h + ${extraHours}h extra = ${preview.total_remaining_hours}h`;
+          infoEl.textContent = `New timer after reschedule: ${preview.total_remaining_hours}h`;
         }
       } catch (err) {
         if (seq !== _reschedulePreviewSeq) return;
@@ -6138,7 +6234,8 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     }
 
     // ─── Reschedule ───────────────────────────────────────────────────────────────
-    function openRescheduleModal(taskId, currentTargetDate) {
+    let rescheduleTask = null;
+    function openRescheduleModal(task) {
       //   state.pendingTaskId = taskId; els.rescheduleFormMsg.hidden = true;
       //   els.rescheduleDate.value = toDatetimeLocalValue(currentTargetDate);
       //   els.rescheduleModal.hidden = false;
@@ -6157,12 +6254,32 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       // });
 
 
-      state.pendingTaskId = taskId; els.rescheduleFormMsg.hidden = true;
-      els.rescheduleDate.value = toDatetimeLocalValue(currentTargetDate);
+      state.pendingTaskId = task.id; rescheduleTask = task; els.rescheduleFormMsg.hidden = true;
+      els.rescheduleDate.value = toDatetimeLocalValue(task.target_date);
       els.rescheduleAdditionalHours.value = '0';
       els.rescheduleReason.value = '';
+      refreshRescheduleHoursPreview(task);
       els.rescheduleModal.hidden = false;
     };
+    function refreshRescheduleHoursPreview(task) {
+      const preview = document.getElementById('reschedule-hours-preview');
+      if (!preview) return;
+      const additionalHours = Number(els.rescheduleAdditionalHours.value);
+      if (!Number.isFinite(additionalHours) || additionalHours < 0) {
+        preview.textContent = 'Additional hours must be a non-negative number.';
+        return;
+      }
+      const currentHours = Math.max(
+        0,
+        Number(task.original_hours_to_complete) || 0,
+        Number(task.hours_to_complete) || 0,
+      );
+      const timerHours = additionalHours > 0 ? additionalHours : currentHours;
+      preview.textContent = `Timer after acceptance: ${fmtHrsLabel(timerHours)}.`;
+    }
+    els.rescheduleAdditionalHours?.addEventListener('input', () => {
+      if (rescheduleTask) refreshRescheduleHoursPreview(rescheduleTask);
+    });
     els.closeRescheduleModal?.addEventListener('click', () => { els.rescheduleModal.hidden = true; });
     els.cancelRescheduleModal?.addEventListener('click', () => { els.rescheduleModal.hidden = true; });
     els.rescheduleForm?.addEventListener('submit', async (e) => {

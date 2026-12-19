@@ -203,6 +203,47 @@ test('Emp Report timing follows FMS OVERDUE / EARLY rather than total hours take
   assert.equal(row.timing_label, 'Delayed by 2h 30m');
 });
 
+test('Task Delay and Emp Reports reset active overdue timing to reschedule-granted hours', () => {
+  const task = {
+    id: 'task-reschedule-reset',
+    status: 'In Progress',
+    assigned_at: '2026-12-09T02:00:00.000Z',
+    accepted_at: '2026-12-09T02:00:00.000Z',
+    original_hours_to_complete: 6,
+    hours_to_complete: 2,
+    assigned_to_user: { id: 'employee-1', full_name: 'Employee', department: 'MDO Office' },
+    task_events: [
+      { at: '2026-12-09T02:00:00.000Z', action: 'start_task', work_due_at: '2026-12-09T04:00:00.000Z' },
+      { at: '2026-12-09T03:00:00.000Z', action: 'resume', work_due_at: '2026-12-09T04:30:00.000Z' },
+      {
+        at: '2026-12-09T04:00:00.000Z',
+        action: 'reschedule_approved',
+        assigned_hours: 8,
+        hours_done: 6,
+        hours_remaining: 2,
+        additional_hours_approved: 2,
+        planned_work_due_at: '2026-12-09T06:00:00.000Z',
+      },
+    ],
+  };
+
+  const beforeDue = new Date('2026-12-09T05:30:00.000Z');
+  const [delayBefore] = buildDelayReportRows([task], { now: beforeDue });
+  const [empBefore] = buildEmpReportRows([task], { now: beforeDue });
+  assert.equal(delayBefore.deadline_at, '2026-12-09T06:00:00.000Z');
+  assert.equal(delayBefore.status, 'On Time');
+  assert.equal(delayBefore.delay_label, 'Within assigned hours');
+  assert.equal(empBefore.status, 'On Time');
+  assert.equal(empBefore.timing_label, 'Within assigned hours');
+
+  const [delayAfter] = buildDelayReportRows([task], { now: new Date('2026-12-09T06:30:00.000Z') });
+  const [empAfter] = buildEmpReportRows([task], { now: new Date('2026-12-09T06:30:00.000Z') });
+  assert.equal(delayAfter.status, 'Delayed');
+  assert.equal(delayAfter.delay_label, '30m');
+  assert.equal(empAfter.status, 'Delayed');
+  assert.equal(empAfter.timing_label, 'Delayed by 30m');
+});
+
 test('employee report keeps tasks without hour additions as a single assigned-hours value', () => {
   const task = {
     id: 'task-2',

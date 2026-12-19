@@ -222,6 +222,18 @@ function buildDelayReportRows(tasks, opts = {}) {
       const finalDeadlineIso = finalDue && !Number.isNaN(finalDue.getTime())
         ? finalDue.toISOString()
         : null;
+      const lastReschedule = reportTaskEvents(t)
+        .filter((event) => ['reschedule_approved', 'rescheduled_by_admin'].includes(event.action))
+        .slice(-1)[0];
+      const latestSubmissionDate = submittedAt ? new Date(submittedAt) : null;
+      const rescheduleRestartedCurrentTimer = !!(
+        acceptedAt
+        && ['In Progress', 'Ticket Raised'].includes(t.status)
+        && t.verification_status !== 'Pending Verification'
+        && !t.is_on_hold
+        && lastReschedule
+        && (!latestSubmissionDate || new Date(lastReschedule.at) > latestSubmissionDate)
+      );
 
       const holds = holdResumeSummary(t, now);
       const awaitingReaccept = needsReaccept(t);
@@ -268,7 +280,7 @@ function buildDelayReportRows(tasks, opts = {}) {
         if (preDue) deadlineLabel = `${fmtDelayStamp(preDue)} (if accepted now)`;
       }
 
-      if (acceptedAt && totalAssignedHours > 0) {
+      if (acceptedAt && totalAssignedHours > 0 && !rescheduleRestartedCurrentTimer) {
         const assignedDue = addWorkingHours(new Date(acceptedAt), totalAssignedHours);
         deadlineIso = assignedDue.toISOString();
         deadlineLabel = fmtDelayStamp(assignedDue) || '—';
@@ -299,6 +311,19 @@ function buildDelayReportRows(tasks, opts = {}) {
       } else {
         status = 'N/A';
         delayLabel = 'No hours set';
+      }
+
+      let performanceDeltaHours = employeeHoursTaken - totalAssignedHours;
+      if (rescheduleRestartedCurrentTimer) {
+        const currentDue = employeeWorkDueDate(t);
+        performanceDeltaHours = currentDue && now > currentDue
+          ? elapsedWorkingHours(currentDue, now)
+          : 0;
+        status = performanceDeltaHours > 0 ? 'Delayed' : 'On Time';
+        delayLabel = performanceDeltaHours > 0
+          ? formatWorkingDuration(performanceDeltaHours)
+          : 'Within assigned hours';
+        delayMs = performanceDeltaHours * 60 * 60 * 1000;
       }
 
       // —— Verification trail (Start Verification → Verified) ——
@@ -374,7 +399,7 @@ function buildDelayReportRows(tasks, opts = {}) {
         timer_hours: dueHrs,
         total_hours_to_complete: totalAssignedHours,
         employee_hours_taken: employeeHoursTaken,
-        performance_delta_hours: employeeHoursTaken - totalAssignedHours,
+        performance_delta_hours: performanceDeltaHours,
         hours_label: hourBreakdown.label,
         hold_resume_label: formatHoldResumeLabel(t, now),
         is_on_hold: !!t.is_on_hold,

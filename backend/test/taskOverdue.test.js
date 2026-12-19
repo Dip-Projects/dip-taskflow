@@ -3,8 +3,10 @@ const assert = require('node:assert/strict');
 const {
   employeeWorkDueDate,
   employeeDueDate,
+  employeeOverdueWorkingHoursAt,
   resumeWorkDueAt,
   isAssignmentOverdue,
+  rescheduledRemainingHours,
 } = require('../lib/taskOverdue');
 
 test('active correction deadline overrides an older stored work deadline', () => {
@@ -275,4 +277,71 @@ test('correction hours also restart the timer after an overdue submission', () =
 
   assert.equal(isAssignmentOverdue(task, new Date('2026-12-09T04:59:00.000Z')), false);
   assert.equal(isAssignmentOverdue(task, new Date('2026-12-09T05:01:00.000Z')), true);
+});
+
+test('approved reschedule replaces old remaining and overdue time with the granted timer', () => {
+  const task = {
+    status: 'In Progress',
+    accepted_at: '2026-12-09T02:00:00.000Z',
+    work_due_at: '2026-12-09T03:30:00.000Z',
+    task_events: [
+      { at: '2026-12-09T02:00:00.000Z', action: 'start_task', work_due_at: '2026-12-09T02:30:00.000Z' },
+      { at: '2026-12-09T03:00:00.000Z', action: 'resume', work_due_at: '2026-12-09T03:30:00.000Z' },
+      {
+        at: '2026-12-09T04:00:00.000Z',
+        action: 'reschedule_approved',
+        additional_hours_approved: 2,
+        hours_remaining: 2,
+        planned_work_due_at: '2026-12-09T06:00:00.000Z',
+      },
+    ],
+  };
+
+  assert.equal(employeeWorkDueDate(task).toISOString(), '2026-12-09T06:00:00.000Z');
+  assert.equal(isAssignmentOverdue(task, new Date('2026-12-09T05:59:00.000Z')), false);
+  assert.equal(isAssignmentOverdue(task, new Date('2026-12-09T06:01:00.000Z')), true);
+  assert.equal(employeeOverdueWorkingHoursAt(task, new Date('2026-12-09T06:30:00.000Z')), 0.5);
+});
+
+test('reaccept after direct reschedule replaces the previous resume deadline', () => {
+  const task = {
+    status: 'In Progress',
+    accepted_at: '2026-12-09T05:00:00.000Z',
+    work_due_at: '2026-12-09T07:00:00.000Z',
+    task_events: [
+      { at: '2026-12-09T03:00:00.000Z', action: 'resume', work_due_at: '2026-12-09T04:00:00.000Z' },
+      { at: '2026-12-09T04:30:00.000Z', action: 'rescheduled_by_admin', additional_hours_approved: 2 },
+      { at: '2026-12-09T05:00:00.000Z', action: 'reaccept_task', hours: 2, work_due_at: '2026-12-09T07:00:00.000Z' },
+    ],
+  };
+
+  assert.equal(employeeWorkDueDate(task).toISOString(), '2026-12-09T07:00:00.000Z');
+});
+
+test('reschedule timer uses granted hours instead of the previous balance', () => {
+  assert.equal(rescheduledRemainingHours(0.5, 2), 2);
+  assert.equal(rescheduledRemainingHours(0, 2), 2);
+  assert.equal(rescheduledRemainingHours(0.5, 0), 0.5);
+});
+
+test('reschedule granted while held starts its timer when the task resumes', () => {
+  const task = {
+    is_on_hold: true,
+    hold_remaining_hours: 2,
+    work_due_at: null,
+    task_events: [
+      { at: '2026-12-09T04:00:00.000Z', action: 'hold', work_due_at_at_hold: '2026-12-09T04:30:00.000Z' },
+      {
+        at: '2026-12-09T04:10:00.000Z',
+        action: 'reschedule_approved',
+        hours_remaining: 2,
+        planned_work_due_at: null,
+      },
+    ],
+  };
+
+  assert.equal(
+    resumeWorkDueAt(task, '2026-12-09T04:30:00.000Z', 1800).toISOString(),
+    '2026-12-09T06:30:00.000Z'
+  );
 });

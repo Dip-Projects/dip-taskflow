@@ -29,6 +29,7 @@ const {
   verificationAllowedHours,
   employeeDueDate,
   employeeOverdueWorkingHoursAt,
+  rescheduledRemainingHours,
   holdResumeLabel,
   resumeWorkDueAt: taskOverdueResumeWorkDueAt,
 } = require('../lib/taskOverdue');
@@ -274,7 +275,7 @@ function rescheduleWorkHoursAtRequest(task) {
     reschedule_remaining_hours_at_request: remaining.hours,
     reschedule_remaining_hours_after_requested_extra: remaining.hours == null
       ? null
-      : Math.round((remaining.hours + extraHours) * 100) / 100,
+      : rescheduledRemainingHours(remaining.hours, extraHours),
     reschedule_work_time_reason: remaining.reason,
   };
 }
@@ -2321,6 +2322,7 @@ router.patch('/:id/reschedule', requireAdmin, async (req, res) => {
       Number(existing.hours_to_complete) || 0,
     );
     const assignedHours = lockedHours + additionalHours;
+    const timerHours = additionalHours > 0 ? additionalHours : lockedHours;
 
     const updates = {
       target_date,
@@ -2329,8 +2331,8 @@ router.patch('/:id/reschedule', requireAdmin, async (req, res) => {
       reschedule_approved_target_date: target_date,
       reschedule_approved_at: at,
       reschedule_count: (Number(existing.reschedule_count) || 0) + 1,
-      // Same rule as an approved request: timer stops, employee accepts again,
-      // and that Accept restarts the full assigned hours.
+      // The new timer starts with the granted hours; with no grant, keep the
+      // existing assigned budget for the employee's next acceptance.
       status: 'Pending',
       reaccept_required: true,
       reaccept_reason: 'Task rescheduled — accept again to start the hours',
@@ -2341,14 +2343,16 @@ router.patch('/:id/reschedule', requireAdmin, async (req, res) => {
       work_due_at: null,
       overdue_since_at: null,
       accept_reminder_sent_at: null,
-      hours_to_complete: assignedHours,
-      original_hours_to_complete: assignedHours,
+      hours_to_complete: timerHours,
+      original_hours_to_complete: timerHours,
       extra_hours: (Number(existing.extra_hours) || 0) + additionalHours,
       task_events: withTaskEvent(existing, 'rescheduled_by_admin', req.user.id, {
         from_target_date: existing.target_date || null,
         to_target_date: target_date || null,
         reason: reason && reason.trim() ? reason.trim() : null,
         assigned_hours: assignedHours,
+        hours_remaining: timerHours,
+        timer_hours_after_reschedule: timerHours,
         additional_hours_approved: additionalHours,
         timer: 'reset_pending_accept',
       }),
@@ -2549,7 +2553,8 @@ router.get('/:id/reschedule-request/preview', requireAdmin, async (req, res) => 
 
     const now = new Date();
     const summary = rescheduleHoursSummaryAt(task, now);
-    const projectedWorkDue = addWorkingHours(now, summary.remaining + rawHours);
+    const projectedRemainingHours = rescheduledRemainingHours(summary.remaining, rawHours);
+    const projectedWorkDue = addWorkingHours(now, projectedRemainingHours);
     const targetValue = req.query.target_date || task.reschedule_requested_date || task.target_date;
     const validTarget = planTargetDate(targetValue);
     if (targetValue && !validTarget) {
@@ -2561,7 +2566,7 @@ router.get('/:id/reschedule-request/preview', requireAdmin, async (req, res) => 
       done_hours: summary.done,
       remaining_hours: summary.remaining,
       additional_hours: rawHours,
-      total_remaining_hours: Math.round((summary.remaining + rawHours) * 100) / 100,
+      total_remaining_hours: projectedRemainingHours,
       target_date: validTarget ? validTarget.toISOString() : null,
       employee_work_due_at: projectedWorkDue.toISOString(),
       exceeds: !!(validTarget && projectedWorkDue > validTarget),
@@ -2645,8 +2650,8 @@ router.patch('/:id/overdue-extend', requireAdmin, async (req, res) => {
   }
 });
 
-// Admin: approve — only moves the deadline (employee requested date or admin's
-// chosen date/time). Keeps the timer running with remaining hours — NO re-accept.
+// Admin: approve — keeps acceptance and starts a fresh timer from granted hours
+// (or preserves the current balance when no positive grant was entered).
 router.patch('/:id/reschedule-request/approve', requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
@@ -2695,9 +2700,9 @@ router.patch('/:id/reschedule-request/approve', requireAdmin, async (req, res) =
 
     const keepAccepted = !!existing.accepted_at;
     const updatedAssignedHrs = assignedHrs + additionalHours;
-    const updatedRemainingHrs = remHrs + additionalHours;
-    const plannedWorkDueAt = keepAccepted && !existing.is_on_hold && updatedRemainingHrs > 0
-      ? addWorkingHours(at, updatedRemainingHrs).toISOString()
+    const updatedRemainingHrs = rescheduledRemainingHours(remHrs, additionalHours);
+    const plannedWorkDueAt = keepAccepted && !existing.is_on_hold
+      ? (updatedRemainingHrs > 0 ? addWorkingHours(at, updatedRemainingHrs) : new Date(at)).toISOString()
       : null;
     const updates = {
       target_date: approvedDate,

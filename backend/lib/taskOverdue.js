@@ -10,9 +10,8 @@
  *   - target_date / plan dates NEVER feed the employee work timer.
  *
  * Reschedule
- *   - An approved reschedule moves the plan date and forces a fresh Accept.
- *     Until that Accept happens the work timer is not running, but the task
- *     still goes overdue once the approved plan date has passed.
+ *   - Direct admin reschedules wait for a fresh Accept. Approved employee
+ *     requests keep the timer active and start from the granted hours.
  *
  * Verification: the verifier's chosen hours (verification_allowed_hours) from
  *   verification_started_at; 2 working hours only for legacy rows without a value.
@@ -143,7 +142,7 @@ function workTimerAnchor(t) {
 function workTimerBudgetHours(t) {
   if (t?.is_on_hold) {
     const rem = num(t.hold_remaining_hours);
-    if (rem != null && rem > 0) return rem;
+    if (rem != null) return Math.max(0, rem);
     return num(t.hours_to_complete) || 0;
   }
   if (t?.resumed_at && t.hold_remaining_hours != null) {
@@ -178,7 +177,7 @@ function employeeWorkDueDate(t) {
     .filter((event) => event?.at)
     .sort((a, b) => new Date(a.at) - new Date(b.at));
   const latestGrant = events
-    .filter((event) => ['updation', 'correction', 'verification_rejected'].includes(event.action))
+    .filter((event) => ['reschedule_approved', 'updation', 'correction', 'verification_rejected'].includes(event.action))
     .slice(-1)[0];
   const latestSubmission = events
     .filter((event) => event.action === 'send_for_verification')
@@ -193,7 +192,10 @@ function employeeWorkDueDate(t) {
   const latestResume = events
     .filter((event) => event.action === 'resume' && event.work_due_at)
     .slice(-1)[0];
-  const latestDeadlineEvent = [activeGrant, latestExtension, latestResume]
+  const latestAcceptance = events
+    .filter((event) => ['start_task', 'reaccept_task'].includes(event.action) && event.work_due_at)
+    .slice(-1)[0];
+  const latestDeadlineEvent = [activeGrant, latestExtension, latestResume, latestAcceptance]
     .filter(Boolean)
     .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
   if (latestDeadlineEvent) {
@@ -201,6 +203,7 @@ function employeeWorkDueDate(t) {
       ? latestDeadlineEvent.extended_until
       : latestDeadlineEvent.planned_work_due_at || latestDeadlineEvent.work_due_at;
     if (due) return toDate(due);
+    if (latestDeadlineEvent.action === 'reschedule_approved') return null;
   }
   if (
     activeGrant
@@ -253,6 +256,19 @@ function employeeDueDate(t) {
 function resumeWorkDueAt(t, resumedAt, heldSeconds = 0) {
   const resumed = toDate(resumedAt);
   if (!resumed) return null;
+  const latestHoldAt = eventsOf(t)
+    .filter((event) => event?.action === 'hold' && event?.at)
+    .sort((a, b) => new Date(b.at) - new Date(a.at))[0]?.at;
+  const rescheduleWhileHeld = eventsOf(t)
+    .filter((event) => (
+      event?.action === 'reschedule_approved'
+      && event?.at
+      && (!latestHoldAt || new Date(event.at) > new Date(latestHoldAt))
+    ))
+    .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+  const grantedHours = num(rescheduleWhileHeld?.hours_remaining);
+  if (grantedHours != null) return addWorkingHours(resumed, Math.max(0, grantedHours));
+
   const latestHold = eventsOf(t)
     .filter((event) => event?.action === 'hold' && event?.at)
     .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
@@ -261,6 +277,12 @@ function resumeWorkDueAt(t, resumedAt, heldSeconds = 0) {
   const heldHours = Math.max(0, num(heldSeconds) || 0) / 3600;
   if (due && heldHours > 0) return addWorkingHours(due, heldHours);
   return due || resumed;
+}
+
+function rescheduledRemainingHours(currentRemaining, grantedHours) {
+  const current = Math.max(0, num(currentRemaining) || 0);
+  const granted = Math.max(0, num(grantedHours) || 0);
+  return granted > 0 ? granted : current;
 }
 
 const RESCHEDULE_ACTIONS = ['reschedule_approved', 'rescheduled_by_admin'];
@@ -557,6 +579,7 @@ module.exports = {
   resumeWorkDueAt,
   workTimerAnchor,
   workTimerBudgetHours,
+  rescheduledRemainingHours,
   holdSecondsBetween,
   holdResumeSummary,
   holdResumeLabel,

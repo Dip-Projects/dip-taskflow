@@ -174,3 +174,23 @@ test('FMS employee deadline uses the latest resume due time', () => {
 
   assert.equal(fmsEmployeeDeadline(task), '2026-12-09T09:30:00.000Z');
 });
+
+test('a later reschedule approval replaces an earlier resume deadline', () => {
+  const task = {
+    task_events: [
+      {
+        at: '2026-12-09T03:00:00.000Z',
+        action: 'resume',
+        work_due_at: '2026-12-09T03:30:00.000Z',
+      },
+      {
+        at: '2026-12-09T04:00:00.000Z',
+        action: 'reschedule_approved',
+        hours_remaining: 2,
+        planned_work_due_at: '2026-12-09T06:00:00.000Z',
+      },
+    ],
+  };
+
+  assert.equal(fmsEmployeeDeadline(task), '2026-12-09T06:00:00.000Z');
+});
