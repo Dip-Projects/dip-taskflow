@@ -11,6 +11,7 @@ import {
 import { sanitizeStorageKey, uploadViaApi } from '../../lib/ensureBucket';
 import { supabase } from '../../lib/supabase';
 import { isChristmasSeason } from '../../lib/christmasSeason';
+import { addWorkingHours as addIstWorkingHours, elapsedWorkingHours } from '../../lib/workingHours';
 import { hasActiveVerifierGrant, verifierGrantWorkDueDate } from './employeeOverdueHistory';
 import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './fmsTimeFormat';
 
@@ -1123,100 +1124,13 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       return hours != null ? `${d} · ${hours}h` : d;
     }
 
-    const OFFICE_HOURS = {
-      startH: 9, startM: 30,
-      endH: 18, endM: 30,
-      lunchStartH: 13, lunchStartM: 0,
-      lunchEndH: 14, lunchEndM: 0
-    };
-
-    function atTime(date, h, m) {
-      const d = new Date(date);
-      d.setHours(h, m, 0, 0);
-      return d;
-    }
-
-    // Moves a moment forward to the next valid working instant: not on a Sunday,
-    // not before opening, not after closing, and not during lunch.
-    function snapToWorkingMoment(date) {
-      let d = new Date(date);
-      for (let guard = 0; guard < 30; guard++) { // guard against any edge-case infinite loop
-        if (d.getDay() === 0) { // Sunday — jump to Monday 9:30
-          d.setDate(d.getDate() + 1);
-          d = atTime(d, OFFICE_HOURS.startH, OFFICE_HOURS.startM);
-          continue;
-        }
-        const dayStart = atTime(d, OFFICE_HOURS.startH, OFFICE_HOURS.startM);
-        const dayEnd = atTime(d, OFFICE_HOURS.endH, OFFICE_HOURS.endM);
-        const lunchStart = atTime(d, OFFICE_HOURS.lunchStartH, OFFICE_HOURS.lunchStartM);
-        const lunchEnd = atTime(d, OFFICE_HOURS.lunchEndH, OFFICE_HOURS.lunchEndM);
-
-        if (d < dayStart) { d = dayStart; continue; }
-        if (d >= dayEnd) {
-          d.setDate(d.getDate() + 1);
-          d = atTime(d, OFFICE_HOURS.startH, OFFICE_HOURS.startM);
-          continue;
-        }
-        if (d >= lunchStart && d < lunchEnd) { d = new Date(lunchEnd); continue; }
-        return d; // valid working instant
-      }
-      return d;
-    }
-    
     function addWorkingHours(startDate, hours, { fromNowIfToday = true } = {}) {
-      let remainingMs = (Number(hours) || 0) * 3600000;
-      let current = snapToWorkingMoment(parseLocalDate(startDate));
-
-      // For a target date of today, start from "now" so the preview is not already
-      // in the past. Employee due dates pass fromNowIfToday:false so they stay
-      // anchored to the real assign/create time.
-      if (fromNowIfToday) {
-        const now = snapToWorkingMoment(new Date());
-        const targetDay = parseLocalDate(startDate);
-        const isSameCalendarDay = targetDay.getFullYear() === new Date().getFullYear()
-          && targetDay.getMonth() === new Date().getMonth()
-          && targetDay.getDate() === new Date().getDate();
-        if (isSameCalendarDay && now > current) {
-          current = now;
-        }
-      }
-
-      if (remainingMs <= 0) return current;
-
-      for (let guard = 0; guard < 1000 && remainingMs > 0; guard++) {
-        const dayEnd = atTime(current, OFFICE_HOURS.endH, OFFICE_HOURS.endM);
-        const lunchStart = atTime(current, OFFICE_HOURS.lunchStartH, OFFICE_HOURS.lunchStartM);
-        const segmentEnd = current < lunchStart ? lunchStart : dayEnd;
-        const availableMs = segmentEnd - current;
-
-        if (remainingMs <= availableMs) {
-          current = new Date(current.getTime() + remainingMs);
-          remainingMs = 0;
-        } else {
-          remainingMs -= availableMs;
-          current = snapToWorkingMoment(segmentEnd);
-        }
-      }
-      return current;
+      return addIstWorkingHours(parseLocalDate(startDate), hours, { fromNowIfToday });
     }
 
     /** Working hours elapsed between two instants (office hours, minus lunch, Sun off). */
     function elapsedWorkingHoursBetween(startDate, endDate) {
-      const start = snapToWorkingMoment(parseLocalDate(startDate));
-      const end = snapToWorkingMoment(new Date(endDate));
-      if (!start || !end || end <= start) return 0;
-      let totalMs = 0;
-      let current = new Date(start);
-      for (let guard = 0; guard < 1000 && current < end; guard++) {
-        const dayEnd = atTime(current, OFFICE_HOURS.endH, OFFICE_HOURS.endM);
-        const lunchStart = atTime(current, OFFICE_HOURS.lunchStartH, OFFICE_HOURS.lunchStartM);
-        const segmentEnd = current < lunchStart ? lunchStart : dayEnd;
-        const effectiveEnd = end < segmentEnd ? end : segmentEnd;
-        if (effectiveEnd > current) totalMs += effectiveEnd - current;
-        if (end <= segmentEnd) break;
-        current = snapToWorkingMoment(segmentEnd);
-      }
-      return totalMs / 3600000;
+      return elapsedWorkingHours(parseLocalDate(startDate), parseLocalDate(endDate));
     }
 
     function formatDurationShort(ms) {
