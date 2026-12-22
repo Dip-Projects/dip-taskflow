@@ -221,16 +221,17 @@ router.post('/', requireAdmin, async (req, res) => {
     const assignedSiteEngineerId = requestedSiteEngineerId ?? team_leader_id;
 
     if (!name || !client_name || !project_type || !location || !start_date ||
-        !assignedSiteEngineerId || !coordinator_id || !site_incharge_id ||
-        !back_office_responsible_id || !project_office_head_id || !pc_id) {
-      return res.status(400).json({ error: 'Please select a site engineer and coordinator, and fill in all other required fields' });
+        !assignedSiteEngineerId || !site_incharge_id ||
+        !project_office_head_id || !pc_id) {
+      return res.status(400).json({ error: 'Please select a site engineer and head, and fill in all other required fields' });
     }
 
     const payload = {
       name, client_name, project_type, location,
       start_date, expected_end_date: expected_end_date || null,
-      team_leader_id: assignedSiteEngineerId, coordinator_id, site_incharge_id,
-      back_office_responsible_id, project_office_head_id, pc_id,
+      team_leader_id: assignedSiteEngineerId, coordinator_id: coordinator_id || null, site_incharge_id,
+      back_office_responsible_id: back_office_responsible_id || null,
+      project_office_head_id, pc_id,
       description: description || null,
       status: 'Planning'
     };
@@ -408,6 +409,9 @@ router.patch('/:id', requireAdmin, async (req, res) => {
     for (const field of allowedFields) {
       if (body[field] !== undefined) updates[field] = body[field];
     }
+    if (body.back_office_responsible_id !== undefined) {
+      updates.back_office_responsible_id = body.back_office_responsible_id || null;
+    }
     if (body.site_engineer_id !== undefined && body.team_leader_id === undefined) {
       updates.team_leader_id = body.site_engineer_id;
     }
@@ -415,8 +419,8 @@ router.patch('/:id', requireAdmin, async (req, res) => {
         !updates.team_leader_id) {
       return res.status(400).json({ error: 'Site engineer is required' });
     }
-    if (body.coordinator_id !== undefined && !updates.coordinator_id) {
-      return res.status(400).json({ error: 'Coordinator is required' });
+    if (body.coordinator_id !== undefined) {
+      updates.coordinator_id = body.coordinator_id || null;
     }
     if (updates.is_active !== undefined) {
       updates.is_active = updates.is_active === true || updates.is_active === 'true';

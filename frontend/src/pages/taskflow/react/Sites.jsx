@@ -15,6 +15,29 @@ const empty = {
   description: '',
 };
 
+function employeeRoleText(person) {
+  return `${person?.role || ''} ${person?.designation || ''} ${person?.department || ''}`.toLowerCase();
+}
+
+function isHeadEmployee(person) {
+  const role = String(person?.role || '').toLowerCase().trim();
+  const designation = String(person?.designation || '').toLowerCase().trim();
+  const text = employeeRoleText(person);
+  if (/\bmdo\b|mdo office|client/.test(text)) return false;
+  return person?.is_head === true
+    || role === 'head'
+    || ['head', 'project head', 'site head'].includes(designation)
+    || /project head|site head/.test(text);
+}
+
+function isSiteEngineer(person) {
+  const text = employeeRoleText(person);
+  if (/\bmdo\b|mdo office|client/.test(text)) return false;
+  return /site engineer|site incharge|site coordinator|site execution|team leader|\bsite\b/.test(text)
+    || !!person?.site_name
+    || (Array.isArray(person?.site_names) && person.site_names.length > 0);
+}
+
 export default function Sites() {
   const [rows, setRows] = useState([]);
   const [people, setPeople] = useState([]);
@@ -128,17 +151,8 @@ export default function Sites() {
             <input type="date" value={form.expected_end_date} onChange={(e) => set('expected_end_date', e.target.value)} />
           </label>
           <label>
-            Site engineer
-            <select required value={form.site_engineer_id} onChange={(e) => set('site_engineer_id', e.target.value)}>
-              <option value="">Select…</option>
-              {people.map((p) => (
-                <option key={p.id} value={p.id}>{p.full_name}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Coordinator
-            <select required value={form.coordinator_id} onChange={(e) => set('coordinator_id', e.target.value)}>
+            Co-ordinator
+            <select value={form.coordinator_id} onChange={(e) => set('coordinator_id', e.target.value)}>
               <option value="">Select…</option>
               {people.map((p) => (
                 <option key={p.id} value={p.id}>{p.full_name}</option>
@@ -149,7 +163,16 @@ export default function Sites() {
             Head name
             <select required value={form.site_incharge_id} onChange={(e) => set('site_incharge_id', e.target.value)}>
               <option value="">Select…</option>
-              {people.map((p) => (
+              {people.filter(isHeadEmployee).map((p) => (
+                <option key={p.id} value={p.id}>{p.full_name}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Site engineer
+            <select required value={form.site_engineer_id} onChange={(e) => set('site_engineer_id', e.target.value)}>
+              <option value="">Select…</option>
+              {people.filter(isSiteEngineer).map((p) => (
                 <option key={p.id} value={p.id}>{p.full_name}</option>
               ))}
             </select>

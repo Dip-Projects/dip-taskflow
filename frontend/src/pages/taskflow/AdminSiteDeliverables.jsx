@@ -63,6 +63,38 @@ function dateBounds(filters) {
   return { from, to };
 }
 
+function sameDeliverableFilters(a = {}, b = {}) {
+  return ['month', 'from', 'to', 'category'].every(
+    (key) => String(a[key] || '') === String(b[key] || '')
+  );
+}
+
+/**
+ * Deliverables filters apply themselves (debounced) — no Apply click needed.
+ * Invalid ranges only surface the error message; nothing reloads until fixed.
+ */
+function useAutoAppliedFilters(filters, { enabled = true, onApply, onError }) {
+  const handlers = useRef({ onApply, onError });
+  handlers.current = { onApply, onError };
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const timer = setTimeout(() => {
+      if (filters.from && filters.to && filters.from > filters.to) {
+        handlers.current.onError?.('The start date must be on or before the end date.');
+        return;
+      }
+      const bounds = dateBounds(filters);
+      if (bounds.from && bounds.to && bounds.from > bounds.to) {
+        handlers.current.onError?.('The selected date range does not overlap the selected month.');
+        return;
+      }
+      handlers.current.onError?.('');
+      handlers.current.onApply(filters);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [filters, enabled]);
+}
+
 function reportDate(report, type) {
   const config = REPORTS[type];
   return report?.[config.dateColumn] || report?.created_at || '';
@@ -513,7 +545,9 @@ export default function AdminSiteDeliverables() {
   }, [type, selectedSite]);
 
   const loadTablePage = async (nextFilters, reset, site = selectedSite) => {
-      if (tableLoading) return;
+    // A reset (new filter choice / Show more) always reloads page 1; only
+    // "Load 10 more" has to respect an in-flight load.
+    if (tableLoading && !reset) return;
     const requestId = ++tableRequestId.current;
     setView('table');
     setTableLoading(true);
@@ -540,36 +574,35 @@ export default function AdminSiteDeliverables() {
     }
   };
 
-  const openTable = () => {
-    setTableRows([]);
-    setTableOffset(0);
-    setHasMore(false);
-    setAppliedFilters({ month: '', from: '', to: '' });
-    setFilters({ month: '', from: '', to: '' });
-    setFilterError('');
-    loadTablePage({ month: '', from: '', to: '' }, true);
-  };
+  // Filters auto-apply while the table view is open.
+  useAutoAppliedFilters(filters, {
+    enabled: view === 'table',
+    onError: setFilterError,
+    onApply: (nextFilters) => {
+      // No-op changes (e.g. the filters Show more just reset) must not reload.
+      if (sameDeliverableFilters(appliedFilters, nextFilters)) return;
+      setTableRows([]);
+      setTableOffset(0);
+      setHasMore(false);
+      loadTablePage(nextFilters, true);
+    },
+  });
 
-  const applyFilters = () => {
-    if (filters.from && filters.to && filters.from > filters.to) {
-      setFilterError('The start date must be on or before the end date.');
-      return;
-    }
-    setFilterError('');
+  const openTable = () => {
+    const emptyFilters = { month: '', from: '', to: '' };
     setTableRows([]);
     setTableOffset(0);
     setHasMore(false);
-    loadTablePage(filters, true);
+    setAppliedFilters(emptyFilters);
+    setFilters(emptyFilters);
+    setFilterError('');
+    setView('table');
+    loadTablePage(emptyFilters, true);
   };
 
   const resetFilters = () => {
-    const emptyFilters = { month: '', from: '', to: '' };
-    setFilters(emptyFilters);
+    setFilters({ month: '', from: '', to: '' });
     setFilterError('');
-    setTableRows([]);
-    setTableOffset(0);
-    setHasMore(false);
-    loadTablePage(emptyFilters, true);
   };
 
   const monthChoices = monthOptions();
@@ -660,9 +693,6 @@ export default function AdminSiteDeliverables() {
               />
             </label>
             <div className="asd-filter-actions">
-              <button type="button" className="asd-primary-button" onClick={applyFilters} disabled={tableLoading}>
-                Apply filters
-              </button>
               <button type="button" className="asd-secondary-button" onClick={resetFilters} disabled={tableLoading}>
                 Reset
               </button>
@@ -1115,24 +1145,18 @@ export function AdminDprSitePhotos() {
     return () => { cancelled = true; };
   }, [active, selectedSite, appliedFilters, refreshKey]);
 
-  const applyFilters = () => {
-    if (filters.from && filters.to && filters.from > filters.to) {
-      setFilterError('The start date must be on or before the end date.');
-      return;
-    }
-    const bounds = dateBounds(filters);
-    if (bounds.from && bounds.to && bounds.from > bounds.to) {
-      setFilterError('The selected date range does not overlap the selected month.');
-      return;
-    }
-    setFilterError('');
-    setAppliedFilters({ ...filters });
-  };
+  // Filters auto-apply — the gallery reloads through the appliedFilters effect.
+  useAutoAppliedFilters(filters, {
+    onError: setFilterError,
+    onApply: (nextFilters) => {
+      setAppliedFilters((current) => (
+        sameDeliverableFilters(current, nextFilters) ? current : { ...nextFilters }
+      ));
+    },
+  });
 
   const resetFilters = () => {
-    const emptyFilters = { month: '', from: '', to: '' };
-    setFilters(emptyFilters);
-    setAppliedFilters(emptyFilters);
+    setFilters({ month: '', from: '', to: '' });
     setFilterError('');
   };
 
@@ -1221,9 +1245,6 @@ export function AdminDprSitePhotos() {
             />
           </label>
           <div className="asd-filter-actions">
-            <button type="button" className="asd-primary-button" onClick={applyFilters} disabled={loading}>
-              Apply filters
-            </button>
             <button type="button" className="asd-secondary-button" onClick={resetFilters} disabled={loading}>
               Reset
             </button>
@@ -1397,25 +1418,19 @@ export function AdminSiteDrawings() {
     return () => { cancelled = true; };
   }, [active, selectedSite, refreshKey]);
 
-  const applyFilters = () => {
-    if (filters.from && filters.to && filters.from > filters.to) {
-      setFilterError('The start date must be on or before the end date.');
-      return;
-    }
-    const bounds = dateBounds(filters);
-    if (bounds.from && bounds.to && bounds.from > bounds.to) {
-      setFilterError('The selected date range does not overlap the selected month.');
-      return;
-    }
-    setFilterError('');
-    setAppliedFilters({ ...filters });
-    setVisibleCount(10);
-  };
+  // Filters auto-apply; a fresh filter choice collapses the list back to page one.
+  useAutoAppliedFilters(filters, {
+    onError: setFilterError,
+    onApply: (nextFilters) => {
+      setAppliedFilters((current) => (
+        sameDeliverableFilters(current, nextFilters) ? current : { ...nextFilters }
+      ));
+      setVisibleCount(10);
+    },
+  });
 
   const resetFilters = () => {
-    const emptyFilters = { month: '', from: '', to: '', category: '' };
-    setFilters(emptyFilters);
-    setAppliedFilters(emptyFilters);
+    setFilters({ month: '', from: '', to: '', category: '' });
     setFilterError('');
     setVisibleCount(10);
   };
@@ -1493,9 +1508,6 @@ export function AdminSiteDrawings() {
             </select>
           </label>
           <div className="asd-filter-actions">
-            <button type="button" className="asd-primary-button" onClick={applyFilters} disabled={loading}>
-              Apply filters
-            </button>
             <button type="button" className="asd-secondary-button" onClick={resetFilters} disabled={loading}>
               Reset
             </button>
@@ -1670,25 +1682,19 @@ export function AdminSiteDeliverableFolderType() {
     return () => { cancelled = true; };
   }, [active, selectedSite, folderType.id, folderType.name, refreshKey]);
 
-  const applyFilters = () => {
-    if (filters.from && filters.to && filters.from > filters.to) {
-      setFilterError('The start date must be on or before the end date.');
-      return;
-    }
-    const bounds = dateBounds(filters);
-    if (bounds.from && bounds.to && bounds.from > bounds.to) {
-      setFilterError('The selected date range does not overlap the selected month.');
-      return;
-    }
-    setFilterError('');
-    setAppliedFilters({ ...filters });
-    setVisibleCount(10);
-  };
+  // Filters auto-apply; a fresh filter choice collapses the list back to page one.
+  useAutoAppliedFilters(filters, {
+    onError: setFilterError,
+    onApply: (nextFilters) => {
+      setAppliedFilters((current) => (
+        sameDeliverableFilters(current, nextFilters) ? current : { ...nextFilters }
+      ));
+      setVisibleCount(10);
+    },
+  });
 
   const resetFilters = () => {
-    const emptyFilters = { month: '', from: '', to: '' };
-    setFilters(emptyFilters);
-    setAppliedFilters(emptyFilters);
+    setFilters({ month: '', from: '', to: '' });
     setFilterError('');
     setVisibleCount(10);
   };
@@ -1745,9 +1751,6 @@ export function AdminSiteDeliverableFolderType() {
             />
           </label>
           <div className="asd-filter-actions">
-            <button type="button" className="asd-primary-button" onClick={applyFilters} disabled={loading}>
-              Apply filters
-            </button>
             <button type="button" className="asd-secondary-button" onClick={resetFilters} disabled={loading}>
               Reset
             </button>

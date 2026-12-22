@@ -892,6 +892,83 @@
   to   { transform: rotate(4deg); }
 }
 
+/* ── Penguin resting on All-delegated-tasks filter panel — special user only ── */
+.xmas-filter-penguin-wrap {
+  display: none; /* hidden unless christmas-office */
+}
+
+.christmas-office .xmas-filter-penguin-wrap {
+  display: block;
+  position: absolute;
+  /* centered on the filter panel, shifted down so paws overlap the bar */
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% - 14px);
+  pointer-events: auto;
+  cursor: default;
+  z-index: 100;
+}
+
+.xmas-filter-penguin {
+  display: block;
+  height: 58px;
+  width: auto;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 2px 8px rgba(0,0,0,.22));
+  transform-origin: bottom center;
+  transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1),
+              filter 0.4s ease;
+  position: relative;
+  z-index: 2;
+}
+
+/* Woohoo image — hidden by default, pops up on hover */
+.xmas-filter-penguin-bubble {
+  position: absolute;
+  /* above the penguin */
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%) scale(0);
+  transform-origin: bottom center;
+  pointer-events: none;
+  opacity: 0;
+  /* above topbar (z-index 20) */
+  z-index: 200;
+  width: 130px;
+  height: auto;
+  display: block;
+  transition:
+    transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1),
+    opacity 0.22s ease;
+}
+
+/* Hover: expand penguin + pop woohoo image small → big */
+.xmas-filter-penguin-wrap:hover .xmas-filter-penguin {
+  transform: scale(1.06);
+  filter: drop-shadow(0 4px 10px rgba(0,0,0,.24));
+}
+
+.xmas-filter-penguin-wrap:hover .xmas-filter-penguin-bubble {
+  animation: xmas-wohoo-puff 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) 0.05s both;
+}
+
+@keyframes xmas-wohoo-puff {
+  0%   { transform: translateX(-50%) scale(0.2); opacity: 0; }
+  60%  { transform: translateX(-50%) scale(1.1); opacity: 1; }
+  100% { transform: translateX(-50%) scale(1); opacity: 1; }
+}
+
+@media (max-width: 600px) {
+  .xmas-filter-penguin {
+    height: 44px;
+  }
+  .xmas-filter-penguin-bubble {
+    width: 92px;
+  }
+}
+
 @media (max-width: 600px) {
   .christmas-office .topbar .xmas-topbar-candy,
   .christmas-mdo .app-navbar .xmas-topbar-candy,
@@ -1091,6 +1168,20 @@
   pointer-events: none;
   text-shadow: 0 0 5px #7dd3fc;
   animation: christmas-sparkle-path 1.25s ease-out both;
+}
+
+.christmas-butterfly-sparkle {
+  color: #e879f9;
+  font-size: 12px;
+  text-shadow: 0 0 5px #fbcfe8, 0 0 9px rgba(192, 132, 252, .75);
+  animation: christmas-butterfly-flight 1.4s ease-out both;
+}
+
+@keyframes christmas-butterfly-flight {
+  0% { opacity: 0; transform: translate(0, 8px) scale(.55) rotate(-15deg); }
+  20% { opacity: 1; transform: translate(5px, -4px) scale(1) rotate(12deg); }
+  55% { opacity: 1; transform: translate(20px, -18px) scale(.9) rotate(-12deg); }
+  100% { opacity: 0; transform: translate(38px, -32px) scale(1.05) rotate(10deg); }
 }
 
 .christmas-mdo table thead th {
@@ -2043,4 +2134,236 @@ html[data-theme="dark"]:has(.christmas-site) body {
 
 [data-theme="dark"] .christmas-site .christmas-snow-ground stop:last-of-type {
   stop-color: #132c43;
+}
+
+/* ════════════════════════════════════════════════════════════
+   Unicorn — after the Christmas tree (special user only)
+   ════════════════════════════════════════════════════════════ */
+.christmas-img-unicorn-wrap {
+  position: absolute;
+  bottom: 3px;
+  left: 155px;        /* right of the tree */
+  height: 92px;
+  width: max-content;
+  display: none;
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 2;
+}
+
+.christmas-img-unicorn {
+  display: block;
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  width: auto;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: auto;
+  filter: drop-shadow(0 4px 10px rgba(140,70,200,.18));
+}
+
+.christmas-img-unicorn-wrap:focus-visible {
+  outline: 2px solid #8b5cf6;
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+
+.xmas-special-user .christmas-img-unicorn-wrap {
+  display: block;
+}
+
+.xmas-unicorn-rainbow {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  bottom: 54px;
+  width: 170px;
+  height: 125px;
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: xur-rise 1.6s ease-out both;
+}
+
+.xmas-unicorn-rainbow svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.xmas-unicorn-rainbow path {
+  fill: none;
+  stroke-width: 8;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  filter: drop-shadow(0 0 2px rgba(255,255,255,.9));
+  animation: xur-draw 0.65s ease-out forwards;
+}
+
+.xur-sparkle {
+  position: absolute;
+  color: #facc15;
+  font-size: 15px;
+  line-height: 1;
+  text-shadow: 0 0 5px #fff, 0 0 10px #facc15;
+  animation: xur-twinkle 0.8s ease-in-out infinite alternate;
+}
+
+.xur-sparkle-one { left: 12%; top: 54%; }
+.xur-sparkle-two { left: 30%; top: 19%; animation-delay: 0.2s; }
+.xur-sparkle-three { right: 28%; top: 12%; animation-delay: 0.35s; }
+.xur-sparkle-four { right: 8%; top: 49%; animation-delay: 0.1s; }
+
+@keyframes xur-rise {
+  0% { opacity: 0; transform: translate(-50%, 12px) scale(.82); }
+  15%, 78% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -8px) scale(1.04); }
+}
+
+@keyframes xur-draw {
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes xur-twinkle {
+  from { opacity: .35; transform: scale(.75); }
+  to { opacity: 1; transform: scale(1.15); }
+}
+
+/* ════════════════════════════════════════════════════════════
+   Scene penguin — in front of snowman, right side
+   ════════════════════════════════════════════════════════════ */
+.christmas-img-scene-penguin-wrap {
+  position: absolute;
+  bottom: 3px;
+  right: 160px;       /* in front of the snowman */
+  display: none;
+  align-items: flex-end;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.xmas-special-user .christmas-img-scene-penguin-wrap {
+  display: flex;
+}
+
+.christmas-img-scene-penguin {
+  height: 92px;
+  width: auto;
+  object-fit: contain;
+  user-select: none;
+  filter: drop-shadow(0 4px 12px rgba(30,60,90,.22));
+  transition: transform 0.25s cubic-bezier(0.34,1.56,0.64,1);
+  position: relative;
+  z-index: 2;
+}
+
+.christmas-img-scene-penguin-wrap:hover .christmas-img-scene-penguin {
+  transform: scale(1.04) translateY(-2px);
+}
+
+/* Golden sparkles around the scene penguin */
+.xsp-sparkle {
+  position: absolute;
+  pointer-events: none;
+  color: #f9d71c;
+  font-size: 14px;
+  text-shadow: 0 0 6px #f97316, 0 0 12px #fbbf24;
+  animation: xsp-float 2.4s ease-in-out infinite alternate;
+  z-index: 3;
+}
+
+.xsp-s1 { bottom: 86px; left: 4px;  font-size: 13px; animation-delay: 0s;    }
+.xsp-s2 { bottom: 100px; left: 26px; font-size: 10px; animation-delay: -0.5s; }
+.xsp-s3 { bottom: 90px; right: 6px; font-size: 12px; animation-delay: -1.1s; }
+.xsp-s4 { bottom: 108px; left: 50%;  font-size: 11px; animation-delay: -1.7s; transform: translateX(-50%); }
+.xsp-s5 { bottom: 78px; right: 20px; font-size: 10px; animation-delay: -0.9s; }
+
+@keyframes xsp-float {
+  from { transform: translateY(0) scale(1);   opacity: 0.7; }
+  to   { transform: translateY(-6px) scale(1.2); opacity: 1;   }
+}
+
+@media (max-width: 700px) {
+  .christmas-img-scene-penguin { height: 52px; }
+  .christmas-img-unicorn-wrap { height: 52px; left: 86px; }
+  .xmas-unicorn-rainbow {
+    bottom: 38px;
+    width: 140px;
+    height: 102px;
+  }
+  .xur-sparkle { font-size: 12px; }
+  .christmas-img-scene-penguin-wrap { right: 90px; }
+  .xsp-sparkle { font-size: 9px; }
+  .xsp-s4 { bottom: 64px; }
+}
+/* ════════════════════════════════════════════════════════════
+   Penguin daily message popup — speech bubble near scene penguin
+   ════════════════════════════════════════════════════════════ */
+#xmas-penguin-msg-popup {
+  position: fixed;
+  right: 60px;
+  bottom: 110px;
+  z-index: 10500;
+  pointer-events: auto;
+  animation: xpm-appear 0.18s ease-out both;
+}
+
+#xmas-penguin-msg-popup.xpm-out {
+  animation: xpm-fade-out 0.2s ease both;
+}
+
+@keyframes xpm-appear {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes xpm-fade-out {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; }
+}
+
+.xpm-bubble {
+  position: relative;
+  width: min(250px, calc(100vw - 32px));
+  cursor: pointer;
+  user-select: none;
+}
+
+.xpm-cloud-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.xpm-cloud-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.xpm-text {
+  position: absolute;
+  top: 10px;
+  left: 18px;
+  right: 18px;
+  bottom: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: #252525;
+  line-height: 1.35;
+  pointer-events: none;
+  font-family: Arial, sans-serif;
+}
+
+@media (max-width: 700px) {
+  #xmas-penguin-msg-popup {
+    right: 8px;
+    bottom: 68px;
+  }
+  .xpm-bubble { width: min(220px, calc(100vw - 24px)); }
+  .xpm-text { font-size: 0.7rem; }
 }

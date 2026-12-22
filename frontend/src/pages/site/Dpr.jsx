@@ -4817,7 +4817,6 @@ function DprForm({ user }) {
     }
     const d = draftInfo.payload || {};
     setReportType(d.reportType || "morning");
-    if (d.date) setDate(d.date);
     setSummary(d.summary || "");
     setManpower(d.manpower || []);
     setEquipment(d.equipment || []);

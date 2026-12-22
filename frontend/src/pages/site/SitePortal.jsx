@@ -2183,7 +2183,7 @@ const [hoveredNavKey, setHoveredNavKey] = useState(null);
     const named = await fromMaybe("site_leaves", (q) =>
       q
         .select(
-          "id, site_name, level_approver_user_name, level_approved, head_approver_user_name, head_approved",
+          "id, user_name, site_name, level_approver_user_name, level_approved, head_approver_user_name, head_approved",
         )
         .or(
           `level_approver_user_name.eq.${u.user_name},head_approver_user_name.eq.${u.user_name}`,
@@ -2194,7 +2194,7 @@ const [hoveredNavKey, setHoveredNavKey] = useState(null);
       bySite = await fromMaybe("site_leaves", (q) =>
         q
           .select(
-            "id, site_name, level_approver_user_name, level_approved, head_approver_user_name, head_approved",
+            "id, user_name, site_name, level_approver_user_name, level_approved, head_approver_user_name, head_approved",
           )
           .in("site_name", sites.siteNames)
       );

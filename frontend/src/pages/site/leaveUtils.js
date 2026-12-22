@@ -259,7 +259,7 @@ async function fetchPersonById(supabase, id) {
   return { id: u.id, username: u.username, name: u.full_name, role: u.designation };
 }
 
-/** projects.site_incharge_id = Head, coordinator_id = Co-ordinator, team_leader_id = fallback Head. */
+/** projects.site_incharge_id = Head, coordinator_id = Co-ordinator, team_leader_id = Site Engineer. */
 export async function getSiteProjectStaff(supabase, site) {
   const want = String(site || "").trim().toLowerCase();
   if (!want) return { head: null, coordinator: null, siteEngineer: null, parentSiteName: null };
@@ -278,7 +278,7 @@ export async function getSiteProjectStaff(supabase, site) {
     ? (rows || []).find((p) => p.id === project.parent_site_id)?.name || null
     : null;
   return {
-    head: incharge || siteEngineer,
+    head: incharge,
     coordinator,
     siteEngineer,
     parentSiteName,
@@ -302,18 +302,14 @@ export async function resolveApprovalChain(supabase, site, applicantRole, applic
   const effectiveRank = applicantRank >= 0 ? applicantRank : 1;
   // Do not infer "Head" from a designation alone. Auto-approval is only valid
   // when the project explicitly identifies this person as the site Head.
-  const applicantIsHead =
-    staff.head?.username === applicantUsername ||
-    staff.siteEngineer?.username === applicantUsername;
+  const applicantIsHead = staff.head?.username === applicantUsername;
   const applicantIsCoord =
     staff.coordinator?.username === applicantUsername || effectiveRank === 3;
 
   const head =
     staff.head && staff.head.username !== applicantUsername
       ? asApprover(staff.head, "Head")
-      : staff.siteEngineer && staff.siteEngineer.username !== applicantUsername
-        ? asApprover(staff.siteEngineer, "Head")
-        : null;
+      : null;
 
   if (applicantIsHead) {
     return { levelApprover: null, headApprover: null, autoApproved: false, requiresLevel: false, parentSiteName };
@@ -384,7 +380,9 @@ export async function fetchManagedSites(supabase, user) {
 export function leaveRolesForUser(leave, user, managed) {
   const uname = user?.user_name;
   const key = String(leave?.site_name || "").trim().toLowerCase();
-  if (!uname) return { asHead: false, asLevel: false };
+  if (!uname || sameId(leave?.user_name, uname)) {
+    return { asHead: false, asLevel: false };
+  }
   const namedLevel = leave.level_approver_user_name;
   return {
     asHead: leave.head_approver_user_name === uname || !!managed?.headSites?.has(key),

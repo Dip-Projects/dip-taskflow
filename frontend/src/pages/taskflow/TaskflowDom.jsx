@@ -744,7 +744,9 @@ export default function TaskflowDom() {
                       <tr>
                         <th className="col-sr">Sr No</th>
                         <th className="th-col-details">Task details</th>
+                        <th className="th-col-date">Assigned at</th>
                         <th className="th-col-date">Due / overdue time</th>
+                        <th className="th-col-date">Completed on</th>
                         <th className="th-col-hrs">Hrs to complete</th>
                         <th className="th-col-assigned">Assigned to</th>
                         <th className="th-col-voice">Voice note</th>
@@ -2965,22 +2967,22 @@ export default function TaskflowDom() {
             </div>
             <div className="field-grid">
               <div className="field">
-                <label htmlFor="site-incharge">Head name <span className="req">*</span></label>
-                <select id="site-incharge" required><option value="">Select head name</option></select>
+                <label htmlFor="site-incharge">Site engineer <span className="req">*</span></label>
+                <select id="site-incharge" required><option value="">Select site engineer</option></select>
               </div>
               <div className="field">
-                <label htmlFor="site-coordinator">Co-ordinator <span className="req">*</span></label>
-                <select id="site-coordinator" required><option value="">Select coordinator</option></select>
+                <label htmlFor="site-engineer">Head name <span className="req">*</span></label>
+                <select id="site-engineer" required><option value="">Select head name</option></select>
               </div>
             </div>
             <div className="field-grid">
               <div className="field">
-                <label htmlFor="site-engineer">Site engineer <span className="req">*</span></label>
-                <select id="site-engineer" required><option value="">Select site engineer</option></select>
+                <label htmlFor="site-coordinator">Co-ordinator</label>
+                <select id="site-coordinator"><option value="">Select coordinator</option></select>
               </div>
               <div className="field">
-                <label htmlFor="site-back-office-responsible">Back office responsible person <span className="req">*</span></label>
-                <select id="site-back-office-responsible" required><option value="">Select responsible person</option></select>
+                <label htmlFor="site-back-office-responsible">Back office responsible person</label>
+                <select id="site-back-office-responsible"><option value="">Select responsible person</option></select>
               </div>
             </div>
             <div className="field-grid">

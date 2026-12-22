@@ -143,8 +143,10 @@ router.patch('/:id', async (req, res) => {
         site_name: assignment.site_name,
         contacts: await contactsFromPeopleIds(assignment),
       })));
-      if (contactsBySite.some(({ contacts }) => !contacts.head_name || !contacts.incharge_name || !contacts.pc_name)) {
-        return res.status(400).json({ error: 'Selected Head, Coordinator and PC must be valid employees' });
+      if (contactsBySite.some(({ contacts }) =>
+        (contacts.head_id && !contacts.head_name) || !contacts.incharge_name || !contacts.pc_name
+      )) {
+        return res.status(400).json({ error: 'Selected Head and PC must be valid employees' });
       }
       const { data: updated, error } = await supabase
         .from('users')
@@ -202,8 +204,8 @@ router.patch('/:id', async (req, res) => {
     const site = data.site_name;
     const touchingPeople = head_id !== undefined || coordinator_id !== undefined || pc_id !== undefined;
     if (touchingPeople) {
-      if (!head_id || !coordinator_id || !pc_id) {
-        return res.status(400).json({ error: 'Please select Head, Coordinator and PC' });
+      if (!coordinator_id || !pc_id) {
+        return res.status(400).json({ error: 'Please select Head and PC' });
       }
       const contacts = await contactsFromPeopleIds({ head_id, coordinator_id, pc_id });
       await upsertSiteContacts(site, data.full_name, contacts);

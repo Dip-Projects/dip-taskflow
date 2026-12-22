@@ -114,8 +114,8 @@ function normalizeClientSites({ sites, site_name, head_id, coordinator_id, pc_id
   if (!normalized.length || normalized.some((site) => !site.site_name)) {
     fail('Please select the project / site');
   }
-  if (normalized.some((site) => !site.head_id || !site.coordinator_id || !site.pc_id)) {
-    fail('Please select Head, Coordinator and PC for every site');
+  if (normalized.some((site) => !site.coordinator_id || !site.pc_id)) {
+    fail('Please select Head and PC for every site');
   }
   const siteKeys = normalized.map((site) => site.site_name.toLowerCase());
   if (new Set(siteKeys).size !== siteKeys.length) {
@@ -147,8 +147,10 @@ async function createClientAccount({
     site_name: assignment.site_name,
     contacts: await contactsFromPeopleIds(assignment),
   })));
-  if (contactsBySite.some(({ contacts }) => !contacts.head_name || !contacts.incharge_name || !contacts.pc_name)) {
-    const error = new Error('Selected Head, Coordinator and PC must be valid employees');
+  if (contactsBySite.some(({ contacts }) =>
+    (contacts.head_id && !contacts.head_name) || !contacts.incharge_name || !contacts.pc_name
+  )) {
+    const error = new Error('Selected Head and PC must be valid employees');
     error.statusCode = 400;
     throw error;
   }

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import './ChristmasTheme.css';
 import xmasTree from '../assets/xmas-tree.png';
 import xmasSnowman from '../assets/xmas-snowman.png';
@@ -9,6 +9,94 @@ import xmasSock from '../assets/xmas-sock.png';
 import xmasLetter from '../assets/xmas-letter.png';
 import xmasSanta from '../assets/xmas-santa.png';
 import xmasCandy from '../assets/xmas-candy.png';
+import xmasPenguin from '../assets/xmas-penguin.png';
+import xmasWoohoo from '../assets/xmas-woohoo.png';
+import xmasScenePenguin from '../assets/xmas-scene-penguin.png';
+import xmasUnicorn from '../assets/xmas-unicorn.png';
+
+/** The one special user who gets a penguin in their topbar. */
+const PENGUIN_USER_ID = 'c5969237-d550-48c4-8056-9ff0732cbbba';
+
+/** Daily surprise messages — keyed by MM-DD (Dec 22 to Dec 31). */
+const PENGUIN_DAILY_MESSAGES = {
+  '12-22': '🐧 Stay cool like a penguin, even when deadlines start melting! 😂',
+  '12-23': '🦄 Sprinkle a little magic on your work today. Make something amazing happen! ✨',
+  '12-24': '🎅 Santa is getting ready! Hope your pending tasks are ready too! 😂🎁',
+  '12-25': '🎄 Merry Christmas! May your day be filled with joy, laughter, gifts and a little Christmas magic! ❤️',
+  '12-26': '🐧 Waddle through your problems. Don\'t let little things steal your happiness!',
+  '12-27': '🦄 Believe in yourself! A little sparkle can make an ordinary day magical!',
+  '12-28': '☕ Coffee, confidence and a little Christmas magic. That\'s your recipe for today!',
+  '12-29': '🎁 You deserve a little treat today. Consider this message your virtual chocolate!',
+  '12-30': '⭐ Another year, countless lessons and so many little victories. Keep shining!',
+  '12-31': '🎆 Penguins say stay cool, Unicorns say keep sparkling! Wishing you a New Year full of happiness, success and magical moments! ❤️✨',
+};
+
+function getTodayMessageKey() {
+  const now = new Date();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `${mm}-${dd}`;
+}
+
+function showScenePenguinMessage() {
+  if (document.getElementById('xmas-penguin-msg-popup')) return;
+  const key = getTodayMessageKey();
+  const text = PENGUIN_DAILY_MESSAGES[key] || '🐧 Keep waddling forward — you\'re doing amazing! ✨';
+
+  const overlay = document.createElement('div');
+  overlay.id = 'xmas-penguin-msg-popup';
+  overlay.innerHTML = `
+    <div class="xpm-bubble" role="dialog" aria-label="Daily penguin message">
+      <div class="xpm-cloud-wrap" aria-hidden="true">
+        <svg class="xpm-cloud-svg" viewBox="0 0 320 180" xmlns="http://www.w3.org/2000/svg">
+          <path
+            d="M48 10 C25 10 10 26 10 49 C10 84 14 112 31 130 C39 138 48 140 62 140 C57 164 62 174 68 177 L91 143 C137 140 233 140 276 122 C301 111 311 87 310 57 C309 25 292 11 267 8 C200 2 110 7 48 10Z"
+            fill="#fff"
+            stroke="#333"
+            strokeWidth="4"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </div>
+      <p class="xpm-text">${text}</p>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  // Fade out after 5s
+  window.setTimeout(() => {
+    overlay.classList.add('xpm-out');
+    window.setTimeout(() => overlay.remove(), 600);
+  }, 5200);
+  overlay.addEventListener('click', () => {
+    overlay.classList.add('xpm-out');
+    window.setTimeout(() => overlay.remove(), 600);
+  });
+}
+
+function showUnicornRainbow(unicorn) {
+  unicorn.querySelector('.xmas-unicorn-rainbow')?.remove();
+
+  const effect = document.createElement('div');
+  effect.className = 'xmas-unicorn-rainbow';
+  effect.setAttribute('aria-hidden', 'true');
+  effect.innerHTML = `
+    <svg viewBox="0 0 180 130" xmlns="http://www.w3.org/2000/svg">
+      <path d="M12 118 A78 78 0 0 1 168 118" pathLength="1" stroke="#ef4444"/>
+      <path d="M22 118 A68 68 0 0 1 158 118" pathLength="1" stroke="#f97316"/>
+      <path d="M32 118 A58 58 0 0 1 148 118" pathLength="1" stroke="#facc15"/>
+      <path d="M42 118 A48 48 0 0 1 138 118" pathLength="1" stroke="#22c55e"/>
+      <path d="M52 118 A38 38 0 0 1 128 118" pathLength="1" stroke="#38bdf8"/>
+      <path d="M62 118 A28 28 0 0 1 118 118" pathLength="1" stroke="#a855f7"/>
+    </svg>
+    <span class="xur-sparkle xur-sparkle-one">✦</span>
+    <span class="xur-sparkle xur-sparkle-two">✧</span>
+    <span class="xur-sparkle xur-sparkle-three">✦</span>
+    <span class="xur-sparkle xur-sparkle-four">✧</span>
+  `;
+  unicorn.appendChild(effect);
+  window.setTimeout(() => effect.remove(), 1700);
+}
 
 /** Inject a cap <img> above every table wrapper that doesn't already have one.
  *  Covers all Christmas portals. Skips FMS and related views. */
@@ -115,6 +203,8 @@ function showXmasVerifiedPopup() {
 }
 
 export default function ChristmasDecor() {
+  const scenePenguinRef = useRef(null);
+
   useEffect(() => {
     // CSS variables for pseudo-elements
     document.documentElement.style.setProperty('--xmas-cap-url',   `url(${xmasCap})`);
@@ -125,6 +215,31 @@ export default function ChristmasDecor() {
     window.__xmasGiftsUrl = xmasGifts;
     window.__showXmasVerifyPopup  = showXmasVerifyPopup;
     window.__showXmasVerifiedPopup = showXmasVerifiedPopup;
+
+    // ── Scene penguin click — only for special user ──
+    const handleScenePenguinClick = () => {
+      let currentUserId = null;
+      try {
+        const stored = localStorage.getItem('tf_user') || localStorage.getItem('user');
+        currentUserId = stored ? JSON.parse(stored)?.id : null;
+      } catch { /* ignore */ }
+      if (currentUserId !== PENGUIN_USER_ID) return;
+      showScenePenguinMessage();
+    };
+    if (scenePenguinRef.current) {
+      scenePenguinRef.current.addEventListener('click', handleScenePenguinClick);
+    }
+
+    // ── Mark special user so penguin+unicorn CSS shows in the scene ──
+    let specialUserClass = false;
+    try {
+      const stored = localStorage.getItem('tf_user') || localStorage.getItem('user');
+      const uid = stored ? JSON.parse(stored)?.id : null;
+      if (uid === PENGUIN_USER_ID) {
+        document.body.classList.add('xmas-special-user');
+        specialUserClass = true;
+      }
+    } catch { /* ignore */ }
 
     // ── Inject falling snowflakes into ALL portal navbars ──
     const addFlakesToBar = (bar) => {
@@ -172,6 +287,48 @@ export default function ChristmasDecor() {
     };
     injectCandy();
 
+    // ── Inject penguin above the My-tasks filter panel — special user only ──
+    const injectFilterPenguin = () => {
+      let currentUserId = null;
+      try {
+        const stored = localStorage.getItem('tf_user') || localStorage.getItem('user');
+        currentUserId = stored ? JSON.parse(stored)?.id : null;
+      } catch { /* ignore */ }
+      if (currentUserId !== PENGUIN_USER_ID) return;
+
+      // Find #view-my regardless of whether it is hidden right now
+      const viewMy = document.getElementById('view-my');
+      if (!viewMy || viewMy.querySelector('.xmas-filter-penguin-wrap')) return;
+      const filterPanel = viewMy.querySelector('#myTasksFilterPanel');
+      if (!filterPanel) return;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'xmas-filter-penguin-wrap';
+      wrap.setAttribute('aria-hidden', 'true');
+
+      const img = document.createElement('img');
+      img.src = xmasPenguin;
+      img.alt = '';
+      img.draggable = false;
+      img.className = 'xmas-filter-penguin';
+
+      const bubble = document.createElement('img');
+      bubble.src = xmasWoohoo;
+      bubble.alt = 'Woohoo!!!';
+      bubble.className = 'xmas-filter-penguin-bubble';
+
+      wrap.appendChild(bubble);
+      wrap.appendChild(img);
+      // Insert INSIDE the filter panel, anchored to its right edge
+      filterPanel.style.position = 'relative';
+      filterPanel.appendChild(wrap);
+    };
+    injectFilterPenguin();
+
+    // Also inject when user navigates to My tasks
+    const onViewAllOpen = () => injectFilterPenguin();
+    window.addEventListener('tf-view-my-open', onViewAllOpen);
+
     // ── Cap injection: poll briefly to catch tables that render after mount ──
     // No MutationObserver — avoids layout thrashing on dashboard render
     injectCaps(xmasCap);
@@ -182,7 +339,12 @@ export default function ChristmasDecor() {
     ];
 
     // Re-inject when user navigates to a new view (custom event from mountTaskflowApp)
-    const onViewChange = () => window.setTimeout(() => injectCaps(xmasCap), 200);
+    const onViewChange = () => {
+      window.setTimeout(() => {
+        injectCaps(xmasCap);
+        injectFilterPenguin();
+      }, 200);
+    };
     window.addEventListener('tf-view-changed', onViewChange);
     document.addEventListener('click', onViewChange);
 
@@ -196,8 +358,10 @@ export default function ChristmasDecor() {
       if (!target) return;
       if (event.type === 'pointerover' && event.relatedTarget instanceof Node && target.contains(event.relatedTarget)) return;
       const sparkle = document.createElement('span');
-      sparkle.className = 'christmas-sparkle';
-      sparkle.textContent = '❄';
+      sparkle.className = specialUserClass
+        ? 'christmas-sparkle christmas-butterfly-sparkle'
+        : 'christmas-sparkle';
+      sparkle.textContent = specialUserClass ? '🦋' : '❄';
       sparkle.style.left = `${event.clientX}px`;
       sparkle.style.top = `${event.clientY}px`;
       document.body.appendChild(sparkle);
@@ -210,9 +374,18 @@ export default function ChristmasDecor() {
       capTimers.forEach((t) => window.clearTimeout(t));
       window.removeEventListener('tf-view-changed', onViewChange);
       document.removeEventListener('click', onViewChange);
+      window.removeEventListener('tf-view-my-open', onViewAllOpen);
+      if (scenePenguinRef.current) {
+        scenePenguinRef.current.removeEventListener('click', handleScenePenguinClick);
+      }
+      document.getElementById('xmas-penguin-msg-popup')?.remove();
+      if (specialUserClass) document.body.classList.remove('xmas-special-user');
       document.querySelectorAll('.xmas-cap-badge').forEach((el) => el.remove());
       document.querySelectorAll('.christmas-topbar-flakes').forEach((el) => el.remove());
       document.querySelectorAll('.xmas-topbar-candy').forEach((el) => el.remove());
+      document.querySelectorAll('.xmas-topbar-penguin').forEach((el) => el.remove());
+      document.querySelectorAll('.xmas-topbar-penguin-gap').forEach((el) => el.remove());
+      document.querySelectorAll('.xmas-filter-penguin-wrap').forEach((el) => el.remove());
       document.removeEventListener('pointerover', addSparkle);
       document.removeEventListener('pointerdown', addSparkle);
       document.querySelectorAll('.christmas-sparkle').forEach((sparkle) => sparkle.remove());
@@ -230,8 +403,8 @@ export default function ChristmasDecor() {
   }, []);
 
   return (
-    <div className="christmas-scene" aria-hidden="true">
-      <svg className="christmas-snow-ground" viewBox="0 0 1000 120" preserveAspectRatio="none">
+    <div className="christmas-scene">
+      <svg className="christmas-snow-ground" viewBox="0 0 1000 120" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient id="christmasSnow" x1="0" x2="0" y1="0" y2="1">
             <stop offset="0" stopColor="#fff" />
@@ -243,6 +416,44 @@ export default function ChristmasDecor() {
         <path d="M0 100 Q160 80 330 97 T670 92 T1000 95 V120 H0Z" fill="url(#christmasSnow)" />
       </svg>
       <img className="christmas-img-tree"    src={xmasTree}    alt="" draggable="false" />
+      <div
+        className="christmas-img-unicorn-wrap"
+        role="button"
+        tabIndex={0}
+        aria-label="Show a sparkling rainbow"
+        onClick={(event) => showUnicornRainbow(event.currentTarget)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            showUnicornRainbow(event.currentTarget);
+          }
+        }}
+      >
+        <img className="christmas-img-unicorn" src={xmasUnicorn} alt="" draggable="false" />
+      </div>
+      <div className="christmas-img-scene-penguin-wrap">
+        <span className="xsp-sparkle xsp-s1" aria-hidden="true">✦</span>
+        <span className="xsp-sparkle xsp-s2" aria-hidden="true">★</span>
+        <span className="xsp-sparkle xsp-s3" aria-hidden="true">✦</span>
+        <span className="xsp-sparkle xsp-s4" aria-hidden="true">⭐</span>
+        <span className="xsp-sparkle xsp-s5" aria-hidden="true">✦</span>
+        <img
+          ref={scenePenguinRef}
+          className="christmas-img-scene-penguin"
+          src={xmasScenePenguin}
+          alt=""
+          aria-label="Show a daily penguin message"
+          draggable="false"
+          role="button"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              event.currentTarget.click();
+            }
+          }}
+        />
+      </div>
       <img className="christmas-img-snowman" src={xmasSnowman} alt="" draggable="false" />
     </div>
   );

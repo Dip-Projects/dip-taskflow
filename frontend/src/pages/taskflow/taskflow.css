@@ -1571,8 +1571,9 @@ body.sidebar-open {
   width: 15%;
 }
 
-/* All delegated tasks table: Sr No, Task details, Planned date, Hrs,
-   Assigned to, Voice note, Attachment, Priority, Status, Actions (10 cols) */
+/* All delegated tasks table: Sr No, Task details, Assigned at, Due,
+   Completed on, Hrs, Assigned to, Voice note, Attachment, Priority,
+   Status, Actions (12 cols) */
 #allTasksTable th:nth-child(1),
 #allTasksTable td:nth-child(1) {
   width: 4%;
@@ -1580,48 +1581,58 @@ body.sidebar-open {
 
 #allTasksTable th:nth-child(2),
 #allTasksTable td:nth-child(2) {
-  width: 22%;
+  width: 20%;
 }
 
 #allTasksTable th:nth-child(3),
 #allTasksTable td:nth-child(3) {
-  width: 10%;
+  width: 8%;
 }
 
 #allTasksTable th:nth-child(4),
 #allTasksTable td:nth-child(4) {
-  width: 7%;
-  text-align: center;
+  width: 8%;
 }
 
 #allTasksTable th:nth-child(5),
 #allTasksTable td:nth-child(5) {
-  width: 10%;
+  width: 8%;
 }
 
 #allTasksTable th:nth-child(6),
 #allTasksTable td:nth-child(6) {
   width: 6%;
+  text-align: center;
 }
 
 #allTasksTable th:nth-child(7),
 #allTasksTable td:nth-child(7) {
-  width: 6%;
+  width: 9%;
 }
 
 #allTasksTable th:nth-child(8),
 #allTasksTable td:nth-child(8) {
-  width: 7%;
+  width: 5%;
 }
 
 #allTasksTable th:nth-child(9),
 #allTasksTable td:nth-child(9) {
-  width: 12%;
+  width: 5%;
 }
 
 #allTasksTable th:nth-child(10),
 #allTasksTable td:nth-child(10) {
-  width: 16%;
+  width: 6%;
+}
+
+#allTasksTable th:nth-child(11),
+#allTasksTable td:nth-child(11) {
+  width: 11%;
+}
+
+#allTasksTable th:nth-child(12),
+#allTasksTable td:nth-child(12) {
+  width: 10%;
 }
 
 /* Empty / loading rows: fill remaining viewport and sit dead-center */

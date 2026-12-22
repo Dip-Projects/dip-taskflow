@@ -30,6 +30,17 @@ test('preserves the legacy single-site account creation payload', () => {
   }]);
 });
 
+test('allows an omitted co-ordinator while requiring the remaining assignments', () => {
+  assert.deepEqual(normalizeClientSites({
+    sites: [{ site_name: 'North Site', coordinator_id: 'head-1', pc_id: 'pc-1' }],
+  }), [{
+    site_name: 'North Site',
+    head_id: undefined,
+    coordinator_id: 'head-1',
+    pc_id: 'pc-1',
+  }]);
+});
+
 test('rejects duplicate or incomplete site assignments as bad input', () => {
   assert.throws(() => normalizeClientSites({
     sites: [
@@ -38,8 +49,8 @@ test('rejects duplicate or incomplete site assignments as bad input', () => {
     ],
   }), { statusCode: 400, message: 'Each site can only be assigned once to this client' });
   assert.throws(() => normalizeClientSites({
-    sites: [{ site_name: 'North Site', head_id: 'h1', coordinator_id: 'c1' }],
-  }), { statusCode: 400, message: 'Please select Head, Coordinator and PC for every site' });
+    sites: [{ site_name: 'North Site', head_id: 'h1', pc_id: 'p1' }],
+  }), { statusCode: 400, message: 'Please select Head and PC for every site' });
   assert.throws(() => normalizeClientSites({ sites: [] }), {
     statusCode: 400,
     message: 'Please select the project / site',

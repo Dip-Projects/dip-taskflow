@@ -2604,8 +2604,11 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       if (viewKey === 'add') loadMasterData();
       if (viewKey === 'taskbank') loadTaskBank();
       if (viewKey === 'all') loadAllTasks();
+      if (viewKey === 'my') {
+        loadMyTasks();
+        window.dispatchEvent(new CustomEvent('tf-view-my-open'));
+      }
       if (viewKey === 'overdue') loadOverdueTasks();
-      if (viewKey === 'my') loadMyTasks();
       if (viewKey === 'employees') loadEmployees();
       if (viewKey === 'hierarchy') loadHierarchy();
       if (viewKey === 'sites') loadSites();
@@ -2783,9 +2786,9 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         syncFilterEmployeeDropdown();
         syncOverdueEmployeeDropdown();
         syncRecurringEmployeeDropdown();
-        fillSelect(els.siteEngineer, siteEngineerOptions(employees), { placeholder: 'Select site engineer', labelKey: 'full_name' });
+        fillSelect(els.siteEngineer, siteInchargeOptions(employees), { placeholder: 'Select head name', labelKey: 'full_name' });
         fillSelect(els.siteCoordinator, siteCoordinatorOptions(employees), { placeholder: 'Select coordinator', labelKey: 'full_name' });
-        fillSelect(els.siteIncharge, siteInchargeOptions(employees), { placeholder: 'Select head name', labelKey: 'full_name' });
+        fillSelect(els.siteIncharge, siteEngineerOptions(employees), { placeholder: 'Select site engineer', labelKey: 'full_name' });
         fillSelect(els.siteBackOfficeResponsible, employees, { placeholder: 'Select responsible person', labelKey: 'full_name' });
         fillSelect(els.siteProjectOfficeHead, employees, { placeholder: 'Select office head', labelKey: 'full_name' });
         fillSitePcDropdown(employees);
@@ -3000,7 +3003,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     async function loadAllTasks({ quiet = false } = {}) {
       const tbody = els.allTasksList;
       if (!quiet) {
-        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">Loading tasks…</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" class="empty-state">Loading tasks…</td></tr>`;
         els.allTasksCards.innerHTML = `<div class="empty-state">Loading tasks…</div>`;
       }
       try {
@@ -3021,11 +3024,14 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         const to = els.filterCreatedTo.value ? new Date(els.filterCreatedTo.value + 'T23:59:59') : null;
         if (from || to) {
           const before = tasks.length;
+          // The range matches a task when ANY of the three date columns falls
+          // inside it: Assigned at, Due (plan in force), or Completed on.
           tasks = tasks.filter((t) => {
-            const d = new Date(t.created_at);
-            if (from && d < from) return false;
-            if (to && d > to) return false;
-            return true;
+            const dates = [taskAssignedAt(t), activePlanDate(t), taskCompletedOn(t)]
+              .filter(Boolean)
+              .map((value) => new Date(value))
+              .filter((d) => !Number.isNaN(d.getTime()));
+            return dates.some((d) => (!from || d >= from) && (!to || d <= to));
           });
           const hidden = before - tasks.length;
           els.dateRangeCount.textContent = `${tasks.length} task${tasks.length !== 1 ? 's' : ''} in range${hidden ? ` · ${hidden} hidden` : ''}`;
@@ -3066,6 +3072,37 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       return `${display}h`;
     }
 
+    /** When the task was assigned (admin "Assigned at" column). */
+    function taskAssignedAt(task) {
+      return task?.assigned_at || task?.created_at || null;
+    }
+
+    /**
+     * When the task actually finished: the verification stamp when verified,
+     * else the employee's submission when the status is already Completed.
+     * Matches the completion date used by the FMS report (verified_at /
+     * verified event), with the submission fallback for unverified finishes.
+     */
+    function taskCompletedOn(task) {
+      const status = String(task?.status || '');
+      const verification = String(task?.verification_status || '');
+      if (task?.verified_at) return task.verified_at;
+      const verifiedEvent = taskEventsOf(task)
+        .filter((event) => event?.action === 'verified' && event.at)
+        .sort((a, b) => new Date(b.at) - new Date(a.at))[0];
+      if (verifiedEvent?.at) return verifiedEvent.at;
+      if (status === 'Completed' || verification === 'Verified') {
+        return task?.sent_for_verification_at || null;
+      }
+      return null;
+    }
+
+    /** Date-only cell for a raw timestamp column (Assigned at / Completed on). */
+    function timestampDateCellHtml(value) {
+      if (!value) return '—';
+      return escapeHtml(fmtDateOnly(value));
+    }
+
     /**
      * Admin plan cell. Shows the date in force now; when a reschedule moved it,
      * the original plan stays underneath so history is never hidden.
@@ -3088,7 +3125,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
     function renderAllTasksTable(tbody, tasks) {
       if (!tasks || tasks.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">${tfIcon('inbox')}No tasks found</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" class="empty-state">${tfIcon('inbox')}No tasks found</td></tr>`;
         return;
       }
       tbody.innerHTML = '';
@@ -3105,10 +3142,20 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         tdDetails.className = 'task-name-cell';
         tdDetails.innerHTML = buildTaskDetailsHtml(task, { showAssignee: true });
 
+        // Assigned at — when the admin delegated the task
+        const tdAssignedAt = document.createElement('td');
+        tdAssignedAt.style.wordBreak = 'break-word';
+        tdAssignedAt.innerHTML = timestampDateCellHtml(taskAssignedAt(task));
+
         // Planned date — current plan, with the original kept visible after a move
         const tdDate = document.createElement('td');
         tdDate.style.wordBreak = 'break-word';
         tdDate.innerHTML = plannedDateCellHtml(task);
+
+        // Completed on — verification stamp, or submission for unverified finishes
+        const tdCompletedOn = document.createElement('td');
+        tdCompletedOn.style.wordBreak = 'break-word';
+        tdCompletedOn.innerHTML = timestampDateCellHtml(taskCompletedOn(task));
 
         // Hrs to complete (original assigned when available)
         const tdHrs = document.createElement('td');
@@ -3171,7 +3218,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         buildPrimaryStatusButtons(task, { showAssignee: true, allowActions: true }).forEach((btn) => tdActions.appendChild(btn));
         tdActions.appendChild(buildCardMenuElement(task, { showAssignee: true }));
 
-        tr.append(tdSr, tdDetails, tdDate, tdHrs, tdAssigned, tdVoice, tdAttach, tdPriority, tdStatus, tdActions);
+        tr.append(tdSr, tdDetails, tdAssignedAt, tdDate, tdCompletedOn, tdHrs, tdAssigned, tdVoice, tdAttach, tdPriority, tdStatus, tdActions);
         tbody.appendChild(tr);
       });
     }
@@ -4674,6 +4721,8 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           ${task.voice_note_url ? `<a class="attachment-link" href="${task.voice_note_url}" target="_blank" rel="noopener">🎤 Voice note</a>` : ''}
         </div>
         ${showAssignee ? `<div class="assigned-line">Assigned to <strong>${escapeHtml(task.assigned_to_user?.full_name ?? '—')}</strong> by ${escapeHtml(task.assigned_by_user?.full_name ?? '—')}</div>` : ''}
+        ${showAssignee ? `<div class="assigned-line">Assigned at <strong>${timestampDateCellHtml(taskAssignedAt(task))}</strong></div>` : ''}
+        ${showAssignee ? `<div class="assigned-line">Completed on <strong>${timestampDateCellHtml(taskCompletedOn(task))}</strong></div>` : ''}
         ${task.status_note ? `<div class="assigned-line">${escapeHtml(task.status_note)}</div>` : ''}
         ${verificationBadgeHtml(task)}
         <div class="task-card-footer">
@@ -9749,14 +9798,14 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
     function fillSitePeopleDropdowns(employees, keep = {}) {
       const emps = employees || state.master.employees || [];
-      fillSelect(els.siteEngineer, siteEngineerOptions(emps, keep.site_engineer_id), {
-        placeholder: 'Select site engineer', labelKey: 'full_name',
+      fillSelect(els.siteEngineer, siteInchargeOptions(emps), {
+        placeholder: 'Select head name', labelKey: 'full_name',
       });
       fillSelect(els.siteCoordinator, siteCoordinatorOptions(emps, keep.coordinator_id), {
         placeholder: 'Select coordinator', labelKey: 'full_name',
       });
-      fillSelect(els.siteIncharge, siteInchargeOptions(emps, keep.site_incharge_id), {
-        placeholder: 'Select head name', labelKey: 'full_name',
+      fillSelect(els.siteIncharge, siteEngineerOptions(emps, keep.site_engineer_id), {
+        placeholder: 'Select site engineer', labelKey: 'full_name',
       });
       fillSelect(els.siteBackOfficeResponsible, emps, {
         placeholder: 'Select responsible person', labelKey: 'full_name',
@@ -9765,9 +9814,9 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         placeholder: 'Select office head', labelKey: 'full_name',
       });
       fillSitePcDropdown(emps, keep.pc_id);
-      if (keep.site_engineer_id && els.siteEngineer) els.siteEngineer.value = keep.site_engineer_id;
+      if (keep.site_incharge_id && els.siteEngineer) els.siteEngineer.value = keep.site_incharge_id;
       if (keep.coordinator_id && els.siteCoordinator) els.siteCoordinator.value = keep.coordinator_id;
-      if (keep.site_incharge_id && els.siteIncharge) els.siteIncharge.value = keep.site_incharge_id;
+      if (keep.site_engineer_id && els.siteIncharge) els.siteIncharge.value = keep.site_engineer_id;
       if (keep.back_office_responsible_id && els.siteBackOfficeResponsible) {
         els.siteBackOfficeResponsible.value = keep.back_office_responsible_id;
       }
@@ -9785,9 +9834,9 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     let siteAssignmentsLoadId = 0;
     let currentSiteFrequencyRow = null;
     const siteAssignmentRoleFields = [
-      { key: 'head', fieldId: 'site-incharge', label: 'Head name' },
+      { key: 'head', fieldId: 'site-engineer', label: 'Head name' },
       { key: 'coordinator', fieldId: 'site-coordinator', label: 'Coordinator' },
-      { key: 'site-engineer', fieldId: 'site-engineer', label: 'Site engineer' },
+      { key: 'site-engineer', fieldId: 'site-incharge', label: 'Site engineer' },
       { key: 'back-office', fieldId: 'site-back-office-responsible', label: 'Back office responsible person' },
       { key: 'office-head', fieldId: 'site-project-office-head', label: 'Office head' },
       { key: 'pc', fieldId: 'site-pc', label: 'PC' },
@@ -10694,10 +10743,10 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         location: document.getElementById('site-location').value.trim(),
         start_date: document.getElementById('site-start').value,
         expected_end_date: document.getElementById('site-end').value || null,
-        site_engineer_id: els.siteEngineer.value,
-        coordinator_id: els.siteCoordinator.value,
-        site_incharge_id: els.siteIncharge.value,
-        back_office_responsible_id: els.siteBackOfficeResponsible.value,
+        site_engineer_id: els.siteIncharge.value,
+        coordinator_id: els.siteCoordinator.value || null,
+        site_incharge_id: els.siteEngineer.value,
+        back_office_responsible_id: els.siteBackOfficeResponsible.value || null,
         project_office_head_id: els.siteProjectOfficeHead.value,
         pc_id: els.sitePc?.value || '',
         description: document.getElementById('site-description').value.trim(),
@@ -10791,11 +10840,11 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         </div>
         <div class="field-grid">
           <div class="field">
-            <label>Head <span class="req">*</span></label>
-            <select class="client-site-head" aria-label="Head for site" required></select>
+            <label>Co-ordinator</label>
+            <select class="client-site-head" aria-label="Head for site"></select>
           </div>
           <div class="field">
-            <label>Coordinator <span class="req">*</span></label>
+            <label>Head <span class="req">*</span></label>
             <select class="client-site-coordinator" aria-label="Coordinator for site" required></select>
           </div>
         </div>
@@ -11026,9 +11075,9 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const selectedSiteNames = sites.map((site) => site.site_name.toLowerCase());
       if (
         !sites.length ||
-        sites.some((site) => !site.site_name || !site.head_id || !site.coordinator_id || !site.pc_id)
+        sites.some((site) => !site.site_name || !site.coordinator_id || !site.pc_id)
       ) {
-        els.clientFormMsg.textContent = 'Select a site, Head, Coordinator and PC for every site.';
+        els.clientFormMsg.textContent = 'Select a site, Head and PC for every site.';
         els.clientFormMsg.hidden = false;
         return;
       }
