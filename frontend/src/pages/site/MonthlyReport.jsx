@@ -104,18 +104,14 @@ export default function MonthlyReport({ user }) {
   async function loadRows() {
     setLoading(true);
     setErr("");
-    const { data, error } = await supabase
-      .from("monthly_reports")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(300);
-    if (error) {
+    try {
+      const data = await api("/storage/monthly-reports");
+      setRows(Array.isArray(data) ? data : []);
+    } catch (error) {
       setErr(error.message.includes("monthly_reports")
         ? "Monthly reports table is missing. Run backend/sql/add_monthly_reports.sql in Supabase."
         : error.message);
       setRows([]);
-    } else {
-      setRows(data || []);
     }
     setLoading(false);
   }
@@ -266,19 +262,19 @@ export default function MonthlyReport({ user }) {
         }
       };
       await Promise.all(Array.from({ length: Math.min(4, files.length) }, worker));
-      const { error } = await supabase.from("monthly_reports").insert({
-        month: Number(month),
-        year: Number(year),
-        project_name: project,
-        site_name: site,
-        submitted_by: user?.user_name || user?.username || null,
-        submitted_by_name: user?.name || user?.full_name || null,
-        folder_path: folderPath,
-        folder_url: firstUrl || null,
-        file_count: files.length,
-        total_bytes: totalBytes,
+      await api("/storage/monthly-reports", {
+        method: "POST",
+        body: {
+          month: Number(month),
+          year: Number(year),
+          project_name: project,
+          site_name: site,
+          folder_path: folderPath,
+          folder_url: firstUrl || null,
+          file_count: files.length,
+          total_bytes: totalBytes,
+        },
       });
-      if (error) throw error;
       setOpen(false);
       setFiles([]);
       setMonth("");

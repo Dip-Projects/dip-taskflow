@@ -1,6 +1,17 @@
 const express = require('express');
 const supabase = require('../lib/supabaseClient');
 const { requireAuth, requireAdmin, requireAdminOrMis } = require('../middleware/auth');
+const { getBudgetPreparationCompletionDate } = require('../lib/budgetPreparationSchedule');
+const {
+  getAfterCompletionMonthInterval,
+  getAfterCompletionOccurrences,
+  getMonthlyOccurrencesInRange,
+  getProjectStartWindowOccurrence,
+  getDayInterval,
+  getWeeklyOccurrencesInRange,
+  isDayIntervalOccurrence,
+  parseWeeklyDayFrequency,
+} = require('../lib/recurringSchedule');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -173,40 +184,51 @@ function shouldFireOn(task, date) {
   const dow = calendarWeekday(date);
   if (freq === 'Daily') return true;
   if (freq === 'Weekly') {
+    if (parseWeeklyDayFrequency(task.frequency_days)) {
+      return getWeeklyOccurrencesInRange(task, date, date).length > 0;
+    }
+    if (getDayInterval(task.frequency_days)) return isDayIntervalOccurrence(task, date);
     const days = (task.frequency_days || '').split(',').map(Number);
     return days.includes(dow);
   }
-  if (freq === 'Monthly') {
-    const raw = String(task.frequency_days || '').trim();
-    const rangeMatch = raw.match(/^(\d{1,2})\s*-\s*(\d{1,2})$/);
-    let from;
-    let to;
-    if (rangeMatch) {
-      from = Number(rangeMatch[1]);
-      to = Number(rangeMatch[2]);
-    } else {
-      const first = Number(String(raw).split(',')[0].trim());
-      from = Number.isFinite(first) && first >= 1 ? first : start.getDate();
-      to = from;
-    }
-    if (!Number.isFinite(from) || from < 1) from = start.getDate();
-    if (!Number.isFinite(to) || to < 1) to = from;
-    if (to < from) {
-      const swap = from;
-      from = to;
-      to = swap;
-    }
-    const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-    const day = date.getDate();
-    return day >= Math.min(from, lastDay) && day <= Math.min(to, lastDay);
-  }
+  if (freq === 'Monthly') return false;
   if (freq === 'Yearly') {
     return date.getDate() === start.getDate() && date.getMonth() === start.getMonth();
   }
   return false;
 }
 
-function fireDatesInRange(task, fromYmd, toYmd) {
+async function fireDatesInRange(task, fromYmd, toYmd, scheduleCache = new Map()) {
+  if (task.frequency === 'After every N months') {
+    if (!getAfterCompletionMonthInterval(task.frequency_days)) {
+      throw new Error(`Recurring task ${task.id} needs a valid month interval`);
+    }
+    const completionDate = await getBudgetPreparationCompletionDate(
+      task.project_id,
+      task.assigned_to,
+      scheduleCache
+    );
+    if (!completionDate) return [];
+    return getAfterCompletionOccurrences(task, completionDate, fromYmd, toYmd);
+  }
+
+  if (task.frequency === 'Weekly' && parseWeeklyDayFrequency(task.frequency_days)) {
+    return getWeeklyOccurrencesInRange(task, fromYmd, toYmd);
+  }
+  if (task.frequency === 'Monthly') {
+    return getMonthlyOccurrencesInRange(task, fromYmd, toYmd, toYmd)
+      .map(({ due_date }) => due_date);
+  }
+  if (task.frequency === 'Within 1.5 month of project start') {
+    const occurrence = getProjectStartWindowOccurrence(task);
+    return occurrence &&
+      occurrence.available_from <= toYmd &&
+      occurrence.due_date >= fromYmd &&
+      occurrence.due_date <= toYmd
+      ? [occurrence.due_date]
+      : [];
+  }
+
   const dates = [];
   let cursor = parseYmd(fromYmd);
   const end = parseYmd(toYmd);
@@ -343,14 +365,15 @@ router.get('/', async (req, res) => {
       const { data: recurring, error: rtErr } = await supabase
         .from('recurring_tasks')
         .select(
-          'id, assigned_to, department_id, frequency, frequency_days, start_date, end_date, is_active, department:departments(id,name)'
+          'id, project_id, assigned_to, department_id, frequency, frequency_days, start_date, end_date, is_active, department:departments(id,name)'
         )
         .eq('is_active', true);
       if (rtErr) throw rtErr;
 
+      const scheduleCache = new Map();
       for (const rt of recurring || []) {
         if (!empIds.has(rt.assigned_to)) continue;
-        const dates = fireDatesInRange(rt, rangeFrom, rangeTo);
+        const dates = await fireDatesInRange(rt, rangeFrom, rangeTo, scheduleCache);
         const insts = await ensureInstances(rt.id, dates);
         insts.forEach((inst) => {
           recurringInstances.push({ ...inst, assigned_to: rt.assigned_to });

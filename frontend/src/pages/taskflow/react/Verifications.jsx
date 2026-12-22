@@ -38,6 +38,39 @@ export default function Verifications() {
     }
   };
 
+  const verificationLeavePause = (task) => {
+    if (!task.verification_started_at) return null;
+    const now = new Date();
+    const events = Array.isArray(task.task_events) ? task.task_events : [];
+    const startedAt = task.verification_started_at;
+    const holds = events.filter((event) =>
+      event?.action === 'verification_leave_hold'
+      && event.at
+      && event.resume_at
+      && (!startedAt || new Date(event.at) >= new Date(startedAt))
+      && new Date(event.at) <= now
+      && now < new Date(event.resume_at)
+    );
+    const hold = holds[holds.length - 1];
+    if (!hold) return null;
+    const cancelled = events.some((event) =>
+      event?.action === 'verification_leave_cancelled'
+      && String(event.leave_id) === String(hold.leave_id)
+      && new Date(event.at) > new Date(hold.at)
+      && new Date(event.at) <= now
+    );
+    if (cancelled) return null;
+    return new Date(hold.resume_at).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+  };
+
   // Verify now needs a mandatory rating + feedback.
   const verify = async (t) => {
     const review = await openVerifyRatingModal({
@@ -69,26 +102,36 @@ export default function Verifications() {
 
   return (
     <div className="tfr-list">
-      {rows.map((t) => (
-        <article key={t.id} className="tfr-card">
-          <div className="tfr-card-top">
-            <span className="tfr-pill mid">{t.verification_status || t.status || 'Pending'}</span>
-            <span className="tfr-meta">Due {t.target_date || '—'}</span>
-          </div>
-          <h3>{t.description || 'Task'}</h3>
-          <p className="tfr-sub">
-            {t.assigned_to_user?.full_name || '—'} · {t.project?.name || '—'}
-          </p>
-          <div className="tfr-actions">
-            <button type="button" disabled={busyId === t.id} onClick={() => act(t.id, 'start-verification')}>
-              Start
-            </button>
-            <button type="button" disabled={busyId === t.id} onClick={() => verify(t)}>
-              Verify
-            </button>
-          </div>
-        </article>
-      ))}
+      {rows.map((t) => {
+        const pausedUntil = verificationLeavePause(t);
+        return (
+          <article key={t.id} className="tfr-card">
+            <div className="tfr-card-top">
+              <span className="tfr-pill mid">{t.verification_status || t.status || 'Pending'}</span>
+              <span className="tfr-meta">Due {t.target_date || '—'}</span>
+            </div>
+            <h3>{t.description || 'Task'}</h3>
+            <p className="tfr-sub">
+              {t.assigned_to_user?.full_name || '—'} · {t.project?.name || '—'}
+            </p>
+            {pausedUntil && (
+              <p className="tfr-sub">
+                Verification timer paused for approved leave until {pausedUntil}; it will resume automatically.
+              </p>
+            )}
+            <div className="tfr-actions">
+              {!(t.verification_started_at || t.verification_started_by) && (
+                <button type="button" disabled={busyId === t.id} onClick={() => act(t.id, 'start-verification')}>
+                  Start
+                </button>
+              )}
+              <button type="button" disabled={busyId === t.id} onClick={() => verify(t)}>
+                Verify
+              </button>
+            </div>
+          </article>
+        );
+      })}
     </div>
   );
 }

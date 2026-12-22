@@ -1,7 +1,11 @@
 const express = require('express');
 const multer  = require('multer');
 const supabase = require('../lib/supabaseClient');
-const { requireAuth, requireAdmin } = require('../middleware/auth');
+const {
+  requireAuth,
+  requireAdmin,
+  requireUserPermission,
+} = require('../middleware/auth');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -14,6 +18,8 @@ const upload = multer({
 
 const SITE_FILES_BUCKET = 'site-files';
 const LEGACY_BUCKET = 'task-files';
+const requireCanUploadFiles = requireUserPermission('can_upload_files');
+const requireCanViewAllFiles = requireUserPermission('can_view_all_files');
 
 function safePathSegment(value) {
   return String(value || '')
@@ -48,6 +54,10 @@ function siteUploadFolder(siteName, folderType, dateValue) {
   return `${site}/${type}/${year}/${month}/${day}`;
 }
 
+function siteDocumentUploadFolder(siteName, folderType, dateValue) {
+  return `site-documents/${siteUploadFolder(siteName, folderType, dateValue)}`;
+}
+
 async function uploadToSiteFiles(file, path) {
   const { error } = await supabase.storage.from(SITE_FILES_BUCKET).upload(path, file.buffer, {
     contentType: file.mimetype || 'application/octet-stream',
@@ -60,7 +70,7 @@ async function uploadToSiteFiles(file, path) {
 
 async function uploadSiteDocumentFile(file, siteName, folderType, uploadDate) {
   const safeName = String(file.originalname || 'file').replace(/[^a-zA-Z0-9_.-]/g, '_');
-  const folder = siteUploadFolder(siteName, folderType, uploadDate);
+  const folder = siteDocumentUploadFolder(siteName, folderType, uploadDate);
   return uploadToSiteFiles(file, `${folder}/${safeName}`);
 }
 
@@ -103,7 +113,7 @@ const DRAWING_SELECT = `
   added_by_user:users!drawings_added_by_fkey ( id, full_name )
 `;
 
-router.get('/folder-types', requireAdmin, async (req, res) => {
+router.get('/folder-types', requireCanUploadFiles, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('site_folder_types')
@@ -141,8 +151,8 @@ router.post('/folder-types', requireAdmin, async (req, res) => {
   }
 });
 
-// ─── List all drawings (admin only) ────────────────────────────────────────────
-router.get('/', requireAdmin, async (req, res) => {
+// ─── List all drawings ─────────────────────────────────────────────────────────
+router.get('/', requireCanViewAllFiles, async (req, res) => {
   try {
     let query = supabase
       .from('drawings')
@@ -161,8 +171,8 @@ router.get('/', requireAdmin, async (req, res) => {
   }
 });
 
-// ─── Add drawing (admin only, multipart) ──────────────────────────────────────
-router.post('/', requireAdmin, upload.array('files', 20), async (req, res) => {
+// ─── Add drawing (multipart) ──────────────────────────────────────────────────
+router.post('/', requireCanUploadFiles, upload.array('files', 20), async (req, res) => {
   try {
     const { project_id, category, sub_cat_1, sub_cat_2, sub_cat_3,
             drawing_date, head_id, revision, remarks } = req.body || {};
@@ -220,7 +230,7 @@ router.post('/', requireAdmin, upload.array('files', 20), async (req, res) => {
   }
 });
 
-router.post('/commit', requireAdmin, async (req, res) => {
+router.post('/commit', requireCanUploadFiles, async (req, res) => {
   try {
     const {
       project_id,
@@ -293,7 +303,7 @@ router.post('/commit', requireAdmin, async (req, res) => {
   }
 });
 
-router.get('/site-documents', requireAdmin, async (req, res) => {
+router.get('/site-documents', requireCanViewAllFiles, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('site_documents')
@@ -307,7 +317,7 @@ router.get('/site-documents', requireAdmin, async (req, res) => {
   }
 });
 
-router.post('/site-documents', requireAdmin, upload.array('files', 20), async (req, res) => {
+router.post('/site-documents', requireCanUploadFiles, upload.array('files', 20), async (req, res) => {
   const siteName = String(req.body?.site_name || '').trim();
   const folderTypeId = String(req.body?.folder_type_id || '').trim();
   const documentDate = String(req.body?.document_date || '').trim();
@@ -362,7 +372,7 @@ router.post('/site-documents', requireAdmin, upload.array('files', 20), async (r
 
 // Files are already in Storage (uploaded by the browser), so only the record is
 // saved here. This avoids the ~4.5 MB request body limit on Vercel.
-router.post('/site-documents/commit', requireAdmin, async (req, res) => {
+router.post('/site-documents/commit', requireCanUploadFiles, async (req, res) => {
   const siteName = String(req.body?.site_name || '').trim();
   const folderTypeId = String(req.body?.folder_type_id || '').trim();
   const documentDate = String(req.body?.document_date || '').trim();
@@ -384,7 +394,7 @@ router.post('/site-documents/commit', requireAdmin, async (req, res) => {
     if (typeError) throw typeError;
     if (!folderType) return res.status(400).json({ error: 'Selected folder type was not found' });
 
-    const prefix = `${siteUploadFolder(siteName, folderType.name, documentDate)}/`;
+    const prefix = `${siteDocumentUploadFolder(siteName, folderType.name, documentDate)}/`;
     const invalid = files.some((file) => {
       const path = String(file?.path || '');
       return !path.startsWith(prefix) || !/^[a-zA-Z0-9_.-]+$/.test(path.slice(prefix.length));

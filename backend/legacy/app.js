@@ -205,7 +205,7 @@ rescheduleModal: document.getElementById('rescheduleModal'),
   siteFormMsg: document.getElementById('siteFormMsg'),
   closeSiteModal: document.getElementById('closeSiteModal'),
   cancelSiteModal: document.getElementById('cancelSiteModal'),
-  siteTeamleader: document.getElementById('site-teamleader'),
+  siteEngineer: document.getElementById('site-engineer'),
   siteCoordinator: document.getElementById('site-coordinator'),
   siteIncharge: document.getElementById('site-incharge'),
 
@@ -806,7 +806,7 @@ async function loadMasterData() {
     fillSelect(els.fTaskType, taskTypes, { placeholder: 'Select task type' });
     fillSelect(els.filterDepartment, departments, { placeholder: 'All departments' });
     fillSelect(els.filterEmployee, employees, { placeholder: 'All employees', labelKey: 'full_name' });
-    fillSelect(els.siteTeamleader, employees, { placeholder: 'Select team leader', labelKey: 'full_name' });
+    fillSelect(els.siteEngineer, employees, { placeholder: 'Select site engineer', labelKey: 'full_name' });
     fillSelect(els.siteCoordinator, employees, { placeholder: 'Select coordinator', labelKey: 'full_name' });
     fillSelect(els.siteIncharge, employees, { placeholder: 'Select site incharge', labelKey: 'full_name' });
     fillRecurringDropdowns();
@@ -828,7 +828,7 @@ async function refreshEmployeeDropdowns() {
     state.master.employees = employees;
     fillSelect(els.fEmployee, employees, { placeholder: 'Select employee', labelKey: 'full_name' });
     fillSelect(els.filterEmployee, employees, { placeholder: 'All employees', labelKey: 'full_name' });
-    fillSelect(els.siteTeamleader, employees, { placeholder: 'Select team leader', labelKey: 'full_name' });
+    fillSelect(els.siteEngineer, employees, { placeholder: 'Select site engineer', labelKey: 'full_name' });
     fillSelect(els.siteCoordinator, employees, { placeholder: 'Select coordinator', labelKey: 'full_name' });
     fillSelect(els.siteIncharge, employees, { placeholder: 'Select site incharge', labelKey: 'full_name' });
     fillSelect(recEls.employee(), employees, { placeholder: 'Select Employee', labelKey: 'full_name' });
@@ -3412,7 +3412,7 @@ function renderSitesTable(sites) {
       <td>${escapeHtml(site.location ?? '—')}</td>
       <td>${escapeHtml(site.project_type ?? '—')}</td>
       <td><span class="pill pill-Pending">${escapeHtml(site.status)}</span></td>
-      <td>${escapeHtml(site.team_leader?.full_name ?? '—')}</td>
+      <td>${escapeHtml(site.site_incharge?.full_name ?? '—')}</td>
       <td class="row-actions"></td>
     `;
     const actionsCell = tr.children[6];
@@ -3444,7 +3444,7 @@ els.siteForm.addEventListener('submit', async (e) => {
     location:          document.getElementById('site-location').value.trim(),
     start_date:        document.getElementById('site-start').value,
     expected_end_date: document.getElementById('site-end').value || null,
-    team_leader_id:    els.siteTeamleader.value,
+    site_engineer_id:  els.siteEngineer.value,
     coordinator_id:    els.siteCoordinator.value,
     site_incharge_id:  els.siteIncharge.value,
     description:       document.getElementById('site-description').value.trim()

@@ -2,7 +2,13 @@ const { elapsedWorkingHours } = require('./workingHours');
 const { fmsUpdationDueAt } = require('./fmsUpdationPlan');
 const { fmsInitialEmployeeDeadline, fmsOverdueOrEarlyHours } = require('./fmsSummaryMetrics');
 const { fmsVerificationDueAt } = require('./fmsVerificationPlan');
-const { employeeDueDate, verificationAllowedHours } = require('./taskOverdue');
+const {
+  employeeDueDate,
+  verificationAllowedHours,
+  verificationWorkDueDate,
+  verificationOverdueWorkingHours,
+  isVerificationOnLeave,
+} = require('./taskOverdue');
 
 function roundHoursToMinute(hours) {
   return Math.round(Number(hours) * 60) / 60;
@@ -149,14 +155,25 @@ function fmsTaskHistorySteps(task, now = new Date()) {
     const allowedHours = verificationStart?.allowed_hours
       ?? task.verification_allowed_hours
       ?? null;
+    const startedAt = verificationStart?.at || task.verification_started_at || null;
+    const planned = verificationWorkDueDate({
+      ...task,
+      verification_started_at: startedAt,
+      verification_allowed_hours: allowedHours,
+    }, new Date(event.at));
+    const verifierOverdueHours = verificationOverdueWorkingHours({
+      ...task,
+      verification_started_at: startedAt,
+      verification_allowed_hours: allowedHours,
+    }, new Date(event.at));
+    const step = fmsOfficeStep(planned, event.at, true, now);
+    if (verifierOverdueHours > 1 / 60) {
+      step.status = 'Delayed';
+      step.delayHrs = roundHoursToMinute(verifierOverdueHours);
+    }
     steps[key] = {
-      ...fmsVerificationDueStep(
-        verificationStart?.at || task.verification_started_at || null,
-        event.at,
-        allowedHours,
-        outcome || event.note || null,
-        now
-      ),
+      ...step,
+      note: outcome || event.note || null,
       actor: task.verifier?.full_name || null,
     };
   };
@@ -328,14 +345,22 @@ function fmsTaskHistorySteps(task, now = new Date()) {
         ? { at: task.verification_started_at, allowed_hours: task.verification_allowed_hours }
         : null
     );
+    const startedAt = activeStart?.at || null;
+    const planned = isVerificationOnLeave(task, now)
+      ? null
+      : verificationWorkDueDate({
+        ...task,
+        verification_started_at: startedAt,
+        verification_allowed_hours: activeStart?.allowed_hours ?? null,
+      }, now);
+    const step = fmsOfficeStep(planned, null, true, now);
+    const verifierOverdueHours = verificationOverdueWorkingHours(task, now);
+    if (verifierOverdueHours > 1 / 60 && !isVerificationOnLeave(task, now)) {
+      step.status = 'Overdue';
+      step.delayHrs = roundHoursToMinute(verifierOverdueHours);
+    }
     steps[verificationStepKey()] = {
-      ...fmsVerificationDueStep(
-        activeStart?.at || null,
-        null,
-        activeStart?.allowed_hours ?? null,
-        null,
-        now
-      ),
+      ...step,
       actor: task.verifier?.full_name || null,
     };
   }

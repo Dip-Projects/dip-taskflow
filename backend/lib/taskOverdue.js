@@ -17,6 +17,11 @@
  *   verification_started_at; 2 working hours only for legacy rows without a value.
  */
 const { addWorkingHours, elapsedWorkingHours } = require('./workingHours');
+const {
+  verificationDueAfterLeave,
+  verificationLeaveOverdueAt,
+  isVerificationOnLeave,
+} = require('./verificationLeaveTimers');
 
 const VERIFICATION_SLA_HOURS = 2;
 
@@ -74,10 +79,11 @@ function verificationAllowedHours(t) {
   return h && h > 0 ? h : VERIFICATION_SLA_HOURS;
 }
 
-function verificationWorkDueDate(t) {
+function verificationWorkDueDate(t, now = new Date()) {
   const started = toDate(t?.verification_started_at);
   if (!started) return null;
-  return addWorkingHours(started, verificationAllowedHours(t));
+  const due = addWorkingHours(started, verificationAllowedHours(t));
+  return verificationDueAfterLeave(t, due, now);
 }
 
 /** @deprecated alias — botData and legacy callers */
@@ -87,13 +93,16 @@ function verificationDueAt(t) {
 
 function isVerificationOverdue(t, now = new Date()) {
   if (String(t?.verification_status || '') !== 'Pending Verification') return false;
-  const due = verificationWorkDueDate(t);
-  if (!due) return false;
-  return now > due;
+  return verificationOverdueWorkingHours(t, now) > 0;
 }
 
 function verificationOverdueWorkingHours(t, now = new Date()) {
-  const due = verificationWorkDueDate(t);
+  const started = toDate(t?.verification_started_at);
+  if (!started) return 0;
+  const baseDue = addWorkingHours(started, verificationAllowedHours(t));
+  const pausedOverdue = verificationLeaveOverdueAt(t, baseDue, now);
+  if (pausedOverdue != null) return Math.max(0, Math.round(pausedOverdue * 10) / 10);
+  const due = verificationDueAfterLeave(t, baseDue, now);
   if (!due || now <= due) return 0;
   return Math.max(0, Math.round(elapsedWorkingHours(due, now) * 10) / 10);
 }
@@ -555,6 +564,7 @@ module.exports = {
   SAME_DAY_MAX_HOURS,
   isFinishedTask,
   isVerificationOverdue,
+  isVerificationOnLeave,
   verificationWorkDueDate,
   verificationDueAt,
   verificationOverdueWorkingHours,

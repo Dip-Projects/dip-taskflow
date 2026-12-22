@@ -26,7 +26,10 @@ const {
   originalPlanDate,
   fmtDuration,
   verificationWorkDueDate,
+  verificationOverdueWorkingHours,
+  isVerificationOnLeave,
 } = require('./taskOverdue');
+const { verificationLeaveIntervals } = require('./verificationLeaveTimers');
 
 function fmtDelayStamp(iso) {
   if (!iso) return null;
@@ -343,21 +346,26 @@ function buildDelayReportRows(tasks, opts = {}) {
         verifyStatus = 'Pending';
       } else {
         verifyStartedLabel = fmtDelayStamp(verifyStartedAt) || '—';
-        const vDue = verificationWorkDueDate({
+        const verificationTask = {
+          ...t,
           verification_started_at: verifyStartedAt,
           verification_allowed_hours: t.verification_allowed_hours,
-        });
+        };
+        const vDue = verificationWorkDueDate(
+          verificationTask,
+          verifiedAt ? new Date(verifiedAt) : now
+        );
         if (vDue) verifyDueLabel = fmtDelayStamp(vDue) || '—';
 
         if (verifiedAt) {
           verifiedLabel = fmtDelayStamp(verifiedAt) || '—';
           if (vDue) {
             const doneAt = new Date(verifiedAt);
-            const delayHrs = elapsedWorkingHours(vDue, doneAt);
             const earlyHrs = elapsedWorkingHours(doneAt, vDue);
-            if (doneAt - vDue > 60 * 1000) {
+            const verifierOverdueHours = verificationOverdueWorkingHours(verificationTask, doneAt);
+            if (verifierOverdueHours > 1 / 60) {
               verifyStatus = 'Delayed';
-              verifyDelayLabel = formatWorkingDuration(delayHrs);
+              verifyDelayLabel = formatWorkingDuration(verifierOverdueHours);
             } else {
               verifyStatus = 'On Time';
               verifyDelayLabel = earlyHrs < 1 / 60 ? 'on time' : `${formatWorkingDuration(earlyHrs)} early`;
@@ -368,10 +376,18 @@ function buildDelayReportRows(tasks, opts = {}) {
           }
         } else {
           verifiedLabel = 'Pending verify';
-          if (vDue) {
-            if (now - vDue > 60 * 1000) {
+          if (isVerificationOnLeave(verificationTask, now)) {
+            const resumeAt = verificationLeaveIntervals(verificationTask, verifyStartedAt)
+              .find((interval) => interval.heldAt <= now && now < interval.resumeAt)?.resumeAt;
+            verifyStatus = 'On Hold';
+            verifyDelayLabel = resumeAt
+              ? `Paused for approved leave until ${fmtDelayStamp(resumeAt)}`
+              : 'Paused for approved leave';
+          } else if (vDue) {
+            const verifierOverdueHours = verificationOverdueWorkingHours(verificationTask, now);
+            if (verifierOverdueHours > 1 / 60) {
               verifyStatus = 'Overdue';
-              verifyDelayLabel = formatWorkingDuration(elapsedWorkingHours(vDue, now));
+              verifyDelayLabel = formatWorkingDuration(verifierOverdueHours);
             } else {
               verifyStatus = 'In progress';
               const allowedHours = verificationAllowedHours(t);

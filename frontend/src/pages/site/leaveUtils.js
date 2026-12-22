@@ -262,14 +262,14 @@ async function fetchPersonById(supabase, id) {
 /** projects.site_incharge_id = Head, coordinator_id = Co-ordinator, team_leader_id = fallback Head. */
 export async function getSiteProjectStaff(supabase, site) {
   const want = String(site || "").trim().toLowerCase();
-  if (!want) return { head: null, coordinator: null, teamLeader: null, parentSiteName: null };
+  if (!want) return { head: null, coordinator: null, siteEngineer: null, parentSiteName: null };
   const { data: rows } = await supabase
     .from("projects")
     .select("id, name, parent_site_id, team_leader_id, coordinator_id, site_incharge_id")
     .neq("is_active", false);
   const project = (rows || []).find((p) => String(p.name || "").trim().toLowerCase() === want) || null;
-  if (!project) return { head: null, coordinator: null, teamLeader: null, parentSiteName: null };
-  const [teamLeader, coordinator, incharge] = await Promise.all([
+  if (!project) return { head: null, coordinator: null, siteEngineer: null, parentSiteName: null };
+  const [siteEngineer, coordinator, incharge] = await Promise.all([
     fetchPersonById(supabase, project.team_leader_id),
     fetchPersonById(supabase, project.coordinator_id),
     fetchPersonById(supabase, project.site_incharge_id),
@@ -278,9 +278,9 @@ export async function getSiteProjectStaff(supabase, site) {
     ? (rows || []).find((p) => p.id === project.parent_site_id)?.name || null
     : null;
   return {
-    head: incharge || teamLeader,
+    head: incharge || siteEngineer,
     coordinator,
-    teamLeader,
+    siteEngineer,
     parentSiteName,
   };
 }
@@ -304,15 +304,15 @@ export async function resolveApprovalChain(supabase, site, applicantRole, applic
   // when the project explicitly identifies this person as the site Head.
   const applicantIsHead =
     staff.head?.username === applicantUsername ||
-    staff.teamLeader?.username === applicantUsername;
+    staff.siteEngineer?.username === applicantUsername;
   const applicantIsCoord =
     staff.coordinator?.username === applicantUsername || effectiveRank === 3;
 
   const head =
     staff.head && staff.head.username !== applicantUsername
       ? asApprover(staff.head, "Head")
-      : staff.teamLeader && staff.teamLeader.username !== applicantUsername
-        ? asApprover(staff.teamLeader, "Head")
+      : staff.siteEngineer && staff.siteEngineer.username !== applicantUsername
+        ? asApprover(staff.siteEngineer, "Head")
         : null;
 
   if (applicantIsHead) {

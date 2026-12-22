@@ -13,11 +13,19 @@
   background: #2a1f18;
   color: #f5ebe0;
   flex-shrink: 0;
-  z-index: 30;
-  position: sticky;
+  z-index: 10000;
+  position: fixed;
   top: 0;
+  left: 0;
+  right: 0;
   border-bottom: 1px solid #5a4638;
   min-height: 28px;
+}
+.tf-shell > .tf-surface-bar {
+  position: sticky;
+  top: 0;
+  left: auto;
+  right: auto;
 }
 .tf-surface-label {
   font-size: 0.58rem;

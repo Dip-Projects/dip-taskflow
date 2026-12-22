@@ -11,11 +11,14 @@ import xmasSanta from '../assets/xmas-santa.png';
 import xmasCandy from '../assets/xmas-candy.png';
 
 /** Inject a cap <img> above every table wrapper that doesn't already have one.
- *  Skips FMS and emp-report-2 views entirely. */
+ *  Covers all Christmas portals. Skips FMS and related views. */
 function injectCaps(capSrc) {
   document.querySelectorAll(
     '.christmas-office .table-card, .christmas-office .table-scroll, ' +
-    '.christmas-mdo .table-card, .christmas-mdo .table-scroll'
+    '.christmas-mdo .table-card, .christmas-mdo .table-scroll, ' +
+    '.christmas-site .table-card, .christmas-site .table-scroll, ' +
+    '.christmas-hr .table-card, .christmas-hr .table-scroll, ' +
+    '.christmas-client .table-card, .christmas-client .table-scroll'
   ).forEach((container) => {
     if (!container.querySelector('table')) return;
     if (container.querySelector('.xmas-cap-badge')) return;
@@ -38,7 +41,7 @@ function injectCaps(capSrc) {
 /** Show a 4-second Christmas verification celebration popup. */
 function showXmasVerifyPopup() {
   // Only run on Christmas portals
-  if (!document.querySelector('.christmas-office, .christmas-mdo')) return;
+  if (!document.querySelector('.christmas-office, .christmas-mdo, .christmas-site, .christmas-client, .christmas-hr')) return;
   // Don't stack
   if (document.getElementById('xmas-verify-popup')) return;
 
@@ -77,7 +80,7 @@ function showXmasVerifyPopup() {
 
 /** Show a 4-second Task Verified Christmas celebration popup. */
 function showXmasVerifiedPopup() {
-  if (!document.querySelector('.christmas-office, .christmas-mdo')) return;
+  if (!document.querySelector('.christmas-office, .christmas-mdo, .christmas-site, .christmas-client, .christmas-hr')) return;
   if (document.getElementById('xmas-verified-popup')) return;
 
   const symbols = ['★','❄','❅','✦','✶','☆','🎀','★','❄','✦'];
@@ -123,7 +126,7 @@ export default function ChristmasDecor() {
     window.__showXmasVerifyPopup  = showXmasVerifyPopup;
     window.__showXmasVerifiedPopup = showXmasVerifiedPopup;
 
-    // ── Inject falling snowflakes into topbar ──
+    // ── Inject falling snowflakes into ALL portal navbars ──
     const addFlakesToBar = (bar) => {
       if (!bar || bar.querySelector('.christmas-topbar-flakes')) return;
       const wrap = document.createElement('div');
@@ -136,20 +139,36 @@ export default function ChristmasDecor() {
       }
       bar.appendChild(wrap);
     };
-    addFlakesToBar(document.querySelector('.christmas-office .topbar'));
-    addFlakesToBar(document.querySelector('.christmas-mdo .app-navbar'));
+    [
+      '.christmas-office .topbar',
+      '.christmas-mdo .app-navbar',
+      '.christmas-site .app-navbar',
+      '.christmas-hr .app-navbar',
+      '.christmas-client .app-navbar',
+    ].forEach((sel) => addFlakesToBar(document.querySelector(sel)));
 
-    // ── Inject candy cane after "DIP Projects" brand ──
+    // ── Inject candy cane after brand in ALL portals ──
     const injectCandy = () => {
-      const brand = document.querySelector('.christmas-office .topbar-brand, .christmas-mdo .topbar-brand');
-      if (!brand || brand.parentElement.querySelector('.xmas-topbar-candy')) return;
-      const img = document.createElement('img');
-      img.src = xmasCandy;
-      img.alt = '';
-      img.draggable = false;
-      img.className = 'xmas-topbar-candy';
-      img.setAttribute('aria-hidden', 'true');
-      brand.insertAdjacentElement('afterend', img);
+      const brandSelectors = [
+        { root: '.christmas-office',  brand: '.topbar-brand',       container: '.topbar' },
+        { root: '.christmas-mdo',     brand: '.navbar-brand-text',  container: '.app-navbar' },
+        { root: '.christmas-site',    brand: '.navbar-brand-text',  container: '.app-navbar' },
+        { root: '.christmas-hr',      brand: '.navbar-brand-text',  container: '.app-navbar' },
+        { root: '.christmas-client',  brand: '.navbar-brand-text',  container: '.app-navbar' },
+      ];
+      brandSelectors.forEach(({ root, brand, container }) => {
+        const bar = document.querySelector(`${root} ${container}`);
+        if (!bar || bar.querySelector('.xmas-topbar-candy')) return;
+        const brandEl = bar.querySelector(brand);
+        if (!brandEl) return;
+        const img = document.createElement('img');
+        img.src = xmasCandy;
+        img.alt = '';
+        img.draggable = false;
+        img.className = 'xmas-topbar-candy';
+        img.setAttribute('aria-hidden', 'true');
+        brandEl.insertAdjacentElement('afterend', img);
+      });
     };
     injectCandy();
 
@@ -168,7 +187,9 @@ export default function ChristmasDecor() {
     document.addEventListener('click', onViewChange);
 
     // ── Hover sparkle ──
-    const selector = '.christmas-office .nav-btn, .christmas-office button, .christmas-office a, .christmas-mdo button, .christmas-mdo a';
+    const selector = '.christmas-office .nav-btn, .christmas-office button, .christmas-office a, ' +
+      '.christmas-mdo button, .christmas-mdo a, .christmas-site button, .christmas-site a, ' +
+      '.christmas-client button, .christmas-client a, .christmas-hr button, .christmas-hr a';
     const addSparkle = (event) => {
       if (!(event.target instanceof Element)) return;
       const target = event.target.closest(selector);

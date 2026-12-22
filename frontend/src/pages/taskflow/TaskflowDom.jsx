@@ -1,5 +1,5 @@
    /* Auto-converted from backend/legacy/index.html — keep element IDs for mountTaskflowApp bridge */
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import MonthlyReport from '../site/MonthlyReport';
 import SiteReport from '../site/Sitereport';
 import MyReports from '../site/MyReports';
@@ -55,6 +55,9 @@ function restoreSidebarDom() {
 
 export default function TaskflowDom() {
   const [botLetter, setBotLetter] = useState('');
+  const [topbarMenuOpen, setTopbarMenuOpen] = useState(false);
+  const topbarToolsRef = useRef(null);
+  const topbarMoreRef = useRef(null);
 
   useEffect(() => {
     const onLetter = (e) => {
@@ -64,6 +67,29 @@ export default function TaskflowDom() {
     window.addEventListener('dip-bot-letter', onLetter);
     return () => window.removeEventListener('dip-bot-letter', onLetter);
   }, []);
+
+  useEffect(() => {
+    if (!topbarMenuOpen) return undefined;
+
+    const closeOnOutsideClick = (event) => {
+      if (topbarToolsRef.current && !topbarToolsRef.current.contains(event.target)) {
+        setTopbarMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') {
+        setTopbarMenuOpen(false);
+        topbarMoreRef.current?.focus();
+      }
+    };
+
+    document.addEventListener('pointerdown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [topbarMenuOpen]);
 
   useLayoutEffect(() => {
     restoreSidebarDom();
@@ -96,24 +122,42 @@ export default function TaskflowDom() {
               </div>
               <span className="topbar-tagline">Quality + Quantity to be delivered on time every time</span>
             </div>
-            <div className="topbar-quick" id="topbarQuick">
-              <button type="button" id="topCalBtn" className="topbar-chip topbar-chip--cal" hidden title="My calendar" aria-label="My calendar">
-                <svg viewBox="0 0 24 24" aria-hidden="true" className="topbar-chip-icon"><rect x="3" y="4.5" width="18" height="16.5" rx="2" /><path d="M3 9.5h18M8 2.5v4M16 2.5v4" /></svg>
-                <span className="topbar-chip-label">Calendar</span>
+            <div className={`topbar-tools${topbarMenuOpen ? ' is-open' : ''}`} ref={topbarToolsRef}>
+              <button
+                ref={topbarMoreRef}
+                type="button"
+                id="topbarMoreBtn"
+                className="topbar-more"
+                aria-label="More options"
+                aria-controls="topbarQuick"
+                aria-expanded={topbarMenuOpen}
+                onClick={() => setTopbarMenuOpen((open) => !open)}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.5" />
+                  <circle cx="12" cy="12" r="1.5" />
+                  <circle cx="19" cy="12" r="1.5" />
+                </svg>
               </button>
-              <button type="button" id="topMomBtn" className="topbar-chip topbar-chip--mom" title="Meeting minutes" aria-label="Meeting minutes">
-                <svg viewBox="0 0 24 24" aria-hidden="true" className="topbar-chip-icon"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></svg>
-                <span className="topbar-chip-label">Meetings</span>
-              </button>
-              <button type="button" id="topChatBtn" className="topbar-chip topbar-chip--chat" title="Team chat" aria-label="Team chat">
-                <svg viewBox="0 0 24 24" aria-hidden="true" className="topbar-chip-icon"><path d="M21 12a8.5 8.5 0 0 1-12.2 7.6L3 21l1.4-5.3A8.5 8.5 0 1 1 21 12z" /></svg>
-                <span className="topbar-chip-label">Chat</span>
-                <span id="topChatBadge" className="topbar-chip-badge" hidden></span>
-              </button>
-              <button type="button" id="topDipBotBtn" className="topbar-chip topbar-chip--bot topbar-chip--dipbot" hidden title="DIP Bot" aria-label="DIP Bot">
-                <svg viewBox="0 0 24 24" aria-hidden="true" className="topbar-chip-icon"><rect x="4" y="7" width="16" height="12" rx="3" /><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6" /></svg>
-                <span className="topbar-chip-label">DIP Bot</span>
-              </button>
+              <div className="topbar-quick" id="topbarQuick" onClick={() => setTopbarMenuOpen(false)}>
+                <button type="button" id="topCalBtn" className="topbar-chip topbar-chip--cal" hidden title="My calendar" aria-label="My calendar">
+                  <svg viewBox="0 0 24 24" aria-hidden="true" className="topbar-chip-icon"><rect x="3" y="4.5" width="18" height="16.5" rx="2" /><path d="M3 9.5h18M8 2.5v4M16 2.5v4" /></svg>
+                  <span className="topbar-chip-label">Calendar</span>
+                </button>
+                <button type="button" id="topMomBtn" className="topbar-chip topbar-chip--mom" title="Meeting minutes" aria-label="Meeting minutes">
+                  <svg viewBox="0 0 24 24" aria-hidden="true" className="topbar-chip-icon"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></svg>
+                  <span className="topbar-chip-label">Meetings</span>
+                </button>
+                <button type="button" id="topChatBtn" className="topbar-chip topbar-chip--chat" title="Team chat" aria-label="Team chat">
+                  <svg viewBox="0 0 24 24" aria-hidden="true" className="topbar-chip-icon"><path d="M21 12a8.5 8.5 0 0 1-12.2 7.6L3 21l1.4-5.3A8.5 8.5 0 1 1 21 12z" /></svg>
+                  <span className="topbar-chip-label">Chat</span>
+                  <span id="topChatBadge" className="topbar-chip-badge" hidden></span>
+                </button>
+                <button type="button" id="topDipBotBtn" className="topbar-chip topbar-chip--bot topbar-chip--dipbot" hidden title="DIP Bot" aria-label="DIP Bot">
+                  <svg viewBox="0 0 24 24" aria-hidden="true" className="topbar-chip-icon"><rect x="4" y="7" width="16" height="12" rx="3" /><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6" /></svg>
+                  <span className="topbar-chip-label">DIP Bot</span>
+                </button>
+              </div>
             </div>
             <button id="logoutBtn" className="logout-btn" aria-label="Log out" title="Log out">
               <svg viewBox="0 0 24 24" aria-hidden="true" className="logout-icon"><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 0 12h-3" /></svg>
@@ -223,9 +267,9 @@ export default function TaskflowDom() {
                   <section className="tf-dash-card tf-dash-hours" hidden={true}>
                     <div className="tf-dash-card-head">
                       <h3>Work time by project</h3>
-                      <span className="tf-dash-chip" id="dbProjectHoursMeta">Completed tasks</span>
+                      <span className="tf-dash-chip" id="dbProjectHoursMeta">Tasks in range</span>
                     </div>
-                    <p className="tf-dash-hours-note">Time from employee acceptance to task submission/completion, counted during office hours and excluding recorded holds.</p>
+                    <p className="tf-dash-hours-note">Lists tasks assigned in the selected range and counts accepted office time that overlaps it. Unaccepted tasks show 0 h; recorded holds are excluded.</p>
                     <div id="dbProjectHours" className="tf-dash-hours-list">
                       <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w60" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
                       <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w75" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
@@ -616,6 +660,10 @@ export default function TaskflowDom() {
                     <select id="filter-department"><option value="">All departments</option></select>
                   </div>
                   <div className="filter-field">
+                    <label className="filter-label">Site name</label>
+                    <select id="filter-site"><option value="">All sites</option></select>
+                  </div>
+                  <div className="filter-field">
                     <label className="filter-label">Employee</label>
                     <select id="filter-employee"><option value="">All employees</option></select>
                   </div>
@@ -653,6 +701,10 @@ export default function TaskflowDom() {
                   <div className="filter-field">
                     <label className="filter-label">Department</label>
                     <select id="filter-department-m"><option value="">All departments</option></select>
+                  </div>
+                  <div className="filter-field">
+                    <label className="filter-label">Site name</label>
+                    <select id="filter-site-m"><option value="">All sites</option></select>
                   </div>
                   <div className="filter-field">
                     <label className="filter-label">Employee</label>
@@ -1287,14 +1339,17 @@ export default function TaskflowDom() {
                   <h2 className="view-title">Manage sites</h2>
                   <p className="view-sub">Track construction sites and assigned personnel.</p>
                 </div>
-                <button id="openAddSite" className="primary-btn primary-btn-inline">+ Add site</button>
+                <div className="site-header-actions">
+                  <button type="button" id="openSiteDeliverables" className="site-deliverables-add-btn">+ Add deliverables</button>
+                  <button id="openAddSite" className="primary-btn primary-btn-inline">+ Add site</button>
+                </div>
               </div>
 
               <div className="filter-panel" style={{ marginTop: 16 }}>
                 <div className="filter-row">
                   <div className="filter-field" style={{ flex: '1 1 200px' }}>
                     <label className="filter-label" htmlFor="site-filter-q">Search</label>
-                    <input type="search" id="site-filter-q" placeholder="Site, client, location, team leader…" autoComplete="off" />
+                    <input type="search" id="site-filter-q" placeholder="Site, client, location, project head…" autoComplete="off" />
                   </div>
                   <div className="filter-field">
                     <label className="filter-label" htmlFor="site-filter-type">Type</label>
@@ -1318,7 +1373,7 @@ export default function TaskflowDom() {
                     <thead>
                       <tr>
                         <th>Site name</th><th>Client</th><th>Location</th>
-                        <th>Type</th><th>Status</th><th>Team leader</th><th>Active</th><th>Actions</th>
+                        <th>Type</th><th>Status</th><th>Project head</th><th>Active</th><th>Actions</th>
                       </tr>
                     </thead>
                     <tbody id="sitesTableBody"></tbody>
@@ -1438,7 +1493,20 @@ export default function TaskflowDom() {
             <section id="view-permissions" className="view" hidden={true}>
               <div className="view-heading">
                 <h2 className="view-title">Permissions</h2>
-                <p className="view-sub">Decide what each employee is allowed to do — Add task (with + Add dept/project/type on the form), Add site, Office ↔ Site / MDO — without making them a full admin.</p>
+                <p className="view-sub">Grant specific task, site, file, report, and administration access without making an employee a full admin.</p>
+              </div>
+              <div className="filter-panel">
+                <div className="filter-row">
+                  <div className="filter-field">
+                    <label className="filter-label" htmlFor="permissionsEmployeeFilter">Employee name</label>
+                    <input
+                      type="search"
+                      id="permissionsEmployeeFilter"
+                      placeholder="Search employee name…"
+                      autoComplete="off"
+                    />
+                  </div>
+                </div>
               </div>
               <div className="table-card table-card--stack">
                 <div className="table-scroll">
@@ -1455,6 +1523,9 @@ export default function TaskflowDom() {
                         <th className="perm-col">MIS Executive</th>
                         <th className="perm-col">Office ↔ Site</th>
                         <th className="perm-col">Office ↔ MDO</th>
+                        <th className="perm-col">Upload Files</th>
+                        <th className="perm-col">All Files</th>
+                        <th className="perm-col">Monthly Report</th>
                       </tr>
                     </thead>
                     <tbody id="permissionsTableBody"></tbody>
@@ -2814,6 +2885,32 @@ export default function TaskflowDom() {
         </div>
       </div>
 
+      {/* Manage Project Deliverables Modal */}
+      <div id="siteDeliverablesModal" className="modal-backdrop" hidden={true}>
+        <div className="modal modal-wide site-deliverables-modal">
+          <div className="modal-header">
+            <h3>Manage project deliverables</h3>
+            <button type="button" className="modal-close" id="closeSiteDeliverables">&times;</button>
+          </div>
+          <form id="siteDeliverablesForm" className="modal-body">
+            <label htmlFor="siteDeliverablesNames">Add multiple deliverables</label>
+            <textarea id="siteDeliverablesNames" rows={4} placeholder="Enter one deliverable per line" />
+            <p className="form-note">Deliverables are added without a site. Assign them to a site later from Deliverable Letter.</p>
+            <div className="site-deliverables-form-actions">
+              <p id="siteDeliverablesFormMsg" className="form-error" hidden={true} />
+              <button type="submit" className="primary-btn primary-btn-inline" id="saveSiteDeliverables">Add deliverables</button>
+            </div>
+          </form>
+          <div className="site-deliverables-existing">
+            <h4>Existing deliverables</h4>
+            <div id="siteDeliverablesList" />
+          </div>
+          <div className="modal-actions site-deliverables-modal-actions">
+            <button type="button" className="ghost-btn-text" id="cancelSiteDeliverables">Close</button>
+          </div>
+        </div>
+      </div>
+
       {/* Add Site Modal */}
       <div id="siteModal" className="modal-backdrop" hidden={true}>
         <div className="modal modal-wide">
@@ -2868,8 +2965,8 @@ export default function TaskflowDom() {
             </div>
             <div className="field-grid">
               <div className="field">
-                <label htmlFor="site-teamleader">Team incharge <span className="req">*</span></label>
-                <select id="site-teamleader" required><option value="">Select team incharge</option></select>
+                <label htmlFor="site-incharge">Head name <span className="req">*</span></label>
+                <select id="site-incharge" required><option value="">Select head name</option></select>
               </div>
               <div className="field">
                 <label htmlFor="site-coordinator">Co-ordinator <span className="req">*</span></label>
@@ -2878,8 +2975,18 @@ export default function TaskflowDom() {
             </div>
             <div className="field-grid">
               <div className="field">
-                <label htmlFor="site-incharge">Head name <span className="req">*</span></label>
-                <select id="site-incharge" required><option value="">Select head name</option></select>
+                <label htmlFor="site-engineer">Site engineer <span className="req">*</span></label>
+                <select id="site-engineer" required><option value="">Select site engineer</option></select>
+              </div>
+              <div className="field">
+                <label htmlFor="site-back-office-responsible">Back office responsible person <span className="req">*</span></label>
+                <select id="site-back-office-responsible" required><option value="">Select responsible person</option></select>
+              </div>
+            </div>
+            <div className="field-grid">
+              <div className="field">
+                <label htmlFor="site-project-office-head">Office head <span className="req">*</span></label>
+                <select id="site-project-office-head" required><option value="">Select office head</option></select>
               </div>
               <div className="field">
                 <label htmlFor="site-pc">PC <span className="req">*</span></label>
@@ -2891,12 +2998,138 @@ export default function TaskflowDom() {
               <label htmlFor="site-description">Project description</label>
               <textarea id="site-description" rows={3} placeholder="Enter project description..."></textarea>
             </div>
+            <button type="button" className="site-assign-deliverable-trigger" id="openSiteAssignmentPopup">
+              Assign deliverable
+            </button>
             <p id="siteFormMsg" className="form-error" hidden={true}></p>
             <div className="modal-actions">
               <button type="button" className="ghost-btn-text" id="cancelSiteModal">Cancel</button>
               <button type="submit" className="primary-btn primary-btn-inline" id="siteFormSubmit">Add site</button>
             </div>
           </form>
+        </div>
+        <div id="site-deliverable-assignment-popup" className="site-assignment-popup" hidden={true}>
+          <section className="site-assignment-popup-panel" role="dialog" aria-modal="true" aria-labelledby="site-assignment-title">
+            <header className="site-assignment-popup-header">
+              <div>
+                <h3 id="site-assignment-title">Deliverable assignments</h3>
+                <p id="site-assignment-site-name" className="site-assignment-site-name">Site: Not selected</p>
+                <p>Choose one or more roles with an assigned person, then enable the deliverable assignment.</p>
+              </div>
+              <button type="button" className="modal-close" id="closeSiteAssignmentPopup" aria-label="Close deliverable assignments">&times;</button>
+            </header>
+            <div className="site-assignment-popup-content">
+              <p className="site-assignment-frequency-note">After every N months is anchored to the completion of the Budget Preparation deliverable.</p>
+              <p id="site-assignment-popup-message" className="form-error" hidden={true}></p>
+              <div id="site-deliverable-assignment-table" data-state="loading">
+                <p className="site-assignment-message">Loading deliverables and employees…</p>
+              </div>
+            </div>
+            <footer className="site-assignment-popup-actions">
+              <button type="button" className="primary-btn primary-btn-inline" id="doneSiteAssignmentPopup">Done</button>
+            </footer>
+          </section>
+        </div>
+        <div id="site-frequency-popup" className="site-assignment-popup site-frequency-popup" hidden={true}>
+          <section className="site-assignment-popup-panel site-frequency-popup-panel" role="dialog" aria-modal="true" aria-labelledby="site-frequency-title">
+            <header className="site-assignment-popup-header">
+              <div>
+                <h3 id="site-frequency-title">Assign frequency</h3>
+                <p>Set the recurring task details for this deliverable.</p>
+              </div>
+              <button type="button" className="modal-close" id="closeSiteFrequencyPopup" aria-label="Close frequency settings">&times;</button>
+            </header>
+            <div className="site-assignment-popup-content">
+              <div className="field">
+                <label>Assigned roles</label>
+                <div id="site-frequency-employees" className="site-frequency-employees" />
+              </div>
+              <div className="field-grid">
+                <div className="field">
+                  <label htmlFor="site-frequency-task-type">Task Type</label>
+                  <input id="site-frequency-task-type" value="Deliverable" readOnly />
+                </div>
+                <div className="field">
+                  <label htmlFor="site-frequency-project">Project</label>
+                  <input id="site-frequency-project" readOnly />
+                </div>
+              </div>
+              <div className="field">
+                <label htmlFor="site-frequency-description">Task Description <span className="req">*</span></label>
+                <textarea id="site-frequency-description" rows={3} required />
+              </div>
+              <div className="field">
+                <label htmlFor="site-frequency-select">Frequency <span className="req">*</span></label>
+                <select id="site-frequency-select" defaultValue="">
+                  <option value="">Select frequency</option>
+                  <option value="Daily">Daily</option>
+                  <option value="Weekly">Weekly</option>
+                  <option value="Monthly">Monthly</option>
+                  <option value="After every N months">After every N months</option>
+                  <option value="Within 1.5 month of project start">Within 1.5 month of project start</option>
+                  <option value="As per required" disabled>As per required</option>
+                </select>
+                <p className="form-note" id="site-frequency-unsupported-note">For Weekly, choose the weekdays and repeat interval. Monthly uses the selected day range.</p>
+                <p className="form-note" id="site-frequency-project-window-note" hidden={true}>Budget Preparation is due within 45 days of project start.</p>
+              </div>
+              <div className="field" id="site-frequency-after-months-field" hidden={true}>
+                <label htmlFor="site-frequency-after-months">N (months) <span className="req">*</span></label>
+                <input id="site-frequency-after-months" type="number" min="1" max="120" step="1" placeholder="e.g. 2" />
+                <p className="form-note">The first task appears N months after Budget Preparation is completed, then repeats every N months.</p>
+              </div>
+              <div className="field" id="site-frequency-weekly-days" hidden={true}>
+                <label>Select Days <span className="req">*</span></label>
+                <div className="days-grid">
+                  {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day, index) => (
+                    <label className="day-check" key={day}>
+                      <input type="checkbox" value={index} />
+                      {day}
+                    </label>
+                  ))}
+                </div>
+                <div className="field">
+                  <label htmlFor="site-frequency-weekly-interval-days">After how many days? <span className="req">*</span></label>
+                  <select id="site-frequency-weekly-interval-days" defaultValue="7">
+                    <option value="7">7 days</option>
+                    <option value="15">15 days</option>
+                  </select>
+                </div>
+              </div>
+              <div className="field" id="site-frequency-monthly-days" hidden={true}>
+                <label>Days of month <span className="req">*</span></label>
+                <div className="field-grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <div className="field" style={{ margin: 0 }}>
+                    <label htmlFor="site-frequency-monthly-from">From</label>
+                    <select id="site-frequency-monthly-from" defaultValue="1">
+                      {Array.from({ length: 31 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
+                    </select>
+                  </div>
+                  <div className="field" style={{ margin: 0 }}>
+                    <label htmlFor="site-frequency-monthly-to">To</label>
+                    <select id="site-frequency-monthly-to" defaultValue="1">
+                      {Array.from({ length: 31 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <p className="form-note">A range is one task available from the first day through the last day; it becomes overdue after the last day.</p>
+              </div>
+              <div className="field-grid">
+                <div className="field">
+                  <label htmlFor="site-frequency-start">Start Date <span className="req">*</span></label>
+                  <input id="site-frequency-start" type="date" required />
+                </div>
+                <div className="field">
+                  <label htmlFor="site-frequency-end">End Date <span className="optional">(optional)</span></label>
+                  <input id="site-frequency-end" type="date" />
+                </div>
+              </div>
+              <p id="site-frequency-form-message" className="form-error" hidden={true}></p>
+            </div>
+            <footer className="site-assignment-popup-actions">
+              <button type="button" className="ghost-btn-text" id="cancelSiteFrequencyPopup">Cancel</button>
+              <button type="button" className="primary-btn primary-btn-inline" id="saveSiteFrequencyPopup">Save frequency</button>
+            </footer>
+          </section>
         </div>
       </div>
 
@@ -3768,7 +4001,7 @@ export default function TaskflowDom() {
                   </select>
                 </div>
               </div>
-              <p className="form-note">Same day = once per month. Range (e.g. 14–17) = one task each day in that window. Short months clamp to month-end.</p>
+              <p className="form-note">A range (e.g. 14–17) is one task available during that window and due on its last day. Short months clamp to month-end.</p>
             </div>
 
             {/* Active period */}

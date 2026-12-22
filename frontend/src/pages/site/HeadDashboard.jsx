@@ -6,6 +6,9 @@ import { fetchActiveSiteNames, filterActiveSiteNames } from "../../lib/siteVisib
 import { addDays, wprCycle } from "../../lib/wprDates";
 import { deriveLeaveStatus } from "./leaveUtils.js";
 import { HeadSearchBar, HeadSearchPanel } from "./HeadSearch.jsx";
+import xmasGifts from "../../assets/xmas-gifts.png";
+import xmasSanta from "../../assets/xmas-santa.png";
+import xmasSnowman from "../../assets/xmas-snowman.png";
 import "./HeadDashboard.css";
 
 const EngineerExcelReport = lazy(() => import("../mdo/MDOPortal.jsx").then((m) => ({ default: m.EngineerExcelReport })));
@@ -137,7 +140,7 @@ function HdCollapsible({ title, children, defaultOpen = true }) {
   );
 }
 
-export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveApprovals }) {
+export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveApprovals, christmasSeason = false }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [err, setErr] = useState("");
@@ -529,6 +532,7 @@ export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveAp
       </div>
       <div className="hd-insights-grid">
         <section className="hd-section hd-chart-card">
+          {christmasSeason ? <img className="hd-xmas-art hd-xmas-gifts" src={xmasGifts} alt="" aria-hidden="true" draggable={false} /> : null}
           <div className="hd-section-head">
             <div>
               <h3 className="hd-section-title">Attendance overview</h3>
@@ -598,6 +602,7 @@ export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveAp
             );
           })}
         </div>
+        {christmasSeason ? <img className="hd-xmas-art hd-xmas-snowman" src={xmasSnowman} alt="" aria-hidden="true" draggable={false} /> : null}
         </section>
       </div>
       <section className="hd-section hd-chart-card hd-site-chart">
@@ -716,6 +721,7 @@ export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveAp
   return (
     <div className="hd">
       <div className="hd-hero">
+        {christmasSeason ? <img className="hd-xmas-art hd-xmas-santa" src={xmasSanta} alt="" aria-hidden="true" draggable={false} /> : null}
         <div className="hd-top">
           <div className="hd-hero-copy">
             <div className="hd-eyebrow">SITE OPERATIONS</div>

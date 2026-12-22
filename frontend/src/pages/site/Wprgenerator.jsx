@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase, supabaseUrl, supabaseAnonKey } from '../../lib/supabase';
 import { ensureSiteBucket, sanitizeBucketName, SITE_FILES_BUCKET, uploadViaApi } from '../../lib/ensureBucket';
 import { fetchActiveSiteNames, filterActiveSiteNames, isActiveSiteName } from '../../lib/siteVisibility';
+import { showChristmasVerifiedCelebration } from '../../lib/christmasSeason';
 import generatePPT from "./pptGenerator";
 import PptxGenJS from "pptxgenjs";
 // ─── CSS ────────────────────────────────────────────────────────────────────
@@ -2922,6 +2923,7 @@ export default function WprGenerator({ user, supabase }) {
 
       if (reportError) {
         setSuccessUrls({ reportId: "local", pptUrl: "", viewUrl: "" });
+        showChristmasVerifiedCelebration();
         showToast("PowerPoint downloaded. Saving the report online failed: " + (reportError.message || "database error"), "error", 12000);
         return;
       }
@@ -3044,6 +3046,7 @@ export default function WprGenerator({ user, supabase }) {
       setDraftSavedAt("");
       await fetchReportNum(site, reportDate);
       setSuccessUrls({ reportId, pptUrl, viewUrl: `/wpr/${reportId}` });
+      showChristmasVerifiedCelebration();
     } catch (err) {
       const msg =
         err?.message ||
@@ -3055,6 +3058,7 @@ export default function WprGenerator({ user, supabase }) {
       console.error("WPR generate error:", err);
       if (pptDownloaded) {
         setSuccessUrls({ reportId: "local", pptUrl: "", viewUrl: "" });
+        showChristmasVerifiedCelebration();
         showToast("PowerPoint downloaded. Saving it online failed: " + msg + (detail ? " — " + detail : ""), "error", 12000);
         return;
       }
@@ -3179,6 +3183,7 @@ export default function WprGenerator({ user, supabase }) {
       setGenStep("Done!");
       await fetchReportNum(site, reportDate);
       setSuccessUrls({ reportId, pptUrl, viewUrl: `/wpr/${reportId}` });
+      showChristmasVerifiedCelebration();
     } catch (err) {
       setGenerating(false);
       showToast("❌ " + (err.message || "Upload failed"), "error", 6000);

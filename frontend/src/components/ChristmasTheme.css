@@ -60,7 +60,10 @@
 }
 
 .christmas-office .topbar::before,
-.christmas-mdo .app-navbar::before {
+.christmas-mdo .app-navbar::before,
+.christmas-site .app-navbar::before,
+.christmas-client .app-navbar::before,
+.christmas-hr .app-navbar::before {
   position: absolute;
   z-index: 4;
   top: 0;
@@ -182,7 +185,10 @@
 .christmas-topbar-flakes span:nth-child(12) { left: 95%; font-size:14px; animation-duration:8.8s; animation-delay:-3.5s; }
 
 .christmas-office .topbar::after,
-.christmas-mdo .app-navbar::after {
+.christmas-mdo .app-navbar::after,
+.christmas-site .app-navbar::after,
+.christmas-client .app-navbar::after,
+.christmas-hr .app-navbar::after {
   position: absolute;
   z-index: 5;
   top: 0;
@@ -866,7 +872,10 @@
 }
 
 .christmas-office .topbar .xmas-topbar-candy,
-.christmas-mdo .app-navbar .xmas-topbar-candy {
+.christmas-mdo .app-navbar .xmas-topbar-candy,
+.christmas-site .app-navbar .xmas-topbar-candy,
+.christmas-client .app-navbar .xmas-topbar-candy,
+.christmas-hr .app-navbar .xmas-topbar-candy {
   display: block;
   height: 48px;
   width: auto;
@@ -885,7 +894,10 @@
 
 @media (max-width: 600px) {
   .christmas-office .topbar .xmas-topbar-candy,
-  .christmas-mdo .app-navbar .xmas-topbar-candy {
+  .christmas-mdo .app-navbar .xmas-topbar-candy,
+  .christmas-site .app-navbar .xmas-topbar-candy,
+  .christmas-client .app-navbar .xmas-topbar-candy,
+  .christmas-hr .app-navbar .xmas-topbar-candy {
     height: 36px;
   }
 }
@@ -1030,14 +1042,33 @@
   stop-color: #132c43;
 }
 
-.christmas-mdo .christmas-scene {
+.christmas-office .christmas-scene,
+.christmas-mdo .christmas-scene,
+.christmas-site .christmas-scene,
+.christmas-client .christmas-scene,
+.christmas-hr .christmas-scene {
   z-index: 1000;
+}
+
+.christmas-office #toast {
+  z-index: 1100;
 }
 
 .christmas-mdo .site-sidebar {
   padding-bottom: 150px !important;
   scrollbar-width: none;
   -ms-overflow-style: none;
+}
+
+.christmas-office .sidebar {
+  padding-bottom: 150px !important;
+}
+
+.christmas-site .site-sidebar,
+.christmas-client .cp-sidebar,
+.christmas-client .cp-mobile-drawer,
+.christmas-hr .hr-sidebar {
+  padding-bottom: 150px !important;
 }
 
 .christmas-mdo .site-sidebar::-webkit-scrollbar,
@@ -1179,6 +1210,134 @@
   .christmas-office .tf-christmas-calendar-flakes span {
     animation: none;
     display: none;
+  }
+}
+
+/* Shared seasonal treatment for the other authenticated portals. */
+.christmas-site.site-shell {
+  background-color: #f4f7f8;
+}
+
+.christmas-site .site-shell-body,
+.christmas-client .cp-wrap,
+.christmas-hr .hr-shell {
+  background-color: #f4f7f8;
+  background-image:
+    radial-gradient(circle, rgba(255,255,255,.88) 1px, transparent 1.7px),
+    radial-gradient(circle, rgba(148,163,184,.2) 1px, transparent 1.8px);
+  background-size: 112px 119px, 177px 161px;
+  background-position: 16px 21px, 67px 82px;
+}
+
+.christmas-site .site-shell-body {
+  padding-bottom: 150px;
+}
+
+.christmas-client .cp-wrap {
+  padding-bottom: 110px;
+  background: linear-gradient(180deg, #f8fafb 0%, #edf7f2 100%);
+}
+
+.christmas-hr .hr-shell {
+  background-color: #f4f7f8;
+}
+
+.christmas-hr .hr-main {
+  padding-bottom: 150px;
+}
+
+.christmas-site .site-sidebar,
+.christmas-client .cp-sidebar,
+.christmas-client .cp-mobile-drawer,
+.christmas-hr .hr-sidebar {
+  background: linear-gradient(180deg, #fff 0%, #fdf7f7 70%, #f5faf7 100%);
+}
+
+.christmas-site .site-sidebar .sni.active,
+.christmas-hr .hr-sni.active {
+  background: #fff1f2;
+  color: #8f1732;
+  box-shadow: inset 3px 0 0 #176344;
+}
+
+.christmas-client .cp-nav-item.act {
+  background: #fff1f2;
+  color: #8f1732;
+}
+
+.christmas-client .cp-nav-item.act svg {
+  color: #176344;
+}
+
+.christmas-site .app-navbar,
+.christmas-client .app-navbar,
+.christmas-hr .app-navbar {
+  position: relative;
+  background: linear-gradient(180deg,
+    #3a0a14 0%,
+    #6b1222 28%,
+    #8f1732 55%,
+    #c94a5c 80%,
+    #f5d8de 100%
+  ) !important;
+  box-shadow: 0 4px 18px rgba(58,10,20,.35);
+}
+
+.christmas-site nav.app-navbar,
+.christmas-client nav.app-navbar,
+.christmas-hr nav.app-navbar {
+  background-color: #78162d !important;
+  background-image: linear-gradient(180deg,
+    #3a0a14 0%,
+    #6b1222 28%,
+    #8f1732 55%,
+    #c94a5c 80%,
+    #f5d8de 100%
+  ) !important;
+}
+
+.christmas-site .app-navbar .navbar-title,
+.christmas-site .app-navbar .navbar-tagline,
+.christmas-site .app-navbar .navbar-user-name,
+.christmas-site .app-navbar .navbar-user-role,
+.christmas-client .app-navbar .navbar-title,
+.christmas-client .app-navbar .navbar-tagline,
+.christmas-client .app-navbar .navbar-user-name,
+.christmas-client .app-navbar .navbar-user-role,
+.christmas-hr .app-navbar .navbar-title,
+.christmas-hr .app-navbar .navbar-tagline,
+.christmas-hr .app-navbar .navbar-user-name,
+.christmas-hr .app-navbar .navbar-user-role {
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0,0,0,.35);
+}
+
+.christmas-site .app-navbar .navbar-logout,
+.christmas-site .app-navbar .navbar-ham,
+.christmas-client .app-navbar .navbar-logout,
+.christmas-client .app-navbar .navbar-ham,
+.christmas-hr .app-navbar .navbar-logout,
+.christmas-hr .app-navbar .navbar-ham {
+  background: rgba(255,255,255,.18);
+  border-color: rgba(255,255,255,.45);
+  color: #fff;
+}
+
+@media (max-width: 700px) {
+  .christmas-office .sidebar,
+  .christmas-site .site-sidebar,
+  .christmas-client .cp-sidebar,
+  .christmas-client .cp-mobile-drawer,
+  .christmas-hr .hr-sidebar {
+    padding-bottom: 100px !important;
+  }
+
+  .christmas-client .cp-main-inner {
+    padding-bottom: 110px;
+  }
+
+  .christmas-hr .hr-main {
+    padding-bottom: 110px;
   }
 }
 
@@ -1628,4 +1787,260 @@
     animation: none; opacity:1; transform:none;
   }
   .xvdp { display:none; }
+}
+
+/* ══════════════════════════════════════════════════════════════
+   Christmas theme — Site / HR / Client portals
+   Same aesthetics as christmas-mdo / christmas-office
+   ══════════════════════════════════════════════════════════════ */
+
+/* ── Root variables ── */
+.christmas-site,
+.christmas-hr,
+.christmas-client {
+  --ink: #241a1c;
+  --ink2: #625158;
+  --ink3: #95838a;
+  --paper: #fff5f6;
+  --surface: #fff;
+  --line: #ead9dd;
+  --line2: #d8bfc5;
+  --amber: #9f1239;
+  --amber2: #176344;
+  --amber-bg: #fff1f2;
+  --amber-line: #f0b8c5;
+  --red: #b4233c;
+  --green: #176344;
+  --blue: #287550;
+  background-color: #f4f7f8;
+}
+
+/* ── Navbar — same dark-maroon-to-light gradient ── */
+.christmas-site .app-navbar,
+.christmas-hr .app-navbar,
+.christmas-client .app-navbar {
+  background: linear-gradient(180deg,
+    #3a0a14 0%,
+    #6b1222 28%,
+    #8f1732 55%,
+    #c94a5c 80%,
+    #f5d8de 100%
+  ) !important;
+  box-shadow: 0 4px 18px rgba(58,10,20,.35);
+}
+
+/* Garland dots on top of navbar */
+.christmas-site .app-navbar::before,
+.christmas-hr .app-navbar::before,
+.christmas-client .app-navbar::before {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 12px;
+  background:
+    radial-gradient(ellipse at 12px 0, #2f8059 0 7px, transparent 7.5px) 0 0 / 24px 12px repeat-x,
+    radial-gradient(ellipse at 12px 0, #bf3946 0 6px, transparent 6.5px) 12px 1px / 24px 12px repeat-x;
+  content: "";
+  pointer-events: none;
+}
+
+/* Ribbon bow at centre of navbar */
+.christmas-site .app-navbar::after,
+.christmas-hr .app-navbar::after,
+.christmas-client .app-navbar::after {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  left: 50%;
+  content: "🎀";
+  font-size: 27px;
+  line-height: 1;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+/* Navbar text readable on gradient */
+.christmas-site .navbar-title,
+.christmas-site .navbar-tagline,
+.christmas-site .navbar-user-name,
+.christmas-site .navbar-user-role,
+.christmas-hr .navbar-title,
+.christmas-hr .navbar-tagline,
+.christmas-hr .navbar-user-name,
+.christmas-hr .navbar-user-role,
+.christmas-client .navbar-title,
+.christmas-client .navbar-tagline,
+.christmas-client .navbar-user-name,
+.christmas-client .navbar-user-role {
+  color: #fff !important;
+  text-shadow: 0 1px 3px rgba(0,0,0,.35);
+}
+
+/* ── Page/body background — festive dot pattern ── */
+.christmas-site .site-shell-body,
+.christmas-site .main,
+.christmas-hr .hr-shell,
+.christmas-hr .hr-main,
+.christmas-hr [class*="hr-content"],
+.christmas-client [class*="client"] {
+  background-color: #f4f7f8;
+  background-image:
+    radial-gradient(circle, rgba(255,255,255,.9) 1px, transparent 1.7px),
+    radial-gradient(circle, rgba(148,163,184,.22) 1px, transparent 1.8px);
+  background-size: 112px 119px, 177px 161px;
+  background-position: 16px 21px, 67px 82px;
+  padding-bottom: 180px !important;
+}
+
+/* ── Sidebar ── */
+.christmas-site .site-sidebar,
+.christmas-hr [class*="sidebar"],
+.christmas-client [class*="sidebar"] {
+  background: linear-gradient(180deg, #fff 0%, #fdf7f7 70%, #f5faf7 100%);
+  padding-bottom: 130px !important;
+}
+
+/* ── Cards ── */
+.christmas-site .card,
+.christmas-hr .card,
+.christmas-client .card {
+  border-color: #e8dadd;
+  box-shadow: 0 3px 16px rgba(100,25,45,.08);
+}
+
+/* ── Table headers — maroon with snowflake ── */
+.christmas-site table thead th,
+.christmas-hr table thead th,
+.christmas-client table thead th {
+  position: relative;
+  color: #fff !important;
+  background-color: #78162d !important;
+  background-image: none !important;
+  border-bottom-color: #5f1124 !important;
+}
+
+.christmas-site table thead th::after,
+.christmas-hr table thead th::after,
+.christmas-client table thead th::after {
+  content: "❄";
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: rgba(255,255,255,.35);
+  line-height: 1;
+  pointer-events: none;
+}
+
+/* Table wrapper needs overflow visible for cap badge */
+.christmas-site .table-card,
+.christmas-site .table-scroll,
+.christmas-hr .table-card,
+.christmas-hr .table-scroll,
+.christmas-client .table-card,
+.christmas-client .table-scroll {
+  position: relative;
+  overflow: visible;
+}
+
+/* ── Topbar snowflakes container (same CSS, different portal root) ── */
+.christmas-site .christmas-topbar-flakes,
+.christmas-hr .christmas-topbar-flakes,
+.christmas-client .christmas-topbar-flakes {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.christmas-site .christmas-topbar-flakes span,
+.christmas-hr .christmas-topbar-flakes span,
+.christmas-client .christmas-topbar-flakes span {
+  position: absolute;
+  top: -1.5em;
+  color: rgba(255,255,255,.85);
+  line-height: 1;
+  animation: xmas-topbar-fall linear infinite;
+  text-shadow: 0 0 5px rgba(255,255,255,.4);
+  user-select: none;
+}
+
+/* Candy cane next to brand */
+.christmas-site .xmas-topbar-candy,
+.christmas-hr .xmas-topbar-candy,
+.christmas-client .xmas-topbar-candy {
+  display: block;
+  height: 48px;
+  width: auto;
+  object-fit: contain;
+  flex-shrink: 0;
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 2px 6px rgba(0,0,0,.28));
+  animation: xmas-candy-sway 3s ease-in-out infinite alternate;
+}
+
+/* ── Sparkle on hover ── */
+/* already handled by ChristmasDecor selector expansion below */
+
+@media (max-width: 600px) {
+  .christmas-site .xmas-topbar-candy,
+  .christmas-hr .xmas-topbar-candy,
+  .christmas-client .xmas-topbar-candy {
+    height: 36px;
+  }
+}
+
+html[data-theme="dark"]:has(.christmas-site) body {
+  background: #1e1c19;
+}
+
+[data-theme="dark"] .christmas-site.site-shell,
+[data-theme="dark"] .christmas-site .site-shell-body,
+[data-theme="dark"] .christmas-site .main {
+  background-color: #1e1c19;
+  background-image:
+    radial-gradient(circle, rgba(255,255,255,.1) 1px, transparent 1.8px),
+    radial-gradient(circle, rgba(148,163,184,.12) 1px, transparent 1.8px);
+  background-size: 112px 119px, 177px 161px;
+  background-position: 16px 21px, 67px 82px;
+}
+
+[data-theme="dark"] .christmas-site .site-sidebar {
+  background: linear-gradient(180deg, #1a1815 0%, #1e1c19 70%, #171614 100%);
+}
+
+[data-theme="dark"] .christmas-site .site-sidebar .sni.active {
+  background: #302322;
+  color: #fbbf24;
+  box-shadow: inset 3px 0 0 #fbbf24;
+}
+
+[data-theme="dark"] .christmas-site .card {
+  border-color: #2e2b27;
+  box-shadow: 0 3px 16px rgba(0,0,0,.24);
+}
+
+[data-theme="dark"] .christmas-site .christmas-snow-ground {
+  height: 42px;
+}
+
+[data-theme="dark"] .christmas-site .christmas-snow-ground path:nth-of-type(1) {
+  fill: #1b3650;
+}
+
+[data-theme="dark"] .christmas-site .christmas-snow-ground path:nth-of-type(2) {
+  fill: #233f59;
+}
+
+[data-theme="dark"] .christmas-site .christmas-snow-ground stop:first-of-type {
+  stop-color: #294863;
+}
+
+[data-theme="dark"] .christmas-site .christmas-snow-ground stop:last-of-type {
+  stop-color: #132c43;
 }

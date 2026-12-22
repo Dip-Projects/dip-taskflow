@@ -2,6 +2,18 @@ const express = require('express');
 const multer = require('multer');
 const supabase = require('../lib/supabaseClient');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
+const { getBudgetPreparationCompletionDate } = require('../lib/budgetPreparationSchedule');
+const {
+  getAfterCompletionMonthInterval,
+  getAfterCompletionOccurrences,
+  getMonthlyOccurrencesInRange,
+  getProjectStartWindowOccurrence,
+  getDayInterval,
+  getWeeklyOccurrencesInRange,
+  isDayIntervalOccurrence,
+  parseWeeklyDayFrequency,
+  parseMonthlyDayRange,
+} = require('../lib/recurringSchedule');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -43,7 +55,7 @@ function parseCheckpointIds(body) {
 // ─── helpers ────────────────────────────────────────────────────────────────
 
 const RT_SELECT = `
-  id, description, priority, frequency, frequency_days,
+  id, project_id, description, priority, frequency, frequency_days,
   start_date, end_date, is_active, created_at, department_id,
   department:departments ( id, name ),
   project:projects ( id, name ),
@@ -84,6 +96,13 @@ function ymdParts(date) {
   return { y, m, d };
 }
 
+function localYmd(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 /** Weekday of a calendar date (0=Sun … 6=Sat), timezone-safe. */
 function calendarWeekday(date) {
   const { y, m, d } = ymdParts(date);
@@ -105,38 +124,6 @@ function isMdoOfficeDept(task) {
   return name === 'mdo office' || name === 'mdo';
 }
 
-/** frequency_days: "5" (single day) or "14-17" (inclusive day-of-month window). */
-function parseMonthlyDayRange(frequencyDays, startDate) {
-  const raw = String(frequencyDays || '').trim();
-  const rangeMatch = raw.match(/^(\d{1,2})\s*-\s*(\d{1,2})$/);
-  let from;
-  let to;
-  if (rangeMatch) {
-    from = Number(rangeMatch[1]);
-    to = Number(rangeMatch[2]);
-  } else {
-    const first = Number(String(raw).split(',')[0].trim());
-    from = first;
-    to = first;
-  }
-  if (!Number.isFinite(from) || from < 1 || from > 31) {
-    from = startDate instanceof Date && !Number.isNaN(startDate.getTime())
-      ? startDate.getDate()
-      : 1;
-  }
-  if (!Number.isFinite(to) || to < 1 || to > 31) {
-    to = from;
-  }
-  from = Math.min(31, Math.max(1, Math.floor(from)));
-  to = Math.min(31, Math.max(1, Math.floor(to)));
-  if (to < from) {
-    const swap = from;
-    from = to;
-    to = swap;
-  }
-  return { from, to };
-}
-
 /** Daily MDO tasks never fire on Sunday — belt-and-suspenders. */
 function shouldFireOn(task, date) {
   const start = new Date(task.start_date);
@@ -155,17 +142,15 @@ function shouldFireOn(task, date) {
   const freq = task.frequency;
   if (freq === 'Daily') return true;
   if (freq === 'Weekly') {
+    if (parseWeeklyDayFrequency(task.frequency_days)) {
+      return getWeeklyOccurrencesInRange(task, date, date).length > 0;
+    }
+    if (getDayInterval(task.frequency_days)) return isDayIntervalOccurrence(task, date);
     const days = (task.frequency_days || '').split(',').map(Number);
     return days.includes(dow);
   }
   if (freq === 'Monthly') {
-    // "5" or "14-17" → one instance per calendar day in the window each month
-    const { from, to } = parseMonthlyDayRange(task.frequency_days, start);
-    const { y, m, d: dayNum } = ymdParts(date);
-    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const fromDay = Math.min(from, lastDay);
-    const toDay = Math.min(to, lastDay);
-    return dayNum >= fromDay && dayNum <= toDay;
+    return false;
   }
   if (freq === 'Yearly') {
     const parts = ymdParts(date);
@@ -180,24 +165,63 @@ function shouldFireToday(task, today) {
   return shouldFireOn(task, today);
 }
 
-// Every date (oldest → newest), within the backfill window, up to and
-// including today, on which this task was supposed to fire. This is what
-// lets a missed day (e.g. task not done on the 6th) keep showing up as its
-// own pending row on the 7th instead of silently disappearing — each due
-// date gets its own instance/row.
 function isSundayYmd(ymdStr) {
   const [y, m, d] = String(ymdStr).slice(0, 10).split('-').map(Number);
   if (!y || !m || !d) return false;
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 0;
 }
 
-function getFireDates(task, today) {
-  const dates = [];
-  const start = new Date(task.start_date);
-  const todayOnly = new Date(today.toISOString().slice(0, 10));
-
+// Monthly windows create one deadline instance once their first day arrives.
+async function getFireDates(task, today, scheduleCache = new Map()) {
+  const todayStr = localYmd(today);
+  const todayOnly = new Date(`${todayStr}T00:00:00.000Z`);
   let cursor = new Date(todayOnly);
   cursor.setDate(cursor.getDate() - BACKFILL_DAYS);
+
+  if (task.frequency === 'After every N months') {
+    const interval = getAfterCompletionMonthInterval(task.frequency_days);
+    if (!interval) throw new Error(`Recurring task ${task.id} needs a valid month interval`);
+    const completionDate = await getBudgetPreparationCompletionDate(
+      task.project_id || task.project?.id,
+      task.assigned_to,
+      scheduleCache
+    );
+    if (!completionDate) return [];
+    return getAfterCompletionOccurrences(
+      task,
+      completionDate,
+      cursor.toISOString().slice(0, 10),
+      todayStr
+    ).map((date) => new Date(`${date}T00:00:00.000Z`));
+  }
+
+  if (task.frequency === 'Monthly') {
+    const monthlyCursor = new Date(`${todayStr}T00:00:00.000Z`);
+    monthlyCursor.setUTCDate(monthlyCursor.getUTCDate() - BACKFILL_DAYS);
+    const monthEnd = new Date(Date.UTC(todayOnly.getUTCFullYear(), todayOnly.getUTCMonth() + 1, 0))
+      .toISOString()
+      .slice(0, 10);
+    return getMonthlyOccurrencesInRange(
+      task,
+      monthlyCursor.toISOString().slice(0, 10),
+      monthEnd,
+      todayStr
+    ).map(({ due_date }) => new Date(`${due_date}T00:00:00.000Z`));
+  }
+
+  if (task.frequency === 'Within 1.5 month of project start') {
+    const occurrence = getProjectStartWindowOccurrence(task);
+    if (!occurrence || todayStr < occurrence.available_from) return [];
+    return [new Date(`${occurrence.due_date}T00:00:00.000Z`)];
+  }
+
+  if (task.frequency === 'Weekly' && parseWeeklyDayFrequency(task.frequency_days)) {
+    return getWeeklyOccurrencesInRange(task, cursor, todayOnly)
+      .map((date) => new Date(`${date}T00:00:00.000Z`));
+  }
+
+  const dates = [];
+  const start = new Date(task.start_date);
   if (cursor < start) cursor = new Date(start);
 
   while (cursor <= todayOnly) {
@@ -205,6 +229,52 @@ function getFireDates(task, today) {
     cursor.setDate(cursor.getDate() + 1);
   }
   return dates;
+}
+
+async function reconcileMonthlyInstances(recurringTaskId, task, dueDateStrs) {
+  const occurrences = getMonthlyOccurrencesInRange(
+    task,
+    dueDateStrs[0],
+    dueDateStrs[dueDateStrs.length - 1],
+    dueDateStrs[dueDateStrs.length - 1]
+  ).filter((occurrence) => dueDateStrs.includes(occurrence.due_date));
+  if (!occurrences.length) return;
+
+  const windowStart = occurrences[0].window_start;
+  const windowEnd = occurrences[occurrences.length - 1].window_end;
+  const { data: existing, error } = await supabase
+    .from('recurring_task_instances')
+    .select('id, due_date, status, completed_at')
+    .eq('recurring_task_id', recurringTaskId)
+    .gte('due_date', windowStart)
+    .lte('due_date', windowEnd);
+  if (error) throw error;
+
+  for (const occurrence of occurrences) {
+    const periodRows = (existing || []).filter(
+      (row) => row.due_date >= occurrence.window_start && row.due_date <= occurrence.window_end
+    );
+    const canonical = periodRows.find((row) => row.due_date === occurrence.due_date);
+    const closedRows = periodRows.filter((row) => isInstanceClosed(row.status));
+    const completed = closedRows.find((row) => row.status === 'Completed') || closedRows[0];
+    const rowToUpdate = canonical || completed || periodRows[0];
+    if (!rowToUpdate) continue;
+
+    const updates = {};
+    if (rowToUpdate.due_date !== occurrence.due_date) updates.due_date = occurrence.due_date;
+    if (completed && (!canonical || !isInstanceClosed(canonical.status) ||
+        (completed.status === 'Completed' && canonical.status !== 'Completed'))) {
+      updates.status = completed.status;
+      updates.completed_at = completed.completed_at || new Date().toISOString();
+    }
+    if (!Object.keys(updates).length) continue;
+
+    const { error: updateError } = await supabase
+      .from('recurring_task_instances')
+      .update(updates)
+      .eq('id', rowToUpdate.id);
+    if (updateError) throw updateError;
+  }
 }
 
 // Fetches existing instances for a batch of due dates in one query, then
@@ -218,6 +288,9 @@ async function getOrCreateInstances(recurringTaskId, dueDates, task = null) {
     .map(d => d.toISOString().slice(0, 10))
     .filter(d => !(skipSunday && isSundayYmd(d)));
   if (!dueDateStrs.length) return [];
+  if (task?.frequency === 'Monthly') {
+    await reconcileMonthlyInstances(recurringTaskId, task, dueDateStrs);
+  }
 
   // Hard cleanup: never keep MDO Sunday instances around (even if not in fireDates).
   if (skipSunday) {
@@ -318,6 +391,12 @@ router.post('/', requireAdmin, async (req, res) => {
       storedFrequencyDays = Array.isArray(frequency_days)
         ? frequency_days.join(',')
         : frequency_days;
+      if (typeof storedFrequencyDays === 'string' && storedFrequencyDays.startsWith('every:')) {
+        const interval = getDayInterval(storedFrequencyDays);
+        if (!interval) {
+          return res.status(400).json({ error: 'Please enter a valid repeat interval of at least one day' });
+        }
+      }
     }
     if (frequency === 'Monthly') {
       let raw = '';
@@ -394,7 +473,8 @@ router.post('/', requireAdmin, async (req, res) => {
 router.get('/all', requireAdmin, async (req, res) => {
   try {
     const today = new Date();
-    const todayOnly = new Date(today.toISOString().slice(0, 10));
+    const todayStr = localYmd(today);
+    const todayOnly = new Date(`${todayStr}T00:00:00.000Z`);
 
     const { data: tasks, error } = await supabase
       .from('recurring_tasks')
@@ -407,15 +487,16 @@ router.get('/all', requireAdmin, async (req, res) => {
     // if so, how many days overdue the oldest one is — so the admin can
     // see at a glance which recurring tasks have fallen behind.
     const result = [];
+    const scheduleCache = new Map();
     for (const task of tasks) {
       let overdue_days = 0;
       let oldest_overdue_date = null;
 
       if (task.is_active) {
-        const fireDates = getFireDates(task, today);
+        const fireDates = await getFireDates(task, today, scheduleCache);
         const instances = await getOrCreateInstances(task.id, fireDates, task);
         const overdueInstances = instances.filter(
-          i => !isInstanceClosed(i.status) && i.due_date < todayOnly.toISOString().slice(0, 10)
+          i => !isInstanceClosed(i.status) && i.due_date < todayStr
         );
         if (overdueInstances.length) {
           // instances come back oldest → newest already
@@ -446,7 +527,7 @@ router.get('/all', requireAdmin, async (req, res) => {
 router.get('/my', async (req, res) => {
   try {
     const today = new Date();
-    const todayStr = today.toISOString().slice(0, 10);
+    const todayStr = localYmd(today);
 
     const { data: tasks, error } = await supabase
       .from('recurring_tasks')
@@ -456,8 +537,9 @@ router.get('/my', async (req, res) => {
     if (error) throw error;
 
     const result = [];
+    const scheduleCache = new Map();
     for (const task of tasks) {
-      const fireDates = getFireDates(task, today);
+      const fireDates = await getFireDates(task, today, scheduleCache);
       const instances = await getOrCreateInstances(task.id, fireDates, task);
 
       for (const inst of instances) {
@@ -469,11 +551,17 @@ router.get('/my', async (req, res) => {
         // Completed / Not Applicable past days drop off; today's stay visible.
         // N/A only clears THIS due date — next weekly fire still appears.
         if (isInstanceClosed(inst.status) && inst.due_date !== todayStr) continue;
+        const isOverdue = inst.due_date < todayStr;
+        const overdueDays = isOverdue
+          ? Math.round((new Date(`${todayStr}T00:00:00.000Z`) - new Date(`${inst.due_date}T00:00:00.000Z`)) / 86400000)
+          : 0;
 
         result.push({
           ...task,
           due_date: inst.due_date,
           is_today: inst.due_date === todayStr,
+          is_overdue: isOverdue,
+          overdue_days: overdueDays,
           instance: inst,
           // kept for backward compatibility with older frontend code
           fires_today: inst.due_date === todayStr,

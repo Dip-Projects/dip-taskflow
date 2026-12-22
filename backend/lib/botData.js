@@ -2,6 +2,18 @@
  * DIP Bot — live answers from TaskFlow + site tables.
  */
 const supabase = require('./supabaseClient');
+const { getBudgetPreparationCompletionDate } = require('./budgetPreparationSchedule');
+const {
+  getAfterCompletionMonthInterval,
+  getAfterCompletionOccurrences,
+  getMonthlyOccurrencesInRange,
+  getProjectStartWindowOccurrence,
+  getDayInterval,
+  getWeeklyOccurrencesInRange,
+  isDayIntervalOccurrence,
+  isMonthlyOccurrenceDate,
+  parseWeeklyDayFrequency,
+} = require('./recurringSchedule');
 
 function fmtDate(v) {
   if (!v) return '—';
@@ -37,7 +49,7 @@ const {
   isAssignmentOverdue,
   overdueSource,
   employeeWorkDueDate,
-  verificationDueAt,
+  verificationOverdueWorkingHours,
   verificationAllowedHours,
 } = require('./taskOverdue');
 const { elapsedWorkingHours } = require('./workingHours');
@@ -167,7 +179,7 @@ async function companyTaskSummary() {
   const pageSize = 1000;
   const tasks = [];
   const select =
-    'id, status, verification_status, target_date, assigned_to, description, priority, hours_to_complete, accepted_at, is_on_hold, verification_started_at, verification_allowed_hours, project:projects(name), assigned_to_user:users!tasks_assigned_to_fkey(id, full_name, department), verifier:users!tasks_verifier_id_fkey(full_name)';
+    'id, status, verification_status, target_date, assigned_to, description, priority, hours_to_complete, accepted_at, is_on_hold, verification_started_at, verification_allowed_hours, task_events, project:projects(name), assigned_to_user:users!tasks_assigned_to_fkey(id, full_name, department), verifier:users!tasks_verifier_id_fkey(full_name)';
   for (let from = 0; from < 20000; from += pageSize) {
     const { data, error } = await supabase
       .from('tasks')
@@ -364,8 +376,7 @@ function formatOverdueBlock(t, { showAssignee = false } = {}) {
       : t.status || 'Open';
 
   if (source === 'verification' && isVerificationOverdue(t, now)) {
-    const due = verificationDueAt(t);
-    const hrsPast = due ? Math.max(0, Math.floor(elapsedWorkingHours(due, now))) : 0;
+    const hrsPast = Math.floor(verificationOverdueWorkingHours(t, now));
     const verifier = t.verifier?.full_name || 'Verifier';
     return (
       `  • ${(t.description || 'Task').replace(/\s+/g, ' ').slice(0, 90)}\n` +
@@ -495,46 +506,65 @@ function shouldFireOn(task, date) {
   const freq = task.frequency;
   if (freq === 'Daily') return true;
   if (freq === 'Weekly') {
+    if (parseWeeklyDayFrequency(task.frequency_days)) {
+      return getWeeklyOccurrencesInRange(task, date, date).length > 0;
+    }
+    if (getDayInterval(task.frequency_days)) return isDayIntervalOccurrence(task, date);
     const days = String(task.frequency_days || '')
       .split(',')
       .map(Number);
     return days.includes(date.getDay());
   }
-  if (freq === 'Monthly') {
-    const raw = String(task.frequency_days || '').trim();
-    const rangeMatch = raw.match(/^(\d{1,2})\s*-\s*(\d{1,2})$/);
-    let from;
-    let to;
-    if (rangeMatch) {
-      from = Number(rangeMatch[1]);
-      to = Number(rangeMatch[2]);
-    } else {
-      const first = Number(String(raw).split(',')[0].trim());
-      from = Number.isFinite(first) && first >= 1 ? first : start.getDate();
-      to = from;
-    }
-    if (!Number.isFinite(from) || from < 1) from = start.getDate();
-    if (!Number.isFinite(to) || to < 1) to = from;
-    if (to < from) {
-      const swap = from;
-      from = to;
-      to = swap;
-    }
-    const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-    const day = date.getDate();
-    return day >= Math.min(from, lastDay) && day <= Math.min(to, lastDay);
-  }
+  if (freq === 'Monthly') return false;
   if (freq === 'Yearly') return date.getDate() === start.getDate() && date.getMonth() === start.getMonth();
   return false;
 }
 
-function fireDatesBeforeToday(task) {
-  const dates = [];
+function fireDatesBeforeToday(task, budgetPreparationCompletionDate = null) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const start = new Date(String(task.start_date).slice(0, 10) + 'T00:00:00');
   let cursor = new Date(today);
   cursor.setDate(cursor.getDate() - 30);
+
+  if (task.frequency === 'After every N months') {
+    if (!getAfterCompletionMonthInterval(task.frequency_days) || !budgetPreparationCompletionDate) return [];
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    return getAfterCompletionOccurrences(
+      task,
+      budgetPreparationCompletionDate,
+      ymdLocal(cursor),
+      ymdLocal(yesterday)
+    );
+  }
+
+  if (task.frequency === 'Monthly') {
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayYmd = ymdLocal(yesterday);
+    return getMonthlyOccurrencesInRange(
+      task,
+      ymdLocal(cursor),
+      yesterdayYmd,
+      yesterdayYmd
+    ).map(({ due_date }) => due_date);
+  }
+
+  if (task.frequency === 'Within 1.5 month of project start') {
+    const occurrence = getProjectStartWindowOccurrence(task);
+    return occurrence && occurrence.due_date < ymdLocal(today)
+      ? [occurrence.due_date]
+      : [];
+  }
+
+  if (task.frequency === 'Weekly' && parseWeeklyDayFrequency(task.frequency_days)) {
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    return getWeeklyOccurrencesInRange(task, ymdLocal(cursor), ymdLocal(yesterday));
+  }
+
+  const dates = [];
+  const start = new Date(String(task.start_date).slice(0, 10) + 'T00:00:00');
   if (cursor < start) cursor = new Date(start);
   while (cursor < today) {
     if (shouldFireOn(task, cursor)) dates.push(ymdLocal(cursor));
@@ -555,7 +585,7 @@ async function overdueRecurring(assignedTo) {
   let tq = supabase
     .from('recurring_tasks')
     .select(
-      `id, description, is_active, assigned_to, department_id, frequency, frequency_days, start_date, end_date,
+      `id, project_id, description, is_active, assigned_to, department_id, frequency, frequency_days, start_date, end_date,
        project:projects(name),
        department:departments(id,name),
        assigned_to_user:users!recurring_tasks_assigned_to_fkey(full_name)`
@@ -572,7 +602,7 @@ async function overdueRecurring(assignedTo) {
   const ids = list.map((t) => t.id);
   const { data: inst, error } = await supabase
     .from('recurring_task_instances')
-    .select('due_date, status, recurring_task_id')
+    .select('due_date, status, completed_at, recurring_task_id')
     .in('recurring_task_id', ids)
     .lt('due_date', today)
     .limit(800);
@@ -580,18 +610,32 @@ async function overdueRecurring(assignedTo) {
     console.warn('recurring overdue instances:', error.message);
     return [];
   }
+  const scheduleCache = new Map();
+  const budgetPreparationDates = new Map();
+  for (const task of list) {
+    if (task.frequency !== 'After every N months') continue;
+    budgetPreparationDates.set(
+      task.id,
+      await getBudgetPreparationCompletionDate(task.project_id, task.assigned_to, scheduleCache)
+    );
+  }
   const closed = new Set(['Completed', 'NotApplicable']);
   const taskMap = Object.fromEntries(list.map((t) => [t.id, t]));
   const seen = new Set();
   const rows = [];
   for (const r of inst || []) {
+    const task = taskMap[r.recurring_task_id];
+    if (task?.frequency === 'Monthly' && !isMonthlyOccurrenceDate(task, r.due_date)) continue;
     if (closed.has(r.status)) continue;
     const key = `${r.recurring_task_id}|${String(r.due_date).slice(0, 10)}`;
     seen.add(key);
-    rows.push({ due_date: r.due_date, status: r.status || 'Pending', task: taskMap[r.recurring_task_id] });
+    rows.push({ due_date: r.due_date, status: r.status || 'Pending', task });
   }
   for (const t of list) {
-    for (const ds of fireDatesBeforeToday(t)) {
+    for (const ds of fireDatesBeforeToday(
+      t,
+      budgetPreparationDates.get(t.id)
+    )) {
       const key = `${t.id}|${ds}`;
       if (seen.has(key)) continue;
       const existing = (inst || []).find(
@@ -793,7 +837,12 @@ function formatRecurringActive(rows) {
   return rows
     .slice(0, 40)
     .map((t) => {
-      const days = t.frequency_days ? ` (${t.frequency_days})` : '';
+      const weeklySchedule = parseWeeklyDayFrequency(t.frequency_days);
+      const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const scheduleLabel = weeklySchedule
+        ? `${weeklySchedule.days.map((day) => dayNames[day]).join(', ')}; every ${weeklySchedule.intervalDays} days`
+        : t.frequency_days;
+      const days = scheduleLabel ? ` (${scheduleLabel})` : '';
       return (
         `  • ${(t.description || 'Recurring task').replace(/\s+/g, ' ').slice(0, 90)}\n` +
         `    Assigned: ${t.assigned_to_user?.full_name || '—'}\n` +
@@ -1382,7 +1431,7 @@ async function listOverdueTasksForWa() {
   const columns =
     'id, description, target_date, priority, status, verification_status, assigned_to, ' +
     'assigned_at, created_at, accepted_at, resumed_at, hours_to_complete, original_hours_to_complete, ' +
-    'is_on_hold, hold_remaining_hours, held_at, verification_started_at, verification_allowed_hours, ' +
+    'is_on_hold, hold_remaining_hours, held_at, verification_started_at, verification_allowed_hours, task_events, ' +
     'project:projects(name), assignee:users!tasks_assigned_to_fkey(id, full_name, whatsapp_number)';
   const extras = ', original_target_date, reschedule_approved_target_date, reaccept_required, overdue_since_at';
 

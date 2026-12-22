@@ -95,12 +95,17 @@ router.get('/', async (req, res) => {
   try {
     let { data, error } = await supabase
       .from('users')
-      .select('id, username, full_name, department, designation, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, can_add_task, can_resolve_tickets, can_switch_office_site, can_switch_office_mdo, created_at, reporting_head_id, is_head, site_name, site_names, whatsapp_number')
+      .select('id, username, full_name, department, designation, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, can_add_task, can_resolve_tickets, can_upload_files, can_view_all_files, can_access_monthly_report, can_switch_office_site, can_switch_office_mdo, created_at, reporting_head_id, is_head, site_name, site_names, whatsapp_number')
       .order('created_at', { ascending: true });
-    if (error && /can_switch_office_mdo|can_add_task/i.test(error.message || '')) {
+    if (error && /can_upload_files|can_view_all_files|can_access_monthly_report/i.test(error.message || '')) {
+      return res.status(503).json({
+        error: 'Run backend/sql/add_file_report_permissions.sql in Supabase before managing file permissions.',
+      });
+    }
+    if (error && /can_switch_office_mdo|can_add_task|can_upload_files|can_view_all_files|can_access_monthly_report/i.test(error.message || '')) {
       ({ data, error } = await supabase
         .from('users')
-        .select('id, username, full_name, department, designation, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, can_resolve_tickets, can_switch_office_site, created_at, reporting_head_id, is_head, site_name, site_names, whatsapp_number')
+        .select('id, username, full_name, department, designation, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, can_resolve_tickets, can_upload_files, can_view_all_files, can_access_monthly_report, can_switch_office_site, created_at, reporting_head_id, is_head, site_name, site_names, whatsapp_number')
         .order('created_at', { ascending: true }));
     }
     if (error) throw error;
@@ -201,6 +206,7 @@ router.patch('/:id', async (req, res) => {
     const {
       full_name, department, designation, role, is_active, can_verify,
       is_mis_executive, can_add_site, can_add_employee, can_add_task, can_resolve_tickets,
+      can_upload_files, can_view_all_files, can_access_monthly_report,
       can_switch_office_site, can_switch_office_mdo, reporting_head_id,
       is_head, site_name, site_names, whatsapp_number
     } = body;
@@ -245,6 +251,9 @@ router.patch('/:id', async (req, res) => {
     if (can_add_employee !== undefined) updates.can_add_employee = asBool(can_add_employee);
     if (can_add_task !== undefined) updates.can_add_task = asBool(can_add_task);
     if (can_resolve_tickets !== undefined) updates.can_resolve_tickets = asBool(can_resolve_tickets);
+    if (can_upload_files !== undefined) updates.can_upload_files = asBool(can_upload_files);
+    if (can_view_all_files !== undefined) updates.can_view_all_files = asBool(can_view_all_files);
+    if (can_access_monthly_report !== undefined) updates.can_access_monthly_report = asBool(can_access_monthly_report);
     if (can_switch_office_site !== undefined) updates.can_switch_office_site = asBool(can_switch_office_site);
     if (can_switch_office_mdo !== undefined) updates.can_switch_office_mdo = asBool(can_switch_office_mdo);
     // reporting_head_id is optional — '' / null clears it back to "no head / top level".
@@ -266,9 +275,9 @@ router.patch('/:id', async (req, res) => {
     }
 
     const selectFull =
-      'id, username, full_name, department, designation, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, can_add_task, can_resolve_tickets, can_switch_office_site, can_switch_office_mdo, reporting_head_id, is_head, site_name, site_names, whatsapp_number';
+      'id, username, full_name, department, designation, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, can_add_task, can_resolve_tickets, can_upload_files, can_view_all_files, can_access_monthly_report, can_switch_office_site, can_switch_office_mdo, reporting_head_id, is_head, site_name, site_names, whatsapp_number';
     const selectNoMdo =
-      'id, username, full_name, department, designation, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, can_add_task, can_resolve_tickets, can_switch_office_site, reporting_head_id, is_head, site_name, site_names, whatsapp_number';
+      'id, username, full_name, department, designation, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, can_add_task, can_resolve_tickets, can_upload_files, can_view_all_files, can_access_monthly_report, can_switch_office_site, reporting_head_id, is_head, site_name, site_names, whatsapp_number';
 
     let { data, error } = await supabase
       .from('users')
@@ -281,6 +290,12 @@ router.patch('/:id', async (req, res) => {
       return res.status(400).json({
         error: 'Run backend/sql/add_can_add_task.sql in Supabase, then try again.',
         hint: 'Missing users.can_add_task column',
+      });
+    }
+
+    if (error && /can_upload_files|can_view_all_files|can_access_monthly_report/i.test(error.message || '')) {
+      return res.status(400).json({
+        error: 'Run backend/sql/add_file_report_permissions.sql in Supabase, then try again.',
       });
     }
 
@@ -339,6 +354,7 @@ router.post('/:id/reset-password', async (req, res) => {
 router.get('/free-status', async (req, res) => {
   try {
     const { addWorkingHours } = require('../lib/workingHours');
+    const { verificationWorkDueDate } = require('../lib/taskOverdue');
 
     // 1. All active, non-client employees
     const { data: employees, error: empErr } = await supabase
@@ -359,11 +375,21 @@ router.get('/free-status', async (req, res) => {
 
     // 2. All open tasks assigned to those employees
     // Exclude Completed, Rejected, Verified statuses
-    const { data: tasks, error: taskErr } = await supabase
-      .from('tasks')
-      .select('id, assigned_to, status, verification_status, accepted_at, assigned_at, hours_to_complete, original_hours_to_complete, created_at, target_date, work_due_at')
-      .in('assigned_to', empIds);
+    const [assignedResult, verificationResult] = await Promise.all([
+      supabase
+        .from('tasks')
+        .select('id, assigned_to, status, verification_status, accepted_at, assigned_at, hours_to_complete, original_hours_to_complete, created_at, target_date, work_due_at')
+        .in('assigned_to', empIds),
+      supabase
+        .from('tasks')
+        .select('id, verifier_id, status, verification_status, verification_started_at, verification_allowed_hours, task_events')
+        .in('verifier_id', empIds)
+        .eq('verification_status', 'Pending Verification'),
+    ]);
+    const { data: tasks, error: taskErr } = assignedResult;
     if (taskErr) throw taskErr;
+    const { data: verificationTasks, error: verificationErr } = verificationResult;
+    if (verificationErr) throw verificationErr;
 
     const now = new Date();
     const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -379,6 +405,18 @@ router.get('/free-status', async (req, res) => {
       if (['pending verification', 'verified'].includes(verificationStatus)) return;
       if (!tasksByEmp.has(uid)) tasksByEmp.set(uid, []);
       tasksByEmp.get(uid).push(t);
+    });
+
+    // Include assigned verification work. Started verifications use their
+    // chosen work-hours deadline, including any leave pauses.
+    const verificationsByEmp = new Map();
+    (verificationTasks || []).forEach((task) => {
+      if (['completed', 'rejected', 'verified'].includes(String(task.status || '').trim().toLowerCase())) return;
+      const due = verificationWorkDueDate(task, now);
+      if (!verificationsByEmp.has(task.verifier_id)) verificationsByEmp.set(task.verifier_id, []);
+      verificationsByEmp.get(task.verifier_id).push({
+        due,
+      });
     });
 
     // Compute the real employee deadline for a single task, mirroring employeeDueDate():
@@ -418,8 +456,11 @@ router.get('/free-status', async (req, res) => {
 
     const result = teamEmps.map((emp) => {
       const openTasks = tasksByEmp.get(emp.id) || [];
+      const verificationWork = verificationsByEmp.get(emp.id) || [];
+      const activeVerifications = verificationWork.filter((verification) => verification.due);
+      const hasUnstartedVerification = verificationWork.some((verification) => !verification.due);
 
-      if (openTasks.length === 0) {
+      if (openTasks.length === 0 && verificationWork.length === 0) {
         return {
           id: emp.id,
           full_name: emp.full_name,
@@ -433,18 +474,24 @@ router.get('/free-status', async (req, res) => {
       }
 
       // Latest deadline across all open tasks = when the employee will finally be free
-      let latestFreeMs = 0;
+      let latestFreeMs = Number.NEGATIVE_INFINITY;
       openTasks.forEach((t) => {
         const due = taskDeadline(t);
         if (due.getTime() > latestFreeMs) latestFreeMs = due.getTime();
       });
+      activeVerifications.forEach((verification) => {
+        if (verification.due.getTime() > latestFreeMs) latestFreeMs = verification.due.getTime();
+      });
 
-      const freeAt = new Date(latestFreeMs);
-      const msUntilFree = freeAt.getTime() - now.getTime();
+      const freeAt = Number.isFinite(latestFreeMs) ? new Date(latestFreeMs) : null;
+      const msUntilFree = freeAt ? freeAt.getTime() - now.getTime() : null;
 
       let status, next_free_label;
 
-      if (msUntilFree <= 0) {
+      if (hasUnstartedVerification) {
+        status = 'busy';
+        next_free_label = 'Verification pending';
+      } else if (msUntilFree <= 0) {
         // An unresolved task remains active after its deadline; do not report
         // the employee as free just because the planned deadline has passed.
         status = 'busy';
@@ -467,8 +514,8 @@ router.get('/free-status', async (req, res) => {
         department: emp.department || '',
         designation: emp.designation || '',
         status,
-        free_at: freeAt.toISOString(),
-        open_task_count: openTasks.length,
+        free_at: freeAt?.toISOString() || null,
+        open_task_count: openTasks.length + verificationWork.length,
         next_free_label,
       };
     });

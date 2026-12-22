@@ -5,8 +5,12 @@ export function isChristmasSeason(date = new Date()) {
     && !Number.isNaN(date.getTime())
     && date.getFullYear() === 2026
     && date.getMonth() === 11
-    && date.getDate() >= 20
+    && date.getDate() >= 19
     && date.getDate() <= 31;
+}
+
+export function showChristmasVerifiedCelebration() {
+  if (typeof window !== 'undefined') window.__showXmasVerifiedPopup?.();
 }
 
 export function useChristmasSeason() {

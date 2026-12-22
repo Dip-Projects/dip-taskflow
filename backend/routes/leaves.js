@@ -4,7 +4,13 @@ const { requireAuth, requireAdminOrHr, requireAdmin } = require('../middleware/a
 const { sendWhatsAppTemplate, normalizeWhatsAppNumber, sendLeaveAlertTemplate } = require('../lib/whatsapp');
 const { findBeenaOrPcUsers } = require('../lib/taskListDigest');
 const { elapsedWorkingHours } = require('../lib/workingHours');
-const { workTimerAnchor, workTimerBudgetHours } = require('../lib/taskOverdue');
+const {
+  workTimerAnchor,
+  workTimerBudgetHours,
+  verificationOverdueWorkingHours,
+  verificationWorkDueDate,
+} = require('../lib/taskOverdue');
+const { leaveVerificationWindow } = require('../lib/verificationLeaveTimers');
 const {
   buildOfficeLeaveBalance,
   leaveDayCount,
@@ -279,6 +285,122 @@ function todayYmd() {
 
 function taskDay(iso) {
   return String(iso || '').slice(0, 10);
+}
+
+function taskEventsOf(task) {
+  if (Array.isArray(task?.task_events)) return task.task_events;
+  if (typeof task?.task_events === 'string') {
+    try {
+      const parsed = JSON.parse(task.task_events);
+      if (Array.isArray(parsed)) return parsed;
+    } catch (error) {
+      throw new Error(`Could not parse task event history: ${error.message}`);
+    }
+    throw new Error('Task event history is not a JSON array');
+  }
+  return [];
+}
+
+async function pauseVerifierTimersForLeave(leave, actorId) {
+  const now = new Date();
+  const window = leaveVerificationWindow(leave, now);
+  if (!window) return { paused: 0, errors: [] };
+
+  const { data: tasks, error } = await supabase
+    .from('tasks')
+    .select('id, verification_status, verification_started_at, verification_allowed_hours, task_events')
+    .eq('verifier_id', leave.user_id)
+    .eq('verification_status', 'Pending Verification')
+    .not('verification_started_at', 'is', null);
+  if (error) throw error;
+
+  let paused = 0;
+  const errors = [];
+  for (const task of tasks || []) {
+    try {
+      const events = taskEventsOf(task);
+      if (events.some((event) =>
+        event?.action === 'verification_leave_hold'
+        && String(event.leave_id) === String(leave.id)
+      )) continue;
+
+      const heldAt = new Date(window.held_at);
+      if (new Date(task.verification_started_at) > heldAt) continue;
+      const holdEvent = {
+        at: window.held_at,
+        action: 'verification_leave_hold',
+        by: actorId,
+        leave_id: leave.id,
+        resume_at: window.resume_at,
+        overdue_hours_at_hold: verificationOverdueWorkingHours(task, heldAt),
+        work_due_at_at_hold: verificationWorkDueDate(task, heldAt)?.toISOString() || null,
+      };
+      const { data: updated, error: updateError } = await supabase
+        .from('tasks')
+        .update({ task_events: [...events, holdEvent].slice(-80) })
+        .eq('id', task.id)
+        .eq('verification_status', 'Pending Verification')
+        .select('id')
+        .maybeSingle();
+      if (updateError) {
+        errors.push({ task_id: task.id, error: updateError.message || 'Could not pause verification timer' });
+      } else if (updated) {
+        paused += 1;
+      }
+    } catch (taskError) {
+      errors.push({ task_id: task.id, error: taskError.message || 'Could not pause verification timer' });
+    }
+  }
+  return { paused, errors };
+}
+
+async function cancelVerifierTimersForLeave(leave, actorId) {
+  const { data: tasks, error } = await supabase
+    .from('tasks')
+    .select('id, task_events')
+    .eq('verifier_id', leave.user_id)
+    .eq('verification_status', 'Pending Verification');
+  if (error) throw error;
+
+  let resumed = 0;
+  const errors = [];
+  for (const task of tasks || []) {
+    try {
+      const events = taskEventsOf(task);
+      const hasUncancelledHold = events.some((event) =>
+        event?.action === 'verification_leave_hold'
+        && String(event.leave_id) === String(leave.id)
+        && !events.some((item) =>
+          item?.action === 'verification_leave_cancelled'
+          && String(item.leave_id) === String(leave.id)
+        )
+      );
+      if (!hasUncancelledHold) continue;
+
+      const { data: updated, error: updateError } = await supabase
+        .from('tasks')
+        .update({
+          task_events: [...events, {
+            at: new Date().toISOString(),
+            action: 'verification_leave_cancelled',
+            by: actorId,
+            leave_id: leave.id,
+          }].slice(-80),
+        })
+        .eq('id', task.id)
+        .eq('verification_status', 'Pending Verification')
+        .select('id')
+        .maybeSingle();
+      if (updateError) {
+        errors.push({ task_id: task.id, error: updateError.message || 'Could not resume verification timer' });
+      } else if (updated) {
+        resumed += 1;
+      }
+    } catch (taskError) {
+      errors.push({ task_id: task.id, error: taskError.message || 'Could not resume verification timer' });
+    }
+  }
+  return { resumed, errors };
 }
 
 async function fetchLeaveWindowTasks(leave) {
@@ -1971,7 +2093,7 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
 
     const { data: existing, error: fetchErr } = await supabase
       .from('leaves')
-      .select('id, status, user_id, buddy_id, buddy_status, from_date, to_date')
+      .select('id, status, user_id, buddy_id, buddy_status, from_date, to_date, is_half_day, half_day_period')
       .eq('id', id)
       .maybeSingle();
     if (fetchErr) {
@@ -1979,7 +2101,7 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
         // Approve without buddy checks if schema not ready
         const { data: basic, error: bErr } = await supabase
           .from('leaves')
-          .select('id, status, user_id, from_date, to_date')
+          .select('id, status, user_id, from_date, to_date, is_half_day, half_day_period')
           .eq('id', id)
           .maybeSingle();
         if (bErr) throw bErr;
@@ -1999,7 +2121,21 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
           .select(LEAVE_SELECT_BASIC)
           .single();
         if (error) throw error;
-        return res.json({ ...withBuddyDefaults([data])[0], tasks_transferred: 0 });
+        let verificationTimers = { paused: 0, errors: [] };
+        try {
+          verificationTimers = await pauseVerifierTimersForLeave(basic, req.user.id);
+        } catch (pauseErr) {
+          verificationTimers.errors.push({ error: pauseErr.message || 'Could not pause verification timers' });
+        }
+        if (verificationTimers.errors.length) {
+          console.error('Leave approved but verification timers were not all paused:', verificationTimers.errors);
+        }
+        return res.json({
+          ...withBuddyDefaults([data])[0],
+          tasks_transferred: 0,
+          verification_timers_paused: verificationTimers.paused,
+          verification_timer_errors: verificationTimers.errors,
+        });
       }
       throw fetchErr;
     }
@@ -2050,6 +2186,16 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
 
     if (error) throw error;
 
+    let verificationTimers = { paused: 0, errors: [] };
+    try {
+      verificationTimers = await pauseVerifierTimersForLeave(existing, req.user.id);
+    } catch (pauseErr) {
+      verificationTimers.errors.push({ error: pauseErr.message || 'Could not pause verification timers' });
+    }
+    if (verificationTimers.errors.length) {
+      console.error('Leave approved but verification timers were not all paused:', verificationTimers.errors);
+    }
+
     let transferred = 0;
     if (existing.buddy_status === 'Accepted') {
       const transfer = await transferTasksToBuddy({
@@ -2082,7 +2228,13 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
       );
     }
 
-    res.json({ ...data, tasks_transferred: transferred, cover_needed: coverNeeded });
+    res.json({
+      ...data,
+      tasks_transferred: transferred,
+      cover_needed: coverNeeded,
+      verification_timers_paused: verificationTimers.paused,
+      verification_timer_errors: verificationTimers.errors,
+    });
   } catch (err) {
     console.error('Approve leave error:', err.message);
     res.status(500).json({ error: err.message || 'Could not approve leave request' });
@@ -2181,9 +2333,23 @@ router.delete('/:id', async (req, res) => {
       console.warn('Leave cancellation task revert skip:', revertErr.message);
     }
 
+    let verificationTimers = { resumed: 0, errors: [] };
+    try {
+      verificationTimers = await cancelVerifierTimersForLeave(existing, req.user.id);
+    } catch (resumeErr) {
+      verificationTimers.errors.push({ error: resumeErr.message || 'Could not resume verification timers' });
+    }
+    if (verificationTimers.errors.length) {
+      console.error('Leave cancelled but verification timers were not all resumed:', verificationTimers.errors);
+    }
+
     const { error } = await supabase.from('leaves').delete().eq('id', id);
     if (error) throw error;
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      verification_timers_resumed: verificationTimers.resumed,
+      verification_timer_errors: verificationTimers.errors,
+    });
   } catch (err) {
     console.error('Cancel leave error:', err.message);
     res.status(500).json({ error: err.message || 'Could not cancel leave request' });

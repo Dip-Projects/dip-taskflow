@@ -6,7 +6,7 @@ const { requireAuth, signToken } = require('../middleware/auth');
 const router = express.Router();
 
 const USER_SELECT_FULL =
-  'id, username, password_hash, full_name, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, can_add_task, can_resolve_tickets, can_switch_office_site, can_switch_office_mdo, department, department_id, designation, is_head, site_name, site_names';
+  'id, username, password_hash, full_name, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, can_add_task, can_resolve_tickets, can_upload_files, can_view_all_files, can_access_monthly_report, can_switch_office_site, can_switch_office_mdo, department, department_id, designation, is_head, site_name, site_names';
 const USER_SELECT_BASIC =
   'id, username, password_hash, full_name, role, is_active, can_verify, is_mis_executive, can_add_site, can_add_employee, department, department_id, designation';
 
@@ -55,6 +55,9 @@ function toPayload(user) {
     can_add_employee: !!user.can_add_employee,
     can_add_task: !!user.can_add_task,
     can_resolve_tickets: !!user.can_resolve_tickets,
+    can_upload_files: !!user.can_upload_files,
+    can_view_all_files: !!user.can_view_all_files,
+    can_access_monthly_report: !!user.can_access_monthly_report,
   };
 }
 
@@ -68,7 +71,7 @@ async function loadUserByUsername(username) {
     .eq('username', raw)
     .maybeSingle();
 
-  if (error && /is_head|site_name|site_names|can_switch_office_site|can_switch_office_mdo|can_resolve_tickets|can_add_task/i.test(error.message || '')) {
+  if (error && /is_head|site_name|site_names|can_switch_office_site|can_switch_office_mdo|can_resolve_tickets|can_add_task|can_upload_files|can_view_all_files|can_access_monthly_report/i.test(error.message || '')) {
     ({ data, error } = await supabase
       .from('users')
       .select(USER_SELECT_BASIC)
@@ -86,7 +89,7 @@ async function loadUserByUsername(username) {
     .select(USER_SELECT_FULL)
     .ilike('username', escaped)
     .limit(5));
-  if (error && /is_head|site_name|site_names|can_switch_office_site|can_switch_office_mdo|can_resolve_tickets|can_add_task/i.test(error.message || '')) {
+  if (error && /is_head|site_name|site_names|can_switch_office_site|can_switch_office_mdo|can_resolve_tickets|can_add_task|can_upload_files|can_view_all_files|can_access_monthly_report/i.test(error.message || '')) {
     ({ data: list, error } = await supabase
       .from('users')
       .select(USER_SELECT_BASIC)
@@ -105,7 +108,7 @@ async function loadUserById(id) {
     .eq('id', id)
     .maybeSingle();
 
-  if (error && /is_head|site_name|site_names|can_switch_office_site|can_switch_office_mdo|can_resolve_tickets|can_add_task/i.test(error.message || '')) {
+  if (error && /is_head|site_name|site_names|can_switch_office_site|can_switch_office_mdo|can_resolve_tickets|can_add_task|can_upload_files|can_view_all_files|can_access_monthly_report/i.test(error.message || '')) {
     ({ data, error } = await supabase
       .from('users')
       .select(

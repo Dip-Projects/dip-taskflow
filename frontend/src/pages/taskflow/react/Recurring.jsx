@@ -200,6 +200,10 @@ export default function Recurring() {
         <div className="tfr-list">
           {rows.map((t) => {
             const instance = t.instance || t.today_instance || t.pending_instance;
+            const instanceStatus = instance?.status || (t.is_active === false ? 'Inactive' : 'Active');
+            const status = t.is_overdue && instanceStatus === 'Pending'
+              ? 'Pending (Overdue)'
+              : instanceStatus;
             const rowKey = `${t.id}-${t.due_date || instance?.id || 'x'}`;
             return (
               <article key={rowKey} className="tfr-card">
@@ -213,8 +217,7 @@ export default function Recurring() {
                 </div>
                 <h3>{t.description || 'Recurring task'}</h3>
                 <p className="tfr-sub">
-                  {t.project?.name || '—'} · {t.task_type?.name || '—'} ·{' '}
-                  {instance?.status || (t.is_active === false ? 'Inactive' : 'Active')}
+                  {t.project?.name || '—'} · {t.task_type?.name || '—'} · {status}
                 </p>
                 <div className="tfr-actions">
                   {tab === 'my' && instance?.id && instance.status !== 'Completed' && (

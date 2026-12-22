@@ -24,6 +24,9 @@ create table if not exists users (
   role text not null check (role in ('admin', 'employee', 'head', 'client')),
   is_active boolean not null default true,
   can_verify boolean not null default false,
+  can_upload_files boolean not null default false,
+  can_view_all_files boolean not null default false,
+  can_access_monthly_report boolean not null default false,
   created_at timestamptz not null default now()
 );
 
@@ -47,11 +50,43 @@ create table if not exists projects (
   team_leader_id uuid references users(id),
   coordinator_id uuid references users(id),
   site_incharge_id uuid references users(id),
+  back_office_responsible_id uuid references users(id),
+  project_office_head_id uuid references users(id),
   parent_site_id uuid references projects(id) on delete set null
 );
 
 create index if not exists idx_projects_parent_site_id
   on projects(parent_site_id);
+
+create table if not exists project_deliverables (
+  id uuid primary key default gen_random_uuid(),
+  name text unique not null,
+  created_at timestamptz not null default now()
+);
+alter table project_deliverables enable row level security;
+grant all on project_deliverables to service_role;
+
+create table if not exists project_deliverable_assignments (
+  project_id uuid not null references projects(id) on delete cascade,
+  deliverable_id uuid not null references project_deliverables(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  frequency text,
+  frequency_days text,
+  start_date date,
+  end_date date,
+  task_description text,
+  created_at timestamptz not null default now(),
+  primary key (project_id, deliverable_id, user_id)
+);
+
+alter table project_deliverable_assignments add column if not exists frequency text;
+alter table project_deliverable_assignments add column if not exists frequency_days text;
+alter table project_deliverable_assignments add column if not exists start_date date;
+alter table project_deliverable_assignments add column if not exists end_date date;
+alter table project_deliverable_assignments add column if not exists task_description text;
+
+alter table project_deliverable_assignments enable row level security;
+grant all on project_deliverable_assignments to service_role;
 
 create table if not exists task_types (
   id uuid primary key default gen_random_uuid(),
@@ -60,6 +95,9 @@ create table if not exists task_types (
 );
 
 alter table task_types add column if not exists is_default boolean not null default true;
+insert into task_types (name, is_default)
+values ('Deliverable', false)
+on conflict (name) do nothing;
 
 -- Default checkpoint template per task type. When an admin picks a Task Type
 -- while creating/editing a recurring task, these labels are pre-filled into
@@ -128,8 +166,15 @@ create table if not exists recurring_tasks (
   assigned_by uuid not null references users(id),
   description text not null,
   priority text not null default 'Medium' check (priority in ('Low', 'Medium', 'High')),
-  frequency text not null check (frequency in ('Daily', 'Weekly', 'Monthly', 'Yearly')),
-  frequency_days text, -- comma-separated day numbers (0=Sun..6=Sat), only used for Weekly
+  frequency text not null check (frequency in (
+    'Daily',
+    'Weekly',
+    'Monthly',
+    'Yearly',
+    'Within 1.5 month of project start',
+    'After every N months'
+  )),
+  frequency_days text, -- Weekly: weekdays/interval; Monthly: day range; After every N months: N
   start_date date not null,
   end_date date,
   is_active boolean not null default true,
@@ -142,6 +187,214 @@ create table if not exists recurring_tasks (
 
 create index if not exists idx_recurring_tasks_assigned_to on recurring_tasks(assigned_to);
 create index if not exists idx_recurring_tasks_active on recurring_tasks(is_active);
+
+alter table project_deliverable_assignments
+  add column if not exists recurring_task_id uuid references recurring_tasks(id) on delete set null;
+
+create or replace function public.save_project_deliverable_assignments(
+  p_project_id uuid,
+  p_assigned_by uuid,
+  p_task_type_id uuid,
+  p_assignments jsonb
+)
+returns void
+language plpgsql
+security invoker
+as $$
+declare
+  assignment record;
+  recurring_id uuid;
+  project_start_date date;
+  assignment_start_date date;
+  assignment_end_date date;
+begin
+  if jsonb_typeof(p_assignments) is distinct from 'array' then
+    raise exception 'Deliverable assignments must be a JSON array';
+  end if;
+
+  if jsonb_array_length(p_assignments) > 0 and p_task_type_id is null then
+    raise exception 'Deliverable task type is required';
+  end if;
+
+  if exists (
+    select 1
+    from jsonb_to_recordset(p_assignments) as selected(deliverable_id uuid, frequency text)
+    where selected.frequency = 'After every N months'
+  ) and not exists (
+    select 1
+    from jsonb_to_recordset(p_assignments) as selected(deliverable_id uuid, frequency text)
+    join project_deliverables deliverable on deliverable.id = selected.deliverable_id
+    where selected.frequency = 'Within 1.5 month of project start'
+      and lower(trim(deliverable.name)) = 'budget preparation'
+  ) then
+    raise exception 'After every N months requires Budget Preparation with the project-start frequency';
+  end if;
+
+  select p.start_date
+  into project_start_date
+  from projects p
+  where p.id = p_project_id;
+
+  update recurring_tasks task
+  set is_active = false
+  from project_deliverable_assignments current_assignment
+  where current_assignment.project_id = p_project_id
+    and current_assignment.recurring_task_id = task.id
+    and not exists (
+      select 1
+      from jsonb_to_recordset(p_assignments) as selected(deliverable_id uuid, user_id uuid)
+      where selected.deliverable_id = current_assignment.deliverable_id
+        and selected.user_id = current_assignment.user_id
+    );
+
+  delete from project_deliverable_assignments current_assignment
+  where current_assignment.project_id = p_project_id
+    and not exists (
+      select 1
+      from jsonb_to_recordset(p_assignments) as selected(deliverable_id uuid, user_id uuid)
+      where selected.deliverable_id = current_assignment.deliverable_id
+        and selected.user_id = current_assignment.user_id
+    );
+
+  for assignment in
+    select *
+    from jsonb_to_recordset(p_assignments) as item(
+      deliverable_id uuid,
+      user_id uuid,
+      frequency text,
+      frequency_days text,
+      start_date date,
+      end_date date,
+      task_description text
+    )
+  loop
+    if assignment.frequency is null
+      or assignment.frequency not in (
+        'Daily',
+        'Weekly',
+        'Monthly',
+        'After every N months',
+        'Within 1.5 month of project start'
+      ) then
+      raise exception 'The selected deliverable frequency is not supported';
+    end if;
+    assignment_start_date := assignment.start_date;
+    assignment_end_date := assignment.end_date;
+    if assignment.frequency = 'Within 1.5 month of project start' then
+      if project_start_date is null then
+        raise exception 'Set the project start date before assigning this frequency';
+      end if;
+      assignment_start_date := project_start_date;
+      assignment_end_date := project_start_date + 45;
+    end if;
+    if assignment_start_date is null
+      or (assignment_end_date is not null and assignment_end_date < assignment_start_date)
+      or nullif(trim(assignment.task_description), '') is null then
+      raise exception 'Each recurring deliverable needs a description and valid active dates';
+    end if;
+    if assignment.frequency = 'After every N months' then
+      if coalesce(assignment.frequency_days, '') !~ '^[1-9][0-9]{0,2}$' then
+        raise exception 'After every N months needs a whole-number interval from 1 to 120';
+      end if;
+      if assignment.frequency_days::integer > 120 then
+        raise exception 'After every N months needs a whole-number interval from 1 to 120';
+      end if;
+    end if;
+    if assignment.frequency = 'Weekly' then
+      if coalesce(assignment.frequency_days, '') !~ '^[0-6](,[0-6])*$'
+        and coalesce(assignment.frequency_days, '') !~ '^days:[0-6](,[0-6])*;interval:(7|15)$'
+        and coalesce(assignment.frequency_days, '') !~ '^every:[1-9][0-9]{0,9}$' then
+        raise exception 'Weekly deliverables need valid weekdays and a 7- or 15-day interval';
+      end if;
+      if coalesce(assignment.frequency_days, '') ~ '^every:[1-9][0-9]{0,9}$' then
+        if substring(assignment.frequency_days from 7)::bigint > 2147483647 then
+          raise exception 'Weekly interval must be no greater than 2147483647 days';
+        end if;
+      end if;
+    end if;
+    if assignment.frequency = 'Monthly' then
+      if coalesce(assignment.frequency_days, '') !~ '^[0-9]{1,2}(-[0-9]{1,2})?$' then
+        raise exception 'Monthly deliverables need a valid day or day range';
+      end if;
+      if split_part(assignment.frequency_days, '-', 1)::integer < 1
+        or split_part(assignment.frequency_days, '-', 1)::integer > 31
+        or coalesce(nullif(split_part(assignment.frequency_days, '-', 2), '')::integer,
+                    split_part(assignment.frequency_days, '-', 1)::integer) < split_part(assignment.frequency_days, '-', 1)::integer
+        or coalesce(nullif(split_part(assignment.frequency_days, '-', 2), '')::integer,
+                    split_part(assignment.frequency_days, '-', 1)::integer) > 31 then
+        raise exception 'Monthly deliverable days must be between 1 and 31';
+      end if;
+    end if;
+
+    recurring_id := null;
+    select current_assignment.recurring_task_id
+    into recurring_id
+    from project_deliverable_assignments current_assignment
+    where current_assignment.project_id = p_project_id
+      and current_assignment.deliverable_id = assignment.deliverable_id
+      and current_assignment.user_id = assignment.user_id;
+
+    if recurring_id is null then
+      insert into recurring_tasks (
+        project_id, task_type_id, assigned_to, assigned_by, description,
+        priority, frequency, frequency_days, start_date, end_date, is_active
+      ) values (
+        p_project_id, p_task_type_id, assignment.user_id, p_assigned_by,
+        trim(assignment.task_description), 'Medium', assignment.frequency,
+        nullif(assignment.frequency_days, ''), assignment_start_date, assignment_end_date, true
+      )
+      returning id into recurring_id;
+    else
+      update recurring_tasks
+      set project_id = p_project_id,
+          task_type_id = p_task_type_id,
+          assigned_to = assignment.user_id,
+          assigned_by = p_assigned_by,
+          description = trim(assignment.task_description),
+          priority = 'Medium',
+          frequency = assignment.frequency,
+          frequency_days = nullif(assignment.frequency_days, ''),
+          start_date = assignment_start_date,
+          end_date = assignment_end_date,
+          is_active = true
+      where id = recurring_id;
+      if not found then
+        insert into recurring_tasks (
+          project_id, task_type_id, assigned_to, assigned_by, description,
+          priority, frequency, frequency_days, start_date, end_date, is_active
+        ) values (
+          p_project_id, p_task_type_id, assignment.user_id, p_assigned_by,
+          trim(assignment.task_description), 'Medium', assignment.frequency,
+          nullif(assignment.frequency_days, ''), assignment_start_date, assignment_end_date, true
+        )
+        returning id into recurring_id;
+      end if;
+    end if;
+
+    insert into project_deliverable_assignments (
+      project_id, deliverable_id, user_id, frequency, frequency_days,
+      start_date, end_date, task_description, recurring_task_id
+    ) values (
+      p_project_id, assignment.deliverable_id, assignment.user_id,
+      assignment.frequency, nullif(assignment.frequency_days, ''),
+      assignment_start_date, assignment_end_date,
+      trim(assignment.task_description), recurring_id
+    )
+    on conflict (project_id, deliverable_id, user_id) do update set
+      frequency = excluded.frequency,
+      frequency_days = excluded.frequency_days,
+      start_date = excluded.start_date,
+      end_date = excluded.end_date,
+      task_description = excluded.task_description,
+      recurring_task_id = excluded.recurring_task_id;
+  end loop;
+end;
+$$;
+
+revoke all on function public.save_project_deliverable_assignments(uuid, uuid, uuid, jsonb)
+  from public, anon, authenticated;
+grant execute on function public.save_project_deliverable_assignments(uuid, uuid, uuid, jsonb)
+  to service_role;
 
 -- Checkpoints that belong to one specific recurring task (the list shown
 -- in the create/edit modal and saved with that task).
@@ -1274,6 +1527,11 @@ alter table public.users
 
 alter table public.users
   add column if not exists can_resolve_tickets boolean not null default false;
+
+alter table public.users
+  add column if not exists can_upload_files boolean not null default false,
+  add column if not exists can_view_all_files boolean not null default false,
+  add column if not exists can_access_monthly_report boolean not null default false;
 
 alter table public.users
   add column if not exists whatsapp_number text;

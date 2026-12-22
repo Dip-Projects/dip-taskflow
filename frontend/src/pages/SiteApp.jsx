@@ -4,10 +4,13 @@ import { useAuth } from '../auth/AuthContext';
 import { syncSiteUser, isSitePortalOnlyStaff } from '../lib/api';
 import SitePortal from './site/SitePortal';
 import QrAttendance from './site/QrAttendance';
+import ChristmasDecor from '../components/ChristmasDecor';
+import { useChristmasSeason } from '../lib/christmasSeason';
 import './SurfaceToggle.css';
 
 export default function SiteApp() {
   const { user, isAuthenticated, canToggleSite, canToggleMdo, isSiteEngineer } = useAuth();
+  const christmasSeason = useChristmasSeason();
   const navigate = useNavigate();
   const location = useLocation();
   const isQrScan = /\/site\/qr-scan\/?$/.test(location.pathname);
@@ -39,7 +42,8 @@ export default function SiteApp() {
   };
 
   return (
-    <div className="site-shell site-theme">
+    <div className={`site-shell site-theme${christmasSeason ? ' christmas-site' : ''}`}>
+      {christmasSeason && <ChristmasDecor />}
       {canToggleSite && !isQrScan && (
         <div className="tf-surface-bar">
           <span className="tf-surface-label">Switch view</span>
@@ -56,7 +60,7 @@ export default function SiteApp() {
       <div className="site-shell-body">
         <Routes>
           <Route path="qr-scan" element={<QrAttendance />} />
-          <Route path="*" element={<SitePortal />} />
+          <Route path="*" element={<SitePortal christmasSeason={christmasSeason} />} />
         </Routes>
       </div>
     </div>

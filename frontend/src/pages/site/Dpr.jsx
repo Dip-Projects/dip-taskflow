@@ -4,6 +4,7 @@ import LOGO_URL from "../../assets/logo.png";
 import { supabase, supabaseUrl, supabaseAnonKey } from '../../lib/supabase';
 import { ensureSiteBucket, sanitizeBucketName, SITE_FILES_BUCKET, uploadViaApi } from '../../lib/ensureBucket';
 import { fetchActiveSiteNames, filterActiveSiteNames } from '../../lib/siteVisibility';
+import { showChristmasVerifiedCelebration } from '../../lib/christmasSeason';
 
 const todayStr = () => {
   const d = new Date();
@@ -4881,6 +4882,7 @@ function DprForm({ user }) {
         photo_folder: null,
       });
       setSubmitted(true);
+      showChristmasVerifiedCelebration();
       draftOpenedRef.current = false;
     } catch (err) {
       showToast("err", err.message, 10000);
@@ -5015,6 +5017,7 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
       setPdfUrl(pdfPublicUrl);
       setMaterialReq([]);
       setSubmitted(true);
+      showChristmasVerifiedCelebration();
       if (pdfUsedTextFallback) {
         showToast(
           "err",
@@ -5385,6 +5388,7 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
       openWhatsAppShare(text);
 
       setSubmitted(true);
+      showChristmasVerifiedCelebration();
     } catch (err) {
       showToast("err", err.message, 10000);
     }

@@ -2114,7 +2114,7 @@ function SniButton({ itemKey, icon, label, isActive, isHovered, onEnter, onLeave
   );
 }
 
-export default function SitePortal() {
+export default function SitePortal({ christmasSeason = false }) {
   const navigate = useNavigate();
   const { logout: authLogout, user: authUser, isAuthenticated } = useAuth();
 const [hoveredNavKey, setHoveredNavKey] = useState(null);
@@ -2647,6 +2647,7 @@ useEffect(() => {
         return (
           <Suspense fallback={<Loading />}>
             <HeadDashboard
+              christmasSeason={christmasSeason}
               approvalsPendingCount={approvalsPendingCount}
               onOpenLeaveApprovals={() => nav("leave-approvals")}
             />
@@ -3511,6 +3512,26 @@ useEffect(() => {
                 onClick={() => nav("profile")}
                 style={{ width: "100%", borderRadius: 9 }}
               />
+              <button
+                type="button"
+                className="sni site-theme-toggle"
+                onClick={toggleTheme}
+                title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+                aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+                aria-pressed={isDark}
+              >
+                <span className="site-theme-toggle-copy">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    {isDark
+                      ? <><circle cx="12" cy="12" r="5" /><path d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72 1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" /></>
+                      : <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />}
+                  </svg>
+                  {isDark ? "Light Mode" : "Dark Mode"}
+                </span>
+                <span className={`site-theme-switch${isDark ? " active" : ""}`} aria-hidden="true">
+                  <span />
+                </span>
+              </button>
             </div>
           </aside>
 

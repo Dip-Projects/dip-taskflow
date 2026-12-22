@@ -61,6 +61,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       fProject: document.getElementById('f-project'),
       fTaskType: document.getElementById('f-tasktype'),
       filterDepartment: document.getElementById('filter-department'),
+      filterSite: document.getElementById('filter-site'),
       filterEmployee: document.getElementById('filter-employee'),
       filterStatus: document.getElementById('filter-status'),
       clearAllFilters: document.getElementById('clearAllFilters'),
@@ -243,14 +244,22 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       clearSiteFilters: document.getElementById('clearSiteFilters'),
       siteFilterCount: document.getElementById('siteFilterCount'),
       openAddSite: document.getElementById('openAddSite'),
+      openSiteDeliverables: document.getElementById('openSiteDeliverables'),
+      siteDeliverablesModal: document.getElementById('siteDeliverablesModal'),
+      siteDeliverablesForm: document.getElementById('siteDeliverablesForm'),
+      siteDeliverablesNames: document.getElementById('siteDeliverablesNames'),
+      siteDeliverablesFormMsg: document.getElementById('siteDeliverablesFormMsg'),
+      siteDeliverablesList: document.getElementById('siteDeliverablesList'),
       siteModal: document.getElementById('siteModal'),
       siteForm: document.getElementById('siteForm'),
       siteFormMsg: document.getElementById('siteFormMsg'),
       closeSiteModal: document.getElementById('closeSiteModal'),
       cancelSiteModal: document.getElementById('cancelSiteModal'),
-      siteTeamleader: document.getElementById('site-teamleader'),
+      siteEngineer: document.getElementById('site-engineer'),
       siteCoordinator: document.getElementById('site-coordinator'),
       siteIncharge: document.getElementById('site-incharge'),
+      siteBackOfficeResponsible: document.getElementById('site-back-office-responsible'),
+      siteProjectOfficeHead: document.getElementById('site-project-office-head'),
       sitePc: document.getElementById('site-pc'),
       siteModalTitle: document.getElementById('siteModalTitle'),
       siteFormSubmit: document.getElementById('siteFormSubmit'),
@@ -619,7 +628,70 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       return Number.isFinite(allowed) && allowed > 0 ? allowed : null;
     }
 
-    function verificationWorkDueDate(task) {
+    function verificationLeaveIntervals(task, startedAt) {
+      const start = parseLocalDate(startedAt);
+      if (!start || Number.isNaN(start.getTime())) return [];
+      const events = taskEventsOf(task);
+      const cancellations = events
+        .filter((event) => event?.action === 'verification_leave_cancelled' && event.leave_id && event.at)
+        .sort((a, b) => new Date(a.at) - new Date(b.at));
+      const verificationEnds = events
+        .filter((event) => (
+          ['verified', 'verification_rejected'].includes(event?.action)
+          && event.at
+          && new Date(event.at) >= start
+        ))
+        .sort((a, b) => new Date(a.at) - new Date(b.at));
+      const raw = events
+        .filter((event) => event?.action === 'verification_leave_hold' && event.at && event.resume_at)
+        .map((event) => {
+          const heldAt = parseLocalDate(event.at);
+          let resumeAt = parseLocalDate(event.resume_at);
+          if (
+            !heldAt
+            || !resumeAt
+            || heldAt < start
+            || resumeAt <= heldAt
+          ) return null;
+
+          const cancellation = cancellations.find((item) =>
+            String(item.leave_id) === String(event.leave_id)
+          );
+          if (cancellation) {
+            const cancelledAt = parseLocalDate(cancellation.at);
+            if (!cancelledAt || cancelledAt <= heldAt) return null;
+            if (cancelledAt < resumeAt) resumeAt = cancelledAt;
+          }
+          const verificationEnd = verificationEnds.find((item) => new Date(item.at) > start);
+          if (verificationEnd) {
+            const endedAt = parseLocalDate(verificationEnd.at);
+            if (!endedAt || endedAt <= heldAt) return null;
+            if (endedAt < resumeAt) resumeAt = endedAt;
+          }
+          return resumeAt > heldAt ? { heldAt, resumeAt, event } : null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.heldAt - b.heldAt);
+      const merged = [];
+      raw.forEach((interval) => {
+        const previous = merged[merged.length - 1];
+        if (previous && interval.heldAt <= previous.resumeAt) {
+          if (interval.resumeAt > previous.resumeAt) previous.resumeAt = interval.resumeAt;
+          previous.events.push(interval.event);
+        } else {
+          merged.push({ ...interval, events: [interval.event] });
+        }
+      });
+      return merged;
+    }
+
+    function isVerificationOnLeave(task, now = new Date()) {
+      if (task?.verification_status !== 'Pending Verification' || !task?.verification_started_at) return false;
+      return verificationLeaveIntervals(task, task.verification_started_at)
+        .some((interval) => interval.heldAt <= now && now < interval.resumeAt);
+    }
+
+    function verificationWorkDueDate(task, now = new Date()) {
       const events = taskEventsOf(task)
         .filter((event) => (
           ['send_for_verification', 'start_verification', 'forward_verification'].includes(event?.action)
@@ -649,20 +721,54 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         ? Number(task?.verification_allowed_hours)
         : Number(latestStart?.allowed_hours);
       if (!Number.isFinite(allowedHours) || allowedHours <= 0) return null;
-      return addWorkingHours(started, allowedHours, { fromNowIfToday: false });
+      const baseDue = addWorkingHours(started, allowedHours, { fromNowIfToday: false });
+      const intervals = verificationLeaveIntervals(task, startedAt)
+        .filter((interval) => interval.heldAt <= now);
+      const heldHours = intervals.reduce((total, interval) => (
+        total + elapsedWorkingHoursBetween(interval.heldAt, interval.resumeAt)
+      ), 0);
+      if (heldHours <= 0) return baseDue;
+      const shiftedDue = addWorkingHours(baseDue, heldHours, { fromNowIfToday: false });
+      const lastResume = intervals[intervals.length - 1]?.resumeAt;
+      return lastResume && shiftedDue < lastResume ? lastResume : shiftedDue;
     }
 
     function verificationOverdueWorkingHours(task, now = new Date()) {
-      const due = verificationWorkDueDate(task);
+      const due = verificationWorkDueDate(task, now);
+      const started = parseLocalDate(task?.verification_started_at);
+      const baseDue = started
+        ? addWorkingHours(started, verificationAllowedHoursOf(task), { fromNowIfToday: false })
+        : null;
+      if (baseDue) {
+        const intervals = verificationLeaveIntervals(task, task.verification_started_at);
+        const active = intervals.find((interval) => interval.heldAt <= now && now < interval.resumeAt);
+        if (active) {
+          const snapshot = Number(active.events[0]?.overdue_hours_at_hold);
+          if (Number.isFinite(snapshot) && snapshot >= 0) return snapshot;
+          const earlier = intervals.filter((interval) => interval.resumeAt <= active.heldAt);
+          const previousHoldHours = earlier.reduce((total, interval) => (
+            total + elapsedWorkingHoursBetween(interval.heldAt, interval.resumeAt)
+          ), 0);
+          const dueBeforeHold = previousHoldHours > 0
+            ? addWorkingHours(baseDue, previousHoldHours, { fromNowIfToday: false })
+            : baseDue;
+          return Math.max(0, elapsedWorkingHoursBetween(dueBeforeHold, active.heldAt));
+        }
+        const latestResumed = intervals.filter((interval) => interval.resumeAt <= now).slice(-1)[0];
+        if (latestResumed) {
+          const snapshot = Number(latestResumed.events[0]?.overdue_hours_at_hold);
+          if (Number.isFinite(snapshot) && snapshot > 0) {
+            return snapshot + elapsedWorkingHoursBetween(latestResumed.resumeAt, now);
+          }
+        }
+      }
       if (!due || now <= due) return 0;
       return Math.max(0, elapsedWorkingHoursBetween(due, now));
     }
 
     function isVerificationOverdueTask(t, now = new Date()) {
       if (t?.verification_status !== 'Pending Verification') return false;
-      const due = verificationWorkDueDate(t);
-      if (!due) return false;
-      return now > due;
+      return verificationOverdueWorkingHours(t, now) > 0;
     }
 
     const RESCHEDULE_ACTIONS = ['reschedule_approved', 'rescheduled_by_admin'];
@@ -1055,7 +1161,14 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       }
       if (task.verification_status === 'Pending Verification') {
         const verificationDue = verificationWorkDueDate(task);
-        if (verificationDue) {
+        if (isVerificationOnLeave(task, now)) {
+          const resumeAt = verificationLeaveIntervals(task, task.verification_started_at)
+            .find((interval) => interval.heldAt <= now && now < interval.resumeAt)?.resumeAt;
+          details.push(`<div>Verification timer <span data-overdue-timer-id="${escapeHtml(String(task.id))}" data-overdue-timer-kind="verification-pause">Paused for approved leave${resumeAt ? ` until ${escapeHtml(fmtDate(resumeAt.toISOString()))}` : ''}</span>.</div>`);
+          if (verificationDue) {
+            details.push(`<div>Verify due after leave: ${escapeHtml(fmtDate(verificationDue.toISOString()))}</div>`);
+          }
+        } else if (verificationDue) {
           const timerAttrs = `data-overdue-timer-id="${escapeHtml(String(task.id))}"`;
           if (now > verificationDue) {
             details.push(`<div style="color:#d33;font-size:0.8rem;font-weight:600">Verify overdue by: <span ${timerAttrs} data-overdue-timer-kind="verifier">${escapeHtml(formatOverdueDuration(delays.verifierHours))}</span> ${tfIcon('dot')}</div>`);
@@ -1429,9 +1542,12 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         const verificationDue = task.verification_status === 'Pending Verification'
           ? verificationWorkDueDate(task)
           : null;
+        const verificationPaused = isVerificationOnLeave(task, now);
+        const hasPauseLabel = taskTimers.some((el) => el.dataset.overdueTimerKind === 'verification-pause');
         return (
           (delays.employeeHours > 0 && !taskTimers.some((el) => el.dataset.overdueTimerKind === 'employee'))
-          || (verificationDue && now > verificationDue
+          || (verificationPaused !== hasPauseLabel)
+          || (!verificationPaused && verificationDue && now > verificationDue
             && !taskTimers.some((el) => el.dataset.overdueTimerKind === 'verifier'))
         );
       });
@@ -1459,6 +1575,12 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
             ? Math.max(0, elapsedWorkingHoursBetween(now, due))
             : 0;
           el.textContent = formatOverdueDuration(remainingHours);
+        } else if (el.dataset.overdueTimerKind === 'verification-pause') {
+          const resumeAt = verificationLeaveIntervals(task, task.verification_started_at)
+            .find((interval) => interval.heldAt <= now && now < interval.resumeAt)?.resumeAt;
+          el.textContent = resumeAt
+            ? `Paused for approved leave until ${fmtDate(resumeAt.toISOString())}`
+            : 'Verification timer running';
         }
       });
     }
@@ -1689,7 +1811,10 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       // Refresh badge counts now and every 15s
       refreshNavBadges();
       if (window._badgeInterval) clearInterval(window._badgeInterval);
-      window._badgeInterval = setInterval(refreshNavBadges, 15000);
+      window._badgeInterval = setInterval(() => {
+        refreshNavBadges();
+        if (state.activeView === 'verifications') loadVerifications({ quiet: true });
+      }, 15000);
       if (window._timerInterval) clearInterval(window._timerInterval);
       window._timerInterval = setInterval(() => {
         if (state.activeView === 'my') refreshEmployeeTimerDisplays();
@@ -1879,10 +2004,17 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         );
       }
 
-      if (visOk('drawings') && isAdmin) {
+      const fileItems = [];
+      if (isAdmin ? visOk('drawings') : !!state.user.can_upload_files) {
+        fileItems.push(makeNavButton('drawings-add', 'Upload Files'));
+      }
+      if (isAdmin ? visOk('drawings') : !!state.user.can_view_all_files) {
+        fileItems.push(makeNavButton('drawings-all', 'All Files'));
+      }
+      if (fileItems.length) {
         appendCollapsibleNav(
           'Files',
-          [makeNavButton('drawings-add', 'Upload Files'), makeNavButton('drawings-all', 'All Files')],
+          fileItems,
           { collapsed: true, sectionId: 'drawings' }
         );
       }
@@ -1891,7 +2023,10 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         makeNavButton('site-report', 'Site Visit Report'),
         makeNavButton('my-reports', 'My Reports'),
       ];
-      if (visOk('monthly-report')) {
+      const canViewMonthlyReport =
+        ((isAdmin || isMis) && visOk('monthly-report')) ||
+        !!state.user.can_access_monthly_report;
+      if (canViewMonthlyReport) {
         reportBtns.push(makeNavButton('monthly-report', 'Monthly Report'));
       }
       if (reportBtns.length) {
@@ -2611,6 +2746,10 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         fillSelect(els.fProject, state.master.taskProjects, { placeholder: 'Select project' });
         fillSelect(els.fTaskType, state.master.taskTypes, { placeholder: 'Select task type' });
         fillSelect(els.filterDepartment, state.master.departments, { placeholder: 'All departments' });
+        // Sites are the top-level projects in the site/project hierarchy. The
+        // option value is the site NAME, so task filtering can match by name
+        // even when a task points at one of the site's child projects.
+        fillSelect(els.filterSite, state.master.taskProjects, { placeholder: 'All sites', valueKey: 'name' });
         fillSitePeopleDropdowns(state.master.employees);
         syncTaskEmployeeDropdown();
         syncFilterEmployeeDropdown();
@@ -2644,9 +2783,11 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         syncFilterEmployeeDropdown();
         syncOverdueEmployeeDropdown();
         syncRecurringEmployeeDropdown();
-        fillSelect(els.siteTeamleader, siteTeamLeaderOptions(employees), { placeholder: 'Select team incharge', labelKey: 'full_name' });
+        fillSelect(els.siteEngineer, siteEngineerOptions(employees), { placeholder: 'Select site engineer', labelKey: 'full_name' });
         fillSelect(els.siteCoordinator, siteCoordinatorOptions(employees), { placeholder: 'Select coordinator', labelKey: 'full_name' });
         fillSelect(els.siteIncharge, siteInchargeOptions(employees), { placeholder: 'Select head name', labelKey: 'full_name' });
+        fillSelect(els.siteBackOfficeResponsible, employees, { placeholder: 'Select responsible person', labelKey: 'full_name' });
+        fillSelect(els.siteProjectOfficeHead, employees, { placeholder: 'Select office head', labelKey: 'full_name' });
         fillSitePcDropdown(employees);
         // Reporting Head — optional field on the employee form. Add form shows everyone;
         // Edit form additionally excludes the employee being edited (can't report to self).
@@ -2834,6 +2975,19 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     });
 
     // ─── All Delegated Tasks ──────────────────────────────────────────────────────
+    /** Site a delegated task belongs to: the task's project, or that project's
+     *  parent site when the task points at a child (sub-project) row. */
+    function taskSiteName(task) {
+      const projects = state.master?.projects || [];
+      const projectId = String(task?.project?.id || '');
+      const row = projects.find((p) => String(p.id) === projectId) || null;
+      if (row?.parent_site_id) {
+        const parent = projects.find((p) => String(p.id) === String(row.parent_site_id));
+        if (parent?.name) return parent.name;
+      }
+      return row?.name || task?.project?.name || '';
+    }
+
     function buildAllTasksQuery() {
       const params = new URLSearchParams();
       if (els.filterDepartment.value) params.set('department_id', els.filterDepartment.value);
@@ -2855,6 +3009,12 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
         if (els.filterStatus.value === 'open') {
           tasks = tasks.filter((t) => t.status === 'Pending' || t.status === 'In Progress');
+        }
+
+        const siteFilter = (els.filterSite?.value || '').trim();
+        if (siteFilter) {
+          const wanted = siteFilter.toLowerCase();
+          tasks = tasks.filter((t) => String(taskSiteName(t) || '').trim().toLowerCase() === wanted);
         }
 
         const from = els.filterCreatedFrom.value ? new Date(els.filterCreatedFrom.value) : null;
@@ -2879,14 +3039,15 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       } catch (err) { showToast(err.message, 'error'); }
     }
 
-    [els.filterDepartment, els.filterEmployee, els.filterStatus].forEach((sel) =>
-      sel.addEventListener('change', loadAllTasks)
-    );
+    [els.filterDepartment, els.filterSite, els.filterEmployee, els.filterStatus]
+      .filter(Boolean)
+      .forEach((sel) => sel.addEventListener('change', loadAllTasks));
     [els.filterCreatedFrom, els.filterCreatedTo].forEach((inp) =>
       inp.addEventListener('change', loadAllTasks)
     );
     els.clearAllFilters?.addEventListener('click', () => {
       els.filterDepartment.value = ''; els.filterEmployee.value = '';
+      if (els.filterSite) els.filterSite.value = '';
       els.filterStatus.value = 'open'; els.filterCreatedFrom.value = '';
       els.filterCreatedTo.value = ''; els.dateRangeCount.hidden = true;
       loadAllTasks();
@@ -3659,11 +3820,17 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       return filtered;
     }
 
+    function isRecurringTaskOverdue(task) {
+      if (typeof task?.is_overdue === 'boolean') return task.is_overdue;
+      const dueDate = String(task?.due_date || '').slice(0, 10);
+      return !!dueDate && dueDate < istYmdLocal();
+    }
+
     function recurringInstanceFilterStatus(task) {
       const status = String(task.instance?.status || '').toLowerCase();
       if (status === 'completed') return 'Completed';
       if (status === 'notapplicable') return 'Not Applicable';
-      if (task.is_overdue) return 'Overdue';
+      if (isRecurringTaskOverdue(task)) return 'Overdue';
       return 'Pending';
     }
 
@@ -4134,7 +4301,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           : [];
         const isCompleted = inst?.status === 'Completed' || inst?.status === 'NotApplicable';
         const isNa = inst?.status === 'NotApplicable';
-        const isOverdue = !task.is_today && !isCompleted;
+        const isOverdue = isRecurringTaskOverdue(task) && !isCompleted;
         const statusText = isNa ? 'Not Applicable'
           : isCompleted ? 'Completed'
             : checkpoints.length === 0 ? (isOverdue ? 'Pending (overdue)' : 'Pending')
@@ -6163,6 +6330,13 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         tdTimer.className = 'col-vtimer';
         if (!verificationHasStarted(task)) {
           tdTimer.innerHTML = `<div class="vt-timer vt-timer--idle"><span class="vt-timer-main">Not started</span></div>`;
+        } else if (isVerificationOnLeave(task)) {
+          const due = verificationWorkDueDate(task);
+          const resumeAt = verificationLeaveIntervals(task, task.verification_started_at)
+            .find((interval) => interval.heldAt <= new Date() && new Date() < interval.resumeAt)?.resumeAt;
+          tdTimer.innerHTML = `<div class="vt-timer vt-timer--idle">`
+            + `<span class="vt-timer-main">Paused for approved leave${resumeAt ? ` until ${escapeHtml(fmtDate(resumeAt.toISOString()))}` : ''}</span>`
+            + `${due ? `<span class="vt-timer-due">Due ${escapeHtml(fmtDate(due.toISOString()))}</span>` : ''}</div>`;
         } else {
           const due = verificationWorkDueDate(task);
           const fmtHm = (h) => {
@@ -7877,13 +8051,20 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
             try {
               const res = await api(`/leaves/${leave.id}/approve`, { method: 'PATCH' });
               const n = res.tasks_transferred || 0;
+              const timerErrors = res.verification_timer_errors || [];
+              const timerNotice = timerErrors.length
+                ? ` · ${timerErrors.length} verification timer(s) could not be paused`
+                : res.verification_timers_paused
+                  ? ` · ${res.verification_timers_paused} verification timer(s) paused`
+                  : '';
+              const toastType = timerErrors.length ? 'error' : 'success';
               if (res.cover_needed) {
-                showToast('Leave approved — buddy declined; resolve task cover in the popup', 'success');
+                showToast(`Leave approved — buddy declined; resolve task cover in the popup${timerNotice}`, toastType);
                 checkLeaveCoverAlerts();
               } else if (n) {
-                showToast(`Leave approved — ${n} task(s) moved to buddy ✅`, 'success');
+                showToast(`Leave approved — ${n} task(s) moved to buddy ✅${timerNotice}`, toastType);
               } else {
-                showToast('Leave approved ✅ (tasks move only after buddy Accepts)', 'success');
+                showToast(`Leave approved ✅ (tasks move only after buddy Accepts)${timerNotice}`, toastType);
               }
               loadLeaveApprovals();
             } catch (err) { showToast(err.message, 'error'); }
@@ -7920,13 +8101,20 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
               try {
                 const res = await api(`/leaves/${leave.id}/approve`, { method: 'PATCH' });
                 const n = res.tasks_transferred || 0;
+                const timerErrors = res.verification_timer_errors || [];
+                const timerNotice = timerErrors.length
+                  ? ` · ${timerErrors.length} verification timer(s) could not be paused`
+                  : res.verification_timers_paused
+                    ? ` · ${res.verification_timers_paused} verification timer(s) paused`
+                    : '';
+                const toastType = timerErrors.length ? 'error' : 'success';
                 if (res.cover_needed) {
-                  showToast('Leave approved — buddy declined; resolve task cover in the popup', 'success');
+                  showToast(`Leave approved — buddy declined; resolve task cover in the popup${timerNotice}`, toastType);
                   checkLeaveCoverAlerts();
                 } else if (n) {
-                  showToast(`Leave approved — ${n} task(s) moved to buddy ✅`, 'success');
+                  showToast(`Leave approved — ${n} task(s) moved to buddy ✅${timerNotice}`, toastType);
                 } else {
-                  showToast('Leave approved ✅ (tasks move only after buddy Accepts)', 'success');
+                  showToast(`Leave approved ✅ (tasks move only after buddy Accepts)${timerNotice}`, toastType);
                 }
                 loadLeaveApprovals();
               } catch (err) { showToast(err.message, 'error'); }
@@ -8792,7 +8980,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           const site = byName.get(normalizeSiteKey(name));
           if (!site) continue;
           const coordinatorId = site.coordinator_id && byId.has(site.coordinator_id) ? site.coordinator_id : null;
-          const inchargeId = site.team_leader_id && byId.has(site.team_leader_id) ? site.team_leader_id : null;
+          const inchargeId = site.site_engineer_id && byId.has(site.site_engineer_id) ? site.site_engineer_id : null;
           if (coordinatorId || inchargeId) {
             map.set(emp.id, { coordinatorId, inchargeId });
             matched = true;
@@ -9201,24 +9389,40 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     });
 
     // ─── Permissions (admin only) ──────────────────────────────────────────────────
+    let permissionsEmployees = [];
     async function loadPermissions() {
-      els.permissionsTableBody.innerHTML = `<tr><td colspan="10" class="empty-state">Loading employees…</td></tr>`;
+      els.permissionsTableBody.innerHTML = `<tr><td colspan="13" class="empty-state">Loading employees…</td></tr>`;
+      const filterInput = document.getElementById('permissionsEmployeeFilter');
+      if (filterInput && filterInput.dataset.tfBound !== '1') {
+        filterInput.dataset.tfBound = '1';
+        filterInput.addEventListener('input', () => renderPermissionsTable(permissionsEmployees));
+      }
       try {
-        const employees = (await api('/employees'))
+        permissionsEmployees = (await api('/employees'))
           .filter((e) => !isClientUserRow(e) && e.is_active !== false)
           .sort((a, b) =>
             String(a.full_name || '').localeCompare(String(b.full_name || ''), undefined, { sensitivity: 'base' })
           );
-        renderPermissionsTable(employees);
+        renderPermissionsTable(permissionsEmployees);
       } catch (err) { showToast(err.message, 'error'); }
     }
     function renderPermissionsTable(employees) {
       if (!employees.length) {
-        els.permissionsTableBody.innerHTML = `<tr><td colspan="10" class="empty-state">No employees yet</td></tr>`;
+        els.permissionsTableBody.innerHTML = `<tr><td colspan="13" class="empty-state">No employees yet</td></tr>`;
+        return;
+      }
+      const query = String(document.getElementById('permissionsEmployeeFilter')?.value || '')
+        .trim()
+        .toLocaleLowerCase();
+      const filtered = query
+        ? employees.filter((emp) => String(emp.full_name || '').toLocaleLowerCase().includes(query))
+        : employees;
+      if (!filtered.length) {
+        els.permissionsTableBody.innerHTML = `<tr><td colspan="13" class="empty-state">No employees match that name</td></tr>`;
         return;
       }
       els.permissionsTableBody.innerHTML = '';
-      const sorted = [...employees].sort((a, b) =>
+      const sorted = [...filtered].sort((a, b) =>
         String(a.full_name || '').localeCompare(String(b.full_name || ''), undefined, { sensitivity: 'base' })
       );
       sorted.forEach((emp) => {
@@ -9237,6 +9441,9 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           ['is_mis_executive', 'MIS Executive'],
           ['can_switch_office_site', 'Office ↔ Site'],
           ['can_switch_office_mdo', 'Office ↔ MDO'],
+          ['can_upload_files', 'Upload Files'],
+          ['can_view_all_files', 'All Files'],
+          ['can_access_monthly_report', 'Monthly Report'],
         ];
         flags.forEach(([flag, label]) => {
           const td = document.createElement('td');
@@ -9520,8 +9727,8 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       return extra ? [extra, ...list] : list;
     }
 
-    /** Team leader: all site people + heads (no MDO). */
-    function siteTeamLeaderOptions(employees, keepId) {
+    /** Site engineer: all site people + heads (no MDO). */
+    function siteEngineerOptions(employees, keepId) {
       const list = (employees || []).filter((e) => isSitePeopleEmployee(e) || isHeadEmployee(e));
       return keepSelected(list, employees, keepId);
     }
@@ -9542,8 +9749,8 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
     function fillSitePeopleDropdowns(employees, keep = {}) {
       const emps = employees || state.master.employees || [];
-      fillSelect(els.siteTeamleader, siteTeamLeaderOptions(emps, keep.team_leader_id), {
-        placeholder: 'Select team incharge', labelKey: 'full_name',
+      fillSelect(els.siteEngineer, siteEngineerOptions(emps, keep.site_engineer_id), {
+        placeholder: 'Select site engineer', labelKey: 'full_name',
       });
       fillSelect(els.siteCoordinator, siteCoordinatorOptions(emps, keep.coordinator_id), {
         placeholder: 'Select coordinator', labelKey: 'full_name',
@@ -9551,10 +9758,22 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       fillSelect(els.siteIncharge, siteInchargeOptions(emps, keep.site_incharge_id), {
         placeholder: 'Select head name', labelKey: 'full_name',
       });
+      fillSelect(els.siteBackOfficeResponsible, emps, {
+        placeholder: 'Select responsible person', labelKey: 'full_name',
+      });
+      fillSelect(els.siteProjectOfficeHead, emps, {
+        placeholder: 'Select office head', labelKey: 'full_name',
+      });
       fillSitePcDropdown(emps, keep.pc_id);
-      if (keep.team_leader_id && els.siteTeamleader) els.siteTeamleader.value = keep.team_leader_id;
+      if (keep.site_engineer_id && els.siteEngineer) els.siteEngineer.value = keep.site_engineer_id;
       if (keep.coordinator_id && els.siteCoordinator) els.siteCoordinator.value = keep.coordinator_id;
       if (keep.site_incharge_id && els.siteIncharge) els.siteIncharge.value = keep.site_incharge_id;
+      if (keep.back_office_responsible_id && els.siteBackOfficeResponsible) {
+        els.siteBackOfficeResponsible.value = keep.back_office_responsible_id;
+      }
+      if (keep.project_office_head_id && els.siteProjectOfficeHead) {
+        els.siteProjectOfficeHead.value = keep.project_office_head_id;
+      }
       if (keep.pc_id && els.sitePc) els.sitePc.value = keep.pc_id;
     }
 
@@ -9563,13 +9782,475 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       fillSelect(els.sitePc, pcs, { placeholder: 'Select PC', labelKey: 'full_name' });
     }
 
+    let siteAssignmentsLoadId = 0;
+    let currentSiteFrequencyRow = null;
+    const siteAssignmentRoleFields = [
+      { key: 'head', fieldId: 'site-incharge', label: 'Head name' },
+      { key: 'coordinator', fieldId: 'site-coordinator', label: 'Coordinator' },
+      { key: 'site-engineer', fieldId: 'site-engineer', label: 'Site engineer' },
+      { key: 'back-office', fieldId: 'site-back-office-responsible', label: 'Back office responsible person' },
+      { key: 'office-head', fieldId: 'site-project-office-head', label: 'Office head' },
+      { key: 'pc', fieldId: 'site-pc', label: 'PC' },
+    ];
+
+    function getCurrentSiteAssignmentRoles() {
+      return siteAssignmentRoleFields.map((role) => {
+        const select = document.getElementById(role.fieldId);
+        const selectedOption = select?.selectedOptions?.[0];
+        return {
+          ...role,
+          userId: select?.value || '',
+          employeeName: selectedOption?.value ? selectedOption.textContent.trim() : '',
+        };
+      });
+    }
+
+    function getSelectedSiteAssignmentRoles(row) {
+      const selectedKeys = new Set(
+        [...row.querySelectorAll('.site-assignment-role-option input[data-role-key]:checked')]
+          .map((input) => input.dataset.roleKey)
+      );
+      return getCurrentSiteAssignmentRoles().filter((role) => selectedKeys.has(role.key) && role.userId);
+    }
+
+    function updateSiteAssignmentRoleSummary(dropdown, roles) {
+      const selectedKeys = new Set(
+        [...dropdown.querySelectorAll('input[data-role-key]:checked')]
+          .map((input) => input.dataset.roleKey)
+      );
+      const selectedRoles = roles.filter((role) => selectedKeys.has(role.key) && role.userId);
+      const summary = dropdown.querySelector('summary');
+      if (summary) {
+        summary.textContent = selectedRoles.length
+          ? `${selectedRoles.length} role${selectedRoles.length === 1 ? '' : 's'} selected`
+          : 'Select site roles';
+      }
+
+      const chips = dropdown.parentElement?.querySelector('.site-assignment-role-chips');
+      if (!chips) return;
+      chips.replaceChildren();
+      selectedRoles.forEach((role) => {
+        const chip = document.createElement('span');
+        chip.className = 'site-assignment-role-chip';
+        chip.textContent = role.label;
+        chip.title = role.employeeName;
+        chips.appendChild(chip);
+      });
+      chips.hidden = !selectedRoles.length;
+    }
+
+    function renderSiteAssignmentRoleOptions(dropdown, roles, selectedRoleKeys = []) {
+      const options = dropdown.querySelector('.site-assignment-role-options');
+      if (!options) return;
+      const selected = new Set(selectedRoleKeys);
+      options.replaceChildren();
+      roles.forEach((role) => {
+        const label = document.createElement('label');
+        label.className = 'site-assignment-role-option';
+        if (!role.userId) label.classList.add('is-unavailable');
+        label.dataset.searchName = `${role.label} ${role.employeeName}`.toLowerCase();
+        const option = document.createElement('input');
+        option.type = 'checkbox';
+        option.checked = !!role.userId && selected.has(role.key);
+        option.disabled = !role.userId;
+        option.dataset.roleKey = role.key;
+        option.setAttribute('aria-label', role.label);
+        const name = document.createElement('span');
+        name.textContent = role.employeeName ? `${role.label} — ${role.employeeName}` : role.label;
+        if (!role.userId) {
+          name.title = 'Choose a person for this role on the site form first.';
+          name.classList.add('site-assignment-role-unavailable');
+        }
+        label.append(option, name);
+        options.appendChild(label);
+      });
+      updateSiteAssignmentRoleSummary(dropdown, roles);
+    }
+
+    function refreshSiteAssignmentRoleDropdowns() {
+      const roles = getCurrentSiteAssignmentRoles();
+      document.querySelectorAll('.site-assignment-role-dropdown').forEach((dropdown) => {
+        const selectedKeys = [...dropdown.querySelectorAll('input[data-role-key]:checked')]
+          .map((input) => input.dataset.roleKey);
+        renderSiteAssignmentRoleOptions(dropdown, roles, selectedKeys);
+      });
+    }
+
+    function getSiteWeeklyFrequencyLabel(frequencyDays) {
+      const schedule = String(frequencyDays || '').match(/^days:([0-6](?:,[0-6])*)[;]interval:(\d+)$/);
+      if (schedule) {
+        const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+        const days = schedule[1].split(',').map(Number).map((day) => dayNames[day]).join(', ');
+        return `Weekly (${days}; every ${schedule[2]} days)`;
+      }
+      const legacyInterval = String(frequencyDays || '').match(/^every:(\d+)$/);
+      return legacyInterval ? `Weekly (every ${legacyInterval[1]} days)` : 'Weekly';
+    }
+
+    function renderSiteDeliverableAssignments(container, deliverables, employees, assignments) {
+      container.replaceChildren();
+      container.dataset.state = 'loaded';
+
+      const wrap = document.createElement('div');
+      wrap.className = 'site-assignment-table-wrap';
+      const table = document.createElement('table');
+      table.className = 'site-assignment-table';
+      table.innerHTML = `
+        <thead>
+          <tr>
+            <th>Deliverable</th>
+            <th>Role</th>
+            <th>Assignment</th>
+            <th>Frequency</th>
+          </tr>
+        </thead>
+      `;
+      const tbody = document.createElement('tbody');
+
+      if (!deliverables.length) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 4;
+        cell.className = 'site-assignment-empty';
+        cell.textContent = 'No deliverables available. Add them from Manage deliverables.';
+        row.appendChild(cell);
+        tbody.appendChild(row);
+      } else {
+        deliverables.forEach((deliverable) => {
+          const row = document.createElement('tr');
+          row.dataset.deliverableId = deliverable.id;
+          const deliverableCell = document.createElement('td');
+          deliverableCell.textContent = deliverable.name || '—';
+
+          const deliverableAssignments = (assignments || [])
+            .filter((assignment) => assignment.deliverable_id === deliverable.id);
+          const assignedUserIds = deliverableAssignments.map((assignment) => assignment.user_id);
+          const savedSchedule = deliverableAssignments.find((assignment) => assignment.frequency);
+          const roles = getCurrentSiteAssignmentRoles();
+          const currentRoleUserIds = new Set(roles.map((role) => role.userId).filter(Boolean));
+          if (savedSchedule) {
+            row.dataset.frequency = savedSchedule.frequency || '';
+            row.dataset.frequencyDays = savedSchedule.frequency_days || '';
+            row.dataset.startDate = savedSchedule.start_date || '';
+            row.dataset.endDate = savedSchedule.end_date || '';
+            row.dataset.taskDescription = savedSchedule.task_description || deliverable.name || '';
+          }
+          const employeeIds = new Set(employees.map((employee) => employee.id));
+          const selectedRoleKeys = roles
+            .filter((role) => role.userId && assignedUserIds.includes(role.userId))
+            .map((role) => role.key);
+          const preservedUserIds = assignedUserIds.filter((userId) => !employeeIds.has(userId));
+          const roleCell = document.createElement('td');
+          if (roles.length) {
+            const dropdown = document.createElement('details');
+            dropdown.className = 'site-assignment-role-dropdown';
+            const summary = document.createElement('summary');
+            const options = document.createElement('div');
+            options.className = 'site-assignment-role-options';
+            const chips = document.createElement('div');
+            chips.className = 'site-assignment-role-chips';
+            chips.setAttribute('aria-label', 'Selected site roles');
+            dropdown.append(summary, options);
+            dropdown.addEventListener('change', () =>
+              updateSiteAssignmentRoleSummary(dropdown, getCurrentSiteAssignmentRoles())
+            );
+            renderSiteAssignmentRoleOptions(dropdown, roles, selectedRoleKeys);
+            roleCell.append(dropdown, chips);
+            updateSiteAssignmentRoleSummary(dropdown, roles);
+          } else {
+            roleCell.textContent = 'No site roles available';
+          }
+          const unmatchedAssignedIds = assignedUserIds.filter((userId) =>
+            !currentRoleUserIds.has(userId) && employees.some((employee) => employee.id === userId)
+          );
+          if (unmatchedAssignedIds.length) {
+            const note = document.createElement('p');
+            note.className = 'site-assignment-role-note';
+            note.textContent = 'Some saved assignees do not match a current site role. Selecting roles will replace them.';
+            roleCell.appendChild(note);
+          }
+
+          const checkboxCell = document.createElement('td');
+          const checkbox = document.createElement('input');
+          checkbox.type = 'checkbox';
+          checkbox.className = 'site-assignment-enabled';
+          checkbox.checked = assignedUserIds.length > 0;
+          row.dataset.preservedUserIds = preservedUserIds.join(',');
+          checkbox.setAttribute('aria-label', `Enable assignments for ${deliverable.name || 'deliverable'}`);
+          checkboxCell.appendChild(checkbox);
+
+          const frequencyCell = document.createElement('td');
+          const frequencyButton = document.createElement('button');
+          frequencyButton.type = 'button';
+          frequencyButton.className = 'site-frequency-button';
+          const savedMonthInterval = savedSchedule?.frequency === 'After every N months'
+            ? savedSchedule.frequency_days
+            : '';
+          frequencyButton.textContent = savedSchedule?.frequency
+            ? `Frequency: ${savedSchedule.frequency === 'Weekly'
+              ? getSiteWeeklyFrequencyLabel(savedSchedule.frequency_days)
+              : savedMonthInterval
+                ? `${savedSchedule.frequency} (N=${savedMonthInterval})`
+                : savedSchedule.frequency}`
+            : 'Frequency';
+          frequencyButton.title = 'Set recurring task frequency';
+          frequencyButton.addEventListener('click', () => openSiteFrequencyPopup(row, deliverable));
+          frequencyCell.appendChild(frequencyButton);
+          row.append(deliverableCell, roleCell, checkboxCell, frequencyCell);
+          tbody.appendChild(row);
+        });
+      }
+
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      container.appendChild(wrap);
+    }
+
+    const projectStartWindowFrequency = 'Within 1.5 month of project start';
+
+    function addDaysToDateInput(dateValue, days) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateValue || '')) return '';
+      const date = new Date(`${dateValue}T00:00:00.000Z`);
+      date.setUTCDate(date.getUTCDate() + days);
+      return date.toISOString().slice(0, 10);
+    }
+
+    function getSiteAssignmentScheduleDates(row) {
+      if (row.dataset.frequency === projectStartWindowFrequency) {
+        const projectStart = document.getElementById('site-start')?.value || '';
+        return {
+          startDate: projectStart,
+          endDate: addDaysToDateInput(projectStart, 45),
+        };
+      }
+      return {
+        startDate: row.dataset.startDate || '',
+        endDate: row.dataset.endDate || null,
+      };
+    }
+
+    function syncSiteFrequencyFields() {
+      const frequency = document.getElementById('site-frequency-select')?.value || '';
+      const weeklyField = document.getElementById('site-frequency-weekly-days');
+      const monthlyField = document.getElementById('site-frequency-monthly-days');
+      const projectWindowNote = document.getElementById('site-frequency-project-window-note');
+      const afterMonthsField = document.getElementById('site-frequency-after-months-field');
+      const startInput = document.getElementById('site-frequency-start');
+      const endInput = document.getElementById('site-frequency-end');
+      const isProjectStartWindow = frequency === projectStartWindowFrequency;
+      const isAfterEveryNMonths = frequency === 'After every N months';
+      if (weeklyField) weeklyField.hidden = frequency !== 'Weekly';
+      if (monthlyField) monthlyField.hidden = frequency !== 'Monthly';
+      if (projectWindowNote) projectWindowNote.hidden = !isProjectStartWindow;
+      if (afterMonthsField) afterMonthsField.hidden = !isAfterEveryNMonths;
+      if (startInput) startInput.disabled = isProjectStartWindow;
+      if (endInput) endInput.disabled = isProjectStartWindow;
+      if (isProjectStartWindow) {
+        const projectStart = document.getElementById('site-start')?.value || '';
+        if (startInput) startInput.value = projectStart;
+        if (endInput) endInput.value = addDaysToDateInput(projectStart, 45);
+      }
+    }
+
+    function openSiteFrequencyPopup(row, deliverable) {
+      const popup = document.getElementById('site-frequency-popup');
+      const employeeList = document.getElementById('site-frequency-employees');
+      const selectedRoles = getSelectedSiteAssignmentRoles(row);
+      const selectedNames = selectedRoles.map((role) => `${role.label} — ${role.employeeName}`);
+      if (!selectedRoles.length && !(row.dataset.preservedUserIds || '').trim()) {
+        showToast('Select at least one available site role for this deliverable first.', 'error');
+        return;
+      }
+
+      currentSiteFrequencyRow = row;
+      employeeList.replaceChildren();
+      selectedNames.forEach((name) => {
+        const chip = document.createElement('span');
+        chip.className = 'site-frequency-employee-chip';
+        chip.textContent = name;
+        employeeList.appendChild(chip);
+      });
+      if (!selectedNames.length) {
+        const preserved = document.createElement('span');
+        preserved.className = 'site-frequency-employee-chip';
+        preserved.textContent = 'Previously assigned person(s)';
+        employeeList.appendChild(preserved);
+      }
+
+      document.getElementById('site-frequency-project').value =
+        document.getElementById('site-name')?.value.trim() || '';
+      document.getElementById('site-frequency-description').value =
+        row.dataset.taskDescription || deliverable.name || '';
+      document.getElementById('site-frequency-select').value = row.dataset.frequency || '';
+      document.getElementById('site-frequency-start').value =
+        row.dataset.startDate || document.getElementById('site-start')?.value || '';
+      document.getElementById('site-frequency-end').value = row.dataset.endDate || '';
+      document.getElementById('site-frequency-form-message').hidden = true;
+
+      const savedWeeklySchedule = row.dataset.frequencyDays?.match(/^days:([0-6](?:,[0-6])*)[;]interval:(\d+)$/);
+      const savedWeeklyInterval = row.dataset.frequencyDays?.match(/^every:(\d+)$/);
+      const intervalDays = Number(savedWeeklySchedule?.[2] || savedWeeklyInterval?.[1] || 7);
+      const weeklyStartDate = row.dataset.startDate || document.getElementById('site-start')?.value || '';
+      const legacyStartWeekday = /^\d{4}-\d{2}-\d{2}$/.test(weeklyStartDate)
+        ? new Date(`${weeklyStartDate}T00:00:00.000Z`).getUTCDay()
+        : null;
+      const weeklyDays = row.dataset.frequency === 'Weekly'
+        ? savedWeeklySchedule
+          ? savedWeeklySchedule[1].split(',').map(Number)
+          : savedWeeklyInterval && legacyStartWeekday !== null
+            ? [legacyStartWeekday]
+            : row.dataset.frequencyDays && !savedWeeklyInterval
+              ? row.dataset.frequencyDays.split(',').map(Number)
+              : []
+        : [];
+      document.getElementById('site-frequency-weekly-interval-days').value =
+        intervalDays === 15 ? '15' : '7';
+      document.querySelectorAll('#site-frequency-weekly-days input[type="checkbox"]').forEach((checkbox) => {
+        checkbox.checked = weeklyDays.includes(Number(checkbox.value));
+      });
+      const monthlyParts = row.dataset.frequency === 'Monthly'
+        ? (row.dataset.frequencyDays || '').split('-').map(Number)
+        : [];
+      document.getElementById('site-frequency-monthly-from').value = String(monthlyParts[0] || 1);
+      document.getElementById('site-frequency-monthly-to').value = String(monthlyParts[1] || monthlyParts[0] || 1);
+      document.getElementById('site-frequency-after-months').value =
+        row.dataset.frequency === 'After every N months' ? row.dataset.frequencyDays || '' : '';
+      syncSiteFrequencyFields();
+      popup.hidden = false;
+    }
+
+    function saveSiteFrequencyPopup() {
+      const formMessage = document.getElementById('site-frequency-form-message');
+      formMessage.hidden = true;
+      const frequency = document.getElementById('site-frequency-select').value;
+      const description = document.getElementById('site-frequency-description').value.trim();
+      const showError = (message) => {
+        formMessage.textContent = message;
+        formMessage.hidden = false;
+      };
+
+      if (!frequency) return showError('Please select a frequency.');
+      if (!description) return showError('Please enter a task description.');
+      const isProjectStartWindow = frequency === projectStartWindowFrequency;
+      const projectStart = document.getElementById('site-start')?.value || '';
+      if (isProjectStartWindow && !projectStart) {
+        return showError('Set the project start date before assigning this frequency.');
+      }
+      const startDate = isProjectStartWindow
+        ? projectStart
+        : document.getElementById('site-frequency-start').value;
+      const endDate = isProjectStartWindow
+        ? addDaysToDateInput(projectStart, 45)
+        : document.getElementById('site-frequency-end').value || null;
+      if (isProjectStartWindow) {
+        document.getElementById('site-frequency-start').value = startDate;
+        document.getElementById('site-frequency-end').value = endDate;
+      }
+      if (!startDate) return showError('Please select a start date.');
+      if (endDate && endDate < startDate) return showError('End date must be on or after the start date.');
+
+      let frequencyDays = '';
+      if (frequency === 'Weekly') {
+        const days = [...document.querySelectorAll('#site-frequency-weekly-days input[type="checkbox"]:checked')]
+          .map((checkbox) => Number(checkbox.value));
+        if (!days.length) return showError('Please select at least one day.');
+        const intervalDays = Number(document.getElementById('site-frequency-weekly-interval-days').value);
+        if (![7, 15].includes(intervalDays)) return showError('Choose a repeat interval of 7 or 15 days.');
+        frequencyDays = `days:${days.join(',')};interval:${intervalDays}`;
+      }
+      if (frequency === 'Monthly') {
+        const from = Number(document.getElementById('site-frequency-monthly-from').value);
+        const to = Number(document.getElementById('site-frequency-monthly-to').value);
+        if (to < from) return showError('The “To” day must be on or after the “From” day.');
+        frequencyDays = from === to ? String(from) : `${from}-${to}`;
+      }
+      if (frequency === 'After every N months') {
+        const intervalValue = document.getElementById('site-frequency-after-months').value.trim();
+        if (!/^[1-9]\d{0,2}$/.test(intervalValue) || Number(intervalValue) > 120) {
+          return showError('Enter a whole-number repeat interval from 1 to 120 months.');
+        }
+        const hasBudgetPreparation = [...document.querySelectorAll(
+          '#site-deliverable-assignment-table tbody tr[data-deliverable-id]'
+        )].some((row) =>
+          row.cells[0]?.textContent.trim().toLowerCase() === 'budget preparation' &&
+          row.dataset.frequency === projectStartWindowFrequency &&
+          row.querySelector('.site-assignment-enabled')?.checked &&
+          (getSelectedSiteAssignmentRoles(row).length || (row.dataset.preservedUserIds || '').trim())
+        );
+        if (!hasBudgetPreparation) {
+          return showError('Assign Budget Preparation with the project-start frequency before using this frequency.');
+        }
+        frequencyDays = String(Number(intervalValue));
+      }
+
+      if (!currentSiteFrequencyRow) return showError('Select a deliverable before setting its frequency.');
+      currentSiteFrequencyRow.dataset.frequency = frequency;
+      currentSiteFrequencyRow.dataset.frequencyDays = frequencyDays;
+      currentSiteFrequencyRow.dataset.startDate = startDate;
+      currentSiteFrequencyRow.dataset.endDate = endDate || '';
+      currentSiteFrequencyRow.dataset.taskDescription = description;
+      const frequencyButton = currentSiteFrequencyRow.querySelector('.site-frequency-button');
+      const frequencyLabel = frequency === 'Weekly'
+        ? getSiteWeeklyFrequencyLabel(frequencyDays)
+        : frequency === 'After every N months'
+          ? `${frequency} (N=${frequencyDays})`
+          : frequency;
+      if (frequencyButton) frequencyButton.textContent = `Frequency: ${frequencyLabel}`;
+      const assignmentMessage = document.getElementById('site-assignment-popup-message');
+      if (assignmentMessage) assignmentMessage.hidden = true;
+      document.getElementById('site-frequency-popup').hidden = true;
+    }
+
+    async function loadSiteDeliverableAssignments(site) {
+      const container = document.getElementById('site-deliverable-assignment-table');
+      if (!container) return;
+      const requestId = ++siteAssignmentsLoadId;
+      container.dataset.state = 'loading';
+      container.innerHTML = '<p class="site-assignment-message">Loading deliverables and employees…</p>';
+
+      try {
+        const employeesRequest = state.master.employees?.length
+          ? Promise.resolve(state.master.employees)
+          : api('/master/employees');
+        const [deliverables, assignments, employees] = await Promise.all([
+          api('/sites/deliverables'),
+          site?.id ? api(`/sites/${site.id}/deliverable-assignments`) : Promise.resolve([]),
+          employeesRequest,
+        ]);
+        if (requestId !== siteAssignmentsLoadId) return;
+        const activeEmployees = (employees || [])
+          .filter((employee) => employee.is_active !== false && !isClientUserRow(employee));
+        if (!state.master.employees?.length) state.master.employees = activeEmployees;
+        renderSiteDeliverableAssignments(
+          container,
+          Array.isArray(deliverables) ? deliverables : [],
+          activeEmployees,
+          Array.isArray(assignments) ? assignments : [],
+        );
+      } catch (err) {
+        if (requestId !== siteAssignmentsLoadId) return;
+        container.dataset.state = 'error';
+        container.innerHTML = '';
+        const message = document.createElement('p');
+        message.className = 'site-assignment-message site-assignment-error';
+        message.textContent = err.message || 'Could not load deliverable assignments.';
+        container.appendChild(message);
+      }
+    }
+
     function openSiteModal(site) {
+      const assignmentPopup = document.getElementById('site-deliverable-assignment-popup');
+      const frequencyPopup = document.getElementById('site-frequency-popup');
+      if (assignmentPopup) assignmentPopup.hidden = true;
+      if (frequencyPopup) frequencyPopup.hidden = true;
       els.siteForm?.reset();
       if (els.siteFormMsg) els.siteFormMsg.hidden = true;
       fillSitePeopleDropdowns(state.master.employees || [], site ? {
-        team_leader_id: site.team_leader_id,
+        site_engineer_id: site.site_engineer_id,
         coordinator_id: site.coordinator_id,
         site_incharge_id: site.site_incharge_id,
+        back_office_responsible_id: site.back_office_responsible_id,
+        project_office_head_id: site.project_office_head_id,
         pc_id: site.pc_id,
       } : {});
       fillSiteProjectTypeSelect(site?.project_type || '');
@@ -9589,7 +10270,15 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         if (els.siteModalTitle) els.siteModalTitle.textContent = 'Add new construction site';
         if (els.siteFormSubmit) els.siteFormSubmit.textContent = 'Add site';
       }
+      updateSiteAssignmentSiteName();
       els.siteModal.hidden = false;
+      loadSiteDeliverableAssignments(site);
+    }
+
+    function updateSiteAssignmentSiteName() {
+      const siteName = document.getElementById('site-name')?.value.trim();
+      const label = document.getElementById('site-assignment-site-name');
+      if (label) label.textContent = `Site: ${siteName || 'Not selected'}`;
     }
 
     async function loadSites() {
@@ -9647,7 +10336,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         if (q) {
           const hay = [
             site.name, site.client_name, site.location, site.project_type,
-            site.status, site.team_leader?.full_name
+            site.status, site.site_incharge?.full_name
           ].map((x) => String(x || '').toLowerCase()).join(' ');
           if (!hay.includes(q)) return false;
         }
@@ -9667,6 +10356,88 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           els.siteFilterCount.hidden = true;
         }
       }
+    }
+
+    async function loadProjectDeliverables() {
+      if (!els.siteDeliverablesList) return;
+      els.siteDeliverablesList.innerHTML = '<p class="site-deliverables-empty">Loading deliverables…</p>';
+      try {
+        const deliverables = await api('/sites/deliverables');
+        els.siteDeliverablesList.innerHTML = '';
+        if (!Array.isArray(deliverables) || !deliverables.length) {
+          els.siteDeliverablesList.innerHTML = '<p class="site-deliverables-empty">No deliverables yet.</p>';
+          return;
+        }
+
+        deliverables.forEach((deliverable) => {
+          const row = document.createElement('div');
+          row.className = 'site-deliverable-row';
+
+          const input = document.createElement('input');
+          input.type = 'text';
+          input.value = deliverable.name || '';
+          input.setAttribute('aria-label', 'Deliverable name');
+
+          const save = document.createElement('button');
+          save.type = 'button';
+          save.className = 'site-deliverable-save';
+          save.textContent = 'Save';
+          save.addEventListener('click', async () => {
+            const name = input.value.trim();
+            if (!name) {
+              showToast('Enter a deliverable name', 'error');
+              input.focus();
+              return;
+            }
+            save.disabled = true;
+            try {
+              await api(`/sites/deliverables/${deliverable.id}`, { method: 'PATCH', body: { name } });
+              showToast('Deliverable updated', 'success');
+              await loadProjectDeliverables();
+            } catch (err) {
+              showToast(err.message || 'Could not update deliverable', 'error');
+              save.disabled = false;
+            }
+          });
+
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'site-deliverable-delete';
+          remove.textContent = 'Delete';
+          remove.addEventListener('click', async () => {
+            if (!confirm(`Delete deliverable "${deliverable.name}"?`)) return;
+            remove.disabled = true;
+            try {
+              await api(`/sites/deliverables/${deliverable.id}`, { method: 'DELETE' });
+              showToast('Deliverable deleted', 'success');
+              await loadProjectDeliverables();
+            } catch (err) {
+              showToast(err.message || 'Could not delete deliverable', 'error');
+              remove.disabled = false;
+            }
+          });
+
+          row.append(input, save, remove);
+          els.siteDeliverablesList.appendChild(row);
+        });
+      } catch (err) {
+        els.siteDeliverablesList.innerHTML = '';
+        const message = document.createElement('p');
+        message.className = 'site-deliverables-error';
+        message.textContent = err.message || 'Could not load deliverables.';
+        els.siteDeliverablesList.appendChild(message);
+      }
+    }
+
+    function openSiteDeliverables() {
+      if (els.siteDeliverablesFormMsg) els.siteDeliverablesFormMsg.hidden = true;
+      if (els.siteDeliverablesNames) els.siteDeliverablesNames.value = '';
+      if (els.siteDeliverablesModal) els.siteDeliverablesModal.hidden = false;
+      loadProjectDeliverables();
+    }
+
+    function closeSiteDeliverables() {
+      if (els.siteDeliverablesModal) els.siteDeliverablesModal.hidden = true;
     }
 
     function clearSitesFilter() {
@@ -9696,7 +10467,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           <td>${escapeHtml(site.location ?? '—')}</td>
           <td>${escapeHtml(site.project_type ?? '—')}</td>
           <td><span class="pill pill-Pending">${escapeHtml(site.status)}</span></td>
-          <td>${escapeHtml(site.team_leader?.full_name ?? '—')}</td>
+          <td>${escapeHtml(site.site_incharge?.full_name ?? '—')}</td>
           <td class="site-active-cell"></td>
           <td class="row-actions"></td>
         `;
@@ -9763,6 +10534,41 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       } catch (err) { showToast(err.message, 'error'); }
     }
     els.openAddSite?.addEventListener('click', () => openSiteModal(null));
+    els.openSiteDeliverables?.addEventListener('click', openSiteDeliverables);
+    document.getElementById('closeSiteDeliverables')?.addEventListener('click', closeSiteDeliverables);
+    document.getElementById('cancelSiteDeliverables')?.addEventListener('click', closeSiteDeliverables);
+    els.siteDeliverablesForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (els.siteDeliverablesFormMsg) els.siteDeliverablesFormMsg.hidden = true;
+      const names = (els.siteDeliverablesNames?.value || '')
+        .split(/\r?\n/)
+        .map((name) => name.trim())
+        .filter(Boolean);
+      if (!names.length) {
+        if (els.siteDeliverablesFormMsg) {
+          els.siteDeliverablesFormMsg.textContent = 'Enter at least one deliverable name.';
+          els.siteDeliverablesFormMsg.hidden = false;
+        }
+        return;
+      }
+      const submit = document.getElementById('saveSiteDeliverables');
+      if (submit) submit.disabled = true;
+      try {
+        const created = await api('/sites/deliverables', { method: 'POST', body: { names } });
+        if (els.siteDeliverablesNames) els.siteDeliverablesNames.value = '';
+        showToast(`${Array.isArray(created) ? created.length : names.length} deliverable(s) added`, 'success');
+        await loadProjectDeliverables();
+      } catch (err) {
+        if (els.siteDeliverablesFormMsg) {
+          els.siteDeliverablesFormMsg.textContent = err.message || 'Could not add deliverables.';
+          els.siteDeliverablesFormMsg.hidden = false;
+        } else {
+          showToast(err.message || 'Could not add deliverables', 'error');
+        }
+      } finally {
+        if (submit) submit.disabled = false;
+      }
+    });
     document.getElementById('site-add-type')?.addEventListener('click', () => toggleInlineAdd('site-add-type-row'));
     document.getElementById('site-save-type')?.addEventListener('click', () => {
       const input = document.getElementById('site-new-type');
@@ -9778,11 +10584,109 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       if (row) row.hidden = true;
       showToast('Project type added', 'success');
     });
-    els.closeSiteModal?.addEventListener('click', () => { els.siteModal.hidden = true; });
-    els.cancelSiteModal?.addEventListener('click', () => { els.siteModal.hidden = true; });
+    const siteAssignmentPopup = document.getElementById('site-deliverable-assignment-popup');
+    const siteFrequencyPopup = document.getElementById('site-frequency-popup');
+    document.getElementById('openSiteAssignmentPopup')?.addEventListener('click', () => {
+      updateSiteAssignmentSiteName();
+      refreshSiteAssignmentRoleDropdowns();
+      if (siteAssignmentPopup) siteAssignmentPopup.hidden = false;
+    });
+    document.getElementById('site-name')?.addEventListener('input', updateSiteAssignmentSiteName);
+    siteAssignmentRoleFields.forEach((role) => {
+      document.getElementById(role.fieldId)?.addEventListener('change', refreshSiteAssignmentRoleDropdowns);
+    });
+    document.getElementById('closeSiteAssignmentPopup')?.addEventListener('click', () => {
+      if (siteAssignmentPopup) siteAssignmentPopup.hidden = true;
+    });
+    document.getElementById('doneSiteAssignmentPopup')?.addEventListener('click', () => {
+      if (siteAssignmentPopup) siteAssignmentPopup.hidden = true;
+    });
+    siteAssignmentPopup?.addEventListener('click', (event) => {
+      if (event.target === siteAssignmentPopup) siteAssignmentPopup.hidden = true;
+    });
+    document.getElementById('site-frequency-select')?.addEventListener('change', syncSiteFrequencyFields);
+    document.getElementById('site-start')?.addEventListener('input', syncSiteFrequencyFields);
+    document.getElementById('site-start')?.addEventListener('change', syncSiteFrequencyFields);
+    document.getElementById('closeSiteFrequencyPopup')?.addEventListener('click', () => {
+      if (siteFrequencyPopup) siteFrequencyPopup.hidden = true;
+    });
+    document.getElementById('cancelSiteFrequencyPopup')?.addEventListener('click', () => {
+      if (siteFrequencyPopup) siteFrequencyPopup.hidden = true;
+    });
+    document.getElementById('saveSiteFrequencyPopup')?.addEventListener('click', saveSiteFrequencyPopup);
+    siteFrequencyPopup?.addEventListener('click', (event) => {
+      if (event.target === siteFrequencyPopup) siteFrequencyPopup.hidden = true;
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && siteFrequencyPopup && !siteFrequencyPopup.hidden) {
+        siteFrequencyPopup.hidden = true;
+      } else if (event.key === 'Escape' && siteAssignmentPopup && !siteAssignmentPopup.hidden) {
+        siteAssignmentPopup.hidden = true;
+      }
+    });
+    els.closeSiteModal?.addEventListener('click', () => {
+      els.siteModal.hidden = true;
+      if (siteAssignmentPopup) siteAssignmentPopup.hidden = true;
+      if (siteFrequencyPopup) siteFrequencyPopup.hidden = true;
+    });
+    els.cancelSiteModal?.addEventListener('click', () => {
+      els.siteModal.hidden = true;
+      if (siteAssignmentPopup) siteAssignmentPopup.hidden = true;
+      if (siteFrequencyPopup) siteFrequencyPopup.hidden = true;
+    });
     els.siteForm?.addEventListener('submit', async (e) => {
       e.preventDefault(); els.siteFormMsg.hidden = true;
+      const assignmentTable = document.getElementById('site-deliverable-assignment-table');
+      if (assignmentTable?.dataset.state !== 'loaded') {
+        els.siteFormMsg.textContent = 'Wait for deliverables and employees to load before saving.';
+        els.siteFormMsg.hidden = false;
+        return;
+      }
+      const assignmentRows = [...assignmentTable.querySelectorAll('tbody tr[data-deliverable-id]')];
+      const enabledRows = assignmentRows.filter((row) => row.querySelector('.site-assignment-enabled')?.checked);
+      const missingRoles = enabledRows.find((row) =>
+        !getSelectedSiteAssignmentRoles(row).length && !(row.dataset.preservedUserIds || '').trim()
+      );
+      if (missingRoles) {
+        const message = document.getElementById('site-assignment-popup-message');
+        if (message) {
+          message.textContent = `Select at least one site role or turn off assignment for "${missingRoles.cells[0]?.textContent || 'this deliverable'}".`;
+          message.hidden = false;
+        }
+        if (siteAssignmentPopup) siteAssignmentPopup.hidden = false;
+        return;
+      }
+      const missingSchedule = enabledRows.find((row) => {
+        const selectedCount = getSelectedSiteAssignmentRoles(row).length;
+        const hasPreserved = !!(row.dataset.preservedUserIds || '').trim();
+        return (selectedCount || hasPreserved) && !row.dataset.frequency;
+      });
+      if (missingSchedule) {
+        const message = document.getElementById('site-assignment-popup-message');
+        if (message) {
+          message.textContent = `Set a frequency for "${missingSchedule.cells[0]?.textContent || 'this deliverable'}" before saving the site.`;
+          message.hidden = false;
+        }
+        if (siteAssignmentPopup) siteAssignmentPopup.hidden = false;
+        return;
+      }
       const editId = (els.siteEditId?.value || '').trim();
+      const deliverableAssignments = enabledRows.flatMap((row) => {
+        const scheduleDates = getSiteAssignmentScheduleDates(row);
+        const userIds = [...new Set([
+          ...getSelectedSiteAssignmentRoles(row).map((role) => role.userId),
+          ...(row.dataset.preservedUserIds || '').split(',').filter(Boolean),
+        ])];
+        return userIds.map((userId) => ({
+          deliverable_id: row.dataset.deliverableId,
+          user_id: userId,
+          frequency: row.dataset.frequency,
+          frequency_days: row.dataset.frequencyDays || null,
+          start_date: scheduleDates.startDate,
+          end_date: scheduleDates.endDate,
+          task_description: row.dataset.taskDescription,
+        }));
+      });
       const body = {
         client_name: document.getElementById('site-client').value.trim(),
         name: document.getElementById('site-name').value.trim(),
@@ -9790,20 +10694,27 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         location: document.getElementById('site-location').value.trim(),
         start_date: document.getElementById('site-start').value,
         expected_end_date: document.getElementById('site-end').value || null,
-        team_leader_id: els.siteTeamleader.value,
+        site_engineer_id: els.siteEngineer.value,
         coordinator_id: els.siteCoordinator.value,
         site_incharge_id: els.siteIncharge.value,
+        back_office_responsible_id: els.siteBackOfficeResponsible.value,
+        project_office_head_id: els.siteProjectOfficeHead.value,
         pc_id: els.sitePc?.value || '',
-        description: document.getElementById('site-description').value.trim()
+        description: document.getElementById('site-description').value.trim(),
+        deliverable_assignments: deliverableAssignments,
       };
       try {
         if (editId) {
           await api(`/sites/${editId}`, { method: 'PATCH', body });
           showToast('Site updated ✅', 'success');
           els.siteModal.hidden = true;
+          if (siteAssignmentPopup) siteAssignmentPopup.hidden = true;
+          if (siteFrequencyPopup) siteFrequencyPopup.hidden = true;
         } else {
           const created = await api('/sites', { method: 'POST', body });
           els.siteModal.hidden = true;
+          if (siteAssignmentPopup) siteAssignmentPopup.hidden = true;
+          if (siteFrequencyPopup) siteFrequencyPopup.hidden = true;
           showToast('Site added ✅', 'success');
           if (created?.client_login?.username && created?.client_login?.generated_password) {
             showCredsModal(created.client_login.username, created.client_login.generated_password, {
@@ -10192,6 +11103,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     };
 
     let recurringSelectedFreq = '';
+    let recurringSelectedWeeklyInterval = null;
     let adminRecurringRows = [];
     let employeeRecurringRows = [];
 
@@ -10272,6 +11184,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           document.querySelectorAll('.freq-btn').forEach(b => b.classList.remove('selected'));
           btn.classList.add('selected');
           recurringSelectedFreq = btn.dataset.freq;
+          if (recurringSelectedFreq !== 'Weekly') recurringSelectedWeeklyInterval = null;
           syncRecurringFreqFields();
           // Default monthly duration from start date (or keep 1–1)
           if (recurringSelectedFreq === 'Monthly') {
@@ -10419,6 +11332,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
     }
 
     function openRecurringModal(task) {
+      recurringSelectedWeeklyInterval = null;
       recEls.formMsg().hidden = true;
       recEls.checkpointsList().innerHTML = '';
       document.querySelectorAll('.freq-btn').forEach(b => b.classList.remove('selected'));
@@ -10451,7 +11365,15 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         if (freqBtn) freqBtn.classList.add('selected');
         syncRecurringFreqFields();
         if (recurringSelectedFreq === 'Weekly') {
-          const days = (task.frequency_days || '').split(',').map(Number);
+          const configured = (task.frequency_days || '').match(/^days:([0-6](?:,[0-6])*)[;]interval:(\d+)$/);
+          const legacyInterval = (task.frequency_days || '').match(/^every:(\d+)$/);
+          const days = configured
+            ? configured[1].split(',').map(Number)
+            : legacyInterval
+              ? [new Date(`${task.start_date}T00:00:00.000Z`).getUTCDay()]
+              : (task.frequency_days || '').split(',').map(Number);
+          if (configured) recurringSelectedWeeklyInterval = Number(configured[2]);
+          else if (legacyInterval) recurringSelectedWeeklyInterval = Number(legacyInterval[1]);
           document.querySelectorAll('#weeklyDaysField input[type=checkbox]').forEach(c => {
             c.checked = days.includes(Number(c.value));
           });
@@ -10539,7 +11461,9 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         description: recEls.description().value.trim(),
         priority: recEls.priority().value,
         frequency: recurringSelectedFreq,
-        frequency_days: freqDays,
+        frequency_days: recurringSelectedFreq === 'Weekly' && recurringSelectedWeeklyInterval
+          ? `days:${freqDays.join(',')};interval:${recurringSelectedWeeklyInterval}`
+          : freqDays,
         start_date: recEls.startDate().value,
         end_date: recEls.endDate().value || null,
         checkpoints: getCheckpointValues()
@@ -10908,6 +11832,14 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
     function freqLabel(task) {
       if (task.frequency === 'Weekly' && task.frequency_days) {
+        const configured = task.frequency_days.match(/^days:([0-6](?:,[0-6])*)[;]interval:(\d+)$/);
+        if (configured) {
+          const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+          const days = configured[1].split(',').map(Number).map(d => dayNames[d]).join(', ');
+          return `Weekly (${days}; every ${configured[2]} days)`;
+        }
+        const interval = task.frequency_days.match(/^every:(\d+)$/);
+        if (interval) return `Weekly (every ${interval[1]} days)`;
         const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
         const days = task.frequency_days.split(',').map(Number).map(d => dayNames[d]).join(', ');
         return `Weekly (${days})`;
@@ -10922,6 +11854,9 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
                 : 'th';
         if (from === to) return `Monthly (${from}${suf(from)})`;
         return `Monthly (${from}${suf(from)}–${to}${suf(to)})`;
+      }
+      if (task.frequency === 'After every N months' && task.frequency_days) {
+        return `After every ${task.frequency_days} month${task.frequency_days === '1' ? '' : 's'}`;
       }
       return task.frequency;
     }
@@ -11055,7 +11990,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         const allDone = checkpoints.length > 0 && completedIds.length === checkpoints.length;
         const isCompleted = inst?.status === 'Completed' || inst?.status === 'NotApplicable';
         const isNa = inst?.status === 'NotApplicable';
-        const isOverdue = !task.is_today && !isCompleted;
+        const isOverdue = isRecurringTaskOverdue(task) && !isCompleted;
         const canAct = !isCompleted;
         const statusText = isNa ? 'Not Applicable'
           : isCompleted ? 'Completed'
@@ -11110,18 +12045,18 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const naBtn = document.createElement('button');
       naBtn.className = 'action-btn action-reject';
       naBtn.textContent = '⊘ Not Applicable';
-      naBtn.title = 'Not applicable for this due date only — next week still appears';
+      naBtn.title = 'Not applicable for this occurrence only — the next scheduled period will still appear';
       naBtn.addEventListener('click', () => markRecurringNotApplicable(inst, refreshFn));
       container.appendChild(naBtn);
     }
 
     async function markRecurringNotApplicable(inst, refresh = refreshMainRecurringView) {
       if (!inst) return;
-      if (!confirm('Mark Not Applicable for this due date only?\n\nNext weekly occurrence will still appear.')) return;
+      if (!confirm('Mark Not Applicable for this occurrence only?\n\nThe next scheduled period will still appear.')) return;
       try {
         await api(`/recurring-tasks/instances/${inst.id}/not-applicable`, { method: 'POST' });
         await refresh();
-        showToast('Marked Not Applicable for this date ⊘', 'success');
+        showToast('Marked Not Applicable for this occurrence ⊘', 'success');
         refreshNavBadges();
       } catch (err) {
         showToast(err.message, 'error');
@@ -11241,12 +12176,11 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       }
       wrap.innerHTML = '';
 
-      // Backend already sends one row per pending due date, oldest first — a
-      // missed day (e.g. the 6th) keeps its own row instead of vanishing once
-      // the 7th's instance exists. Split just for a friendlier "Today" vs
-      // "Overdue" heading; nothing gets filtered out here.
+      // Backend sends one row per pending due date, oldest first. Keep future
+      // completion-window tasks separate from overdue tasks.
       const todays = tasks.filter(t => t.is_today);
-      const overdue = tasks.filter(t => !t.is_today);
+      const overdue = tasks.filter(t => t.is_overdue);
+      const openTasks = tasks.filter(t => !t.is_today && !t.is_overdue);
 
       if (overdue.length) {
         const hdr = document.createElement('div');
@@ -11255,8 +12189,15 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         overdue.forEach(t => wrap.appendChild(buildEmployeeRecurringCard(t, refreshFn)));
       }
 
+      if (openTasks.length) {
+        const hdr = document.createElement('div');
+        hdr.className = 'nav-section-label'; hdr.textContent = 'Open tasks';
+        wrap.appendChild(hdr);
+        openTasks.forEach(t => wrap.appendChild(buildEmployeeRecurringCard(t, refreshFn)));
+      }
+
       const hdr = document.createElement('div');
-      hdr.className = 'nav-section-label'; hdr.style.marginTop = overdue.length ? '24px' : '0';
+      hdr.className = 'nav-section-label'; hdr.style.marginTop = overdue.length || openTasks.length ? '24px' : '0';
       hdr.textContent = "Today's tasks";
       wrap.appendChild(hdr);
       if (todays.length) {
@@ -11280,7 +12221,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const allDone = checkpoints.length > 0 && completedIds.length === checkpoints.length;
       const isCompleted = inst?.status === 'Completed' || inst?.status === 'NotApplicable';
       const isNa = inst?.status === 'NotApplicable';
-      const isOverdue = !task.is_today && !isCompleted;
+      const isOverdue = isRecurringTaskOverdue(task) && !isCompleted;
       const canAct = !isCompleted;
       const status = isNa ? 'Not Applicable'
         : isCompleted ? 'Completed'
@@ -14106,7 +15047,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       const skelRows = (n) => Array.from({length:n},()=>`<div class="tf-dash-skel-row"><div class="tf-dash-skel tf-dash-skel-line w60" style="margin:0;flex:1"></div><div class="tf-dash-skel tf-dash-skel-pill"></div></div>`).join('');
       setH('dbProjects', skelRows(5));
       setH('dbProjectHours', skelRows(3));
-      setT('dbProjectHoursMeta', 'Completed tasks');
+      setT('dbProjectHoursMeta', 'Tasks in range');
       setH('dbCalendar', `<div class="tf-dash-skel-cal">${Array.from({length:35},()=>'<div class="tf-dash-skel tf-dash-skel-day"></div>').join('')}</div>`);
       setH('dbProgress', `<div>${[85,70,55,40].map(w=>`<div style="margin-bottom:12px"><div class="tf-dash-skel tf-dash-skel-line sm w40"></div><div class="tf-dash-skel tf-dash-skel-line" style="height:8px;width:${w}%;margin:0"></div></div>`).join('')}</div>`);
       const gf = document.getElementById('dbGaugeFill');
@@ -14283,18 +15224,71 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         const vs = String(t.verification_status || '').toLowerCase();
         return st === 'completed' || st === 'verified' || vs === 'verified' || isClosedOrRejectedTask(t);
       };
-      const isCompletedTask = (t) => {
-        const st = String(t.status || '').toLowerCase();
-        const vs = String(t.verification_status || '').toLowerCase();
-        return st === 'completed' || st === 'verified' || vs === 'verified';
-      };
       const completionTimeOf = (t) => {
         if (t.sent_for_verification_at) return t.sent_for_verification_at;
-        const events = Array.isArray(t.task_events) ? t.task_events : [];
-        const completionEvent = [...events].reverse().find((event) =>
-          ['completed', 'send_for_verification', 'verified'].includes(String(event?.action || '').toLowerCase())
-        );
+        const completionEvent = taskEventsOf(t)
+          .filter((event) => (
+            ['completed', 'send_for_verification', 'verified'].includes(String(event?.action || '').toLowerCase())
+            && event?.at
+          ))
+          .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+          .slice(-1)[0];
         return completionEvent?.at || t.verified_at || null;
+      };
+      const workMetricsInSelectedRange = (task) => {
+        const acceptedAt = task.accepted_at || task.first_accepted_at;
+        const stoppedAt = completionTimeOf(task) || task.rejected_at || task.sent_for_verification_at;
+        const workEndAt = stoppedAt || now;
+        const acceptedMs = Date.parse(acceptedAt || '');
+        const workEndMs = Date.parse(workEndAt || '');
+        if (!Number.isFinite(acceptedMs) || !Number.isFinite(workEndMs) || workEndMs <= acceptedMs) {
+          return { overlapsRange: false, hours: 0 };
+        }
+
+        const rangeEndDate = new Date(`${rangeTo}T00:00:00Z`);
+        rangeEndDate.setUTCDate(rangeEndDate.getUTCDate() + 1);
+        const rangeEndExclusive = rangeEndDate.toISOString().slice(0, 10);
+        const rangeStart = Date.parse(`${rangeFrom}T00:00:00+05:30`);
+        const rangeEnd = Date.parse(`${rangeEndExclusive}T00:00:00+05:30`);
+        const workStart = Math.max(acceptedMs, rangeStart);
+        const workEnd = Math.min(workEndMs, rangeEnd);
+        if (workEnd <= workStart) return { overlapsRange: false, hours: 0 };
+
+        const intervalStart = new Date(workStart);
+        const intervalEnd = new Date(workEnd);
+        let heldHours = 0;
+        let activeHoldAt = null;
+        const events = taskEventsOf(task)
+          .filter((event) => event?.at && Number.isFinite(Date.parse(event.at)))
+          .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+        events.forEach((event) => {
+          if (event.action === 'hold') {
+            activeHoldAt = event.at;
+          } else if (event.action === 'resume' && (event.held_from || activeHoldAt)) {
+            const holdStart = Date.parse(event.held_from || activeHoldAt);
+            const holdEnd = Date.parse(event.at);
+            const overlapStart = Math.max(holdStart, workStart);
+            const overlapEnd = Math.min(holdEnd, workEnd);
+            if (Number.isFinite(holdStart) && holdEnd > overlapStart && overlapEnd > overlapStart) {
+              heldHours += elapsedWorkingHoursBetween(new Date(overlapStart), new Date(overlapEnd));
+            }
+            activeHoldAt = null;
+          }
+        });
+        if (activeHoldAt) {
+          const holdStart = Date.parse(activeHoldAt);
+          const overlapStart = Math.max(holdStart, workStart);
+          if (Number.isFinite(holdStart) && workEnd > overlapStart) {
+            heldHours += elapsedWorkingHoursBetween(new Date(overlapStart), intervalEnd);
+          }
+        }
+
+        const elapsedHours = elapsedWorkingHoursBetween(intervalStart, intervalEnd);
+        const hasHoldEvents = events.some((event) => event.action === 'hold' || event.action === 'resume');
+        if (!hasHoldEvents && workStart === acceptedMs && workEnd === workEndMs) {
+          heldHours = Math.max(heldHours, Number(task.total_hold_seconds || 0) / 3600);
+        }
+        return { overlapsRange: true, hours: Math.max(0, elapsedHours - heldHours) };
       };
       const isOverdue = (t) => isDelegatedOverdueTask(t, now);
       const isInVerification = (t) => {
@@ -14322,7 +15316,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
       (state.master?.projects || []).forEach((p) => {
         const name = nameOf(p?.name ?? p?.project_name ?? p?.site_name ?? p);
         if (!name || name === '[object Object]') return;
-        projectMap.set(name.toLowerCase(), { name, total: 0, done: 0, workHours: 0, timedTasks: 0, completedTasks: 0, employeeHours: new Map() });
+        projectMap.set(name.toLowerCase(), { name, total: 0, done: 0 });
       });
       taskList.forEach((t) => {
         const name = nameOf(t.project_name ?? t.project ?? t.site_name ?? t.site);
@@ -14333,19 +15327,6 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
         const row = projectMap.get(k);
         row.total += 1;
         if (isDone(t)) row.done += 1;
-        if (isCompletedTask(t)) {
-          row.completedTasks += 1;
-          const acceptedAt = t.accepted_at || t.first_accepted_at;
-          const completedAt = completionTimeOf(t);
-          if (acceptedAt && completedAt && Number.isFinite(Date.parse(acceptedAt)) && Number.isFinite(Date.parse(completedAt))) {
-            const heldHours = Math.max(0, Number(t.total_hold_seconds) || 0) / 3600;
-            const workHours = Math.max(0, elapsedWorkingHoursBetween(acceptedAt, completedAt) - heldHours);
-            row.workHours += workHours;
-            row.timedTasks += 1;
-            const employeeName = nameOf(t.assigned_to_user?.full_name) || 'Unassigned';
-            row.employeeHours.set(employeeName, (row.employeeHours.get(employeeName) || 0) + workHours);
-          }
-        }
       });
       const projectRows = [...projectMap.values()]
         .map((p) => ({ ...p, pct: p.total ? Math.round((p.done / p.total) * 100) : 0 }))
@@ -14363,14 +15344,49 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           <div class="tf-dash-bar"><span style="width:${p.pct}%"></span></div>
         </div>`).join('') : '<div class="tf-dash-empty">No project data available.</div>');
 
-      const hoursRows = projectRows
-        .filter((p) => p.timedTasks > 0)
+      const hoursByProject = new Map();
+      const hoursProjectIds = new Map();
+      const hoursProjectNames = new Map();
+      (state.master?.projects || []).forEach((project) => {
+        const name = nameOf(project?.name ?? project?.project_name ?? project?.site_name ?? project);
+        if (!name || name === '[object Object]') return;
+        const key = String(project?.id || name.toLowerCase());
+        const row = { name, workHours: 0, taskCount: 0, employeeHours: new Map() };
+        hoursByProject.set(key, row);
+        if (project?.id) hoursProjectIds.set(String(project.id), row);
+        hoursProjectNames.set(name.toLowerCase(), row);
+      });
+      allTaskList.forEach((task) => {
+        const projectId = task.project?.id || task.project_id;
+        const projectName = nameOf(task.project_name ?? task.project ?? task.site_name ?? task.site);
+        const project = (projectId && hoursProjectIds.get(String(projectId)))
+          || (projectName && projectName !== '[object Object]'
+            ? hoursProjectNames.get(projectName.toLowerCase())
+            : null);
+        if (!project) return;
+        const workMetrics = workMetricsInSelectedRange(task);
+        const assignedAt = task.assigned_at || task.created_at;
+        if (!dateInRange(assignedAt) && !workMetrics.overlapsRange) return;
+        project.taskCount += 1;
+        project.workHours += workMetrics.hours;
+        const employeeName = nameOf(task.assigned_to_user?.full_name) || 'Unassigned';
+        const employee = project.employeeHours.get(employeeName) || { hours: 0, taskCount: 0 };
+        employee.hours += workMetrics.hours;
+        employee.taskCount += 1;
+        project.employeeHours.set(employeeName, employee);
+      });
+      const hoursRows = [...hoursByProject.values()]
+        .filter((p) => p.workHours > 0)
         .sort((a, b) => b.workHours - a.workHours || a.name.localeCompare(b.name));
+      const breakdownRows = [...hoursByProject.values()]
+        .filter((p) => p.taskCount > 0)
+        .sort((a, b) => b.taskCount - a.taskCount || b.workHours - a.workHours || a.name.localeCompare(b.name));
       const maxProjectHours = Math.max(0, ...hoursRows.map((p) => p.workHours));
-      const totalCompletedHours = hoursRows.reduce((sum, p) => sum + p.workHours, 0);
+      const totalWorkHours = hoursRows.reduce((sum, p) => sum + p.workHours, 0);
+      const totalReportTasks = breakdownRows.reduce((sum, p) => sum + p.taskCount, 0);
       const formatHours = (hours) => `${Number(hours).toLocaleString('en-IN', { maximumFractionDigits: 1 })} h`;
-      setText('dbProjectHoursMeta', `${formatHours(totalCompletedHours)} total`);
-      setHtml('dbProjectHours', hoursRows.length ? (() => {
+      setText('dbProjectHoursMeta', `${formatHours(totalWorkHours)} · ${totalReportTasks} tasks`);
+      setHtml('dbProjectHours', hoursRows.length || breakdownRows.length ? (() => {
         const chartWidth = Math.max(640, hoursRows.length * 104 + 80);
         const plotHeight = 220;
         const axisMax = Math.max(1, Math.ceil(maxProjectHours * 1.15));
@@ -14394,25 +15410,26 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
               <span class="tf-dash-hours-project-label" title="${esc(p.name)}">${esc(shortName)}</span>
             </div>`;
         }).join('');
-        const employeeBreakdowns = hoursRows.map((p) => {
-          const employees = [...p.employeeHours.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-          const employeeRows = employees.map(([employee, hours]) => `
+        const employeeBreakdowns = breakdownRows.map((p) => {
+          const employees = [...p.employeeHours.entries()]
+            .sort((a, b) => b[1].hours - a[1].hours || a[0].localeCompare(b[0]));
+          const employeeRows = employees.map(([employee, details]) => `
             <div class="tf-dash-hours-employee">
               <span class="tf-dash-hours-employee-name">${esc(employee)}</span>
-              <strong class="tf-dash-hours-employee-total">${formatHours(hours)}</strong>
+              <strong class="tf-dash-hours-employee-total">${formatHours(details.hours)} · ${details.taskCount} task${details.taskCount === 1 ? '' : 's'}</strong>
             </div>`).join('');
           return `
             <div class="tf-dash-hours-project">
               <div class="tf-dash-hours-project-head">
                 <span class="tf-dash-hours-project-name">${esc(p.name)}</span>
-                <span class="tf-dash-hours-project-summary">${formatHours(p.workHours)} · ${p.timedTasks} timed task${p.timedTasks === 1 ? '' : 's'}</span>
+                <span class="tf-dash-hours-project-summary">${formatHours(p.workHours)} · ${p.taskCount} task${p.taskCount === 1 ? '' : 's'} in range</span>
               </div>
-              <div class="tf-dash-hours-employee-list">${employeeRows || '<span class="tf-dash-empty">No task timing data available.</span>'}</div>
+              <div class="tf-dash-hours-employee-list">${employeeRows || '<span class="tf-dash-empty">No employee assignments found.</span>'}</div>
             </div>`;
         }).join('');
-        return `
+        const chart = hoursRows.length ? `
           <div class="tf-dash-hours-chart-wrap">
-            <div class="tf-dash-hours-chart" style="width:${chartWidth}px" role="img" aria-label="Bar chart of actual work hours by project">
+            <div class="tf-dash-hours-chart" style="width:${chartWidth}px" role="img" aria-label="Bar chart of work hours by project in selected date range">
               <div class="tf-dash-hours-y-axis">
                 <span class="tf-dash-hours-axis-title">Hours</span>
                 ${chartAxisLabels}
@@ -14422,12 +15439,14 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
                 <div class="tf-dash-hours-columns">${chartBars}</div>
               </div>
             </div>
-          </div>
+          </div>` : '<div class="tf-dash-empty">No accepted work time overlaps the selected date range.</div>';
+        return `
+          ${chart}
           <details class="tf-dash-hours-breakdowns">
             <summary>Employee work time by project</summary>
             <div class="tf-dash-hours-breakdown-list">${employeeBreakdowns}</div>
           </details>`;
-      })() : '<div class="tf-dash-empty">No completed tasks with timing data in this date range.</div>');
+      })() : '<div class="tf-dash-empty">No tasks assigned or accepted during the selected date range.</div>');
 
       // Overall progress
       const totalTasks = taskList.length;
@@ -16216,6 +17235,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
       const allMobileToDesktop = {
         'filter-department-m': 'filter-department',
+        'filter-site-m': 'filter-site',
         'filter-employee-m': 'filter-employee',
         'filter-status-m': 'filter-status',
         'filter-created-from-m': 'filter-created-from',
@@ -16260,6 +17280,11 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           if (deptM && els.filterDepartment) {
             deptM.innerHTML = els.filterDepartment.innerHTML;
           }
+          // Copy site options
+          const siteM = document.getElementById('filter-site-m');
+          if (siteM && els.filterSite) {
+            siteM.innerHTML = els.filterSite.innerHTML;
+          }
           allPopup.dataset.open = 'true';
           document.body.style.overflow = 'hidden';
         };
@@ -16285,7 +17310,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
           });
           closeAllPopup();
           loadAllTasks();
-          const hasActive = ['filter-department', 'filter-employee', 'filter-created-from', 'filter-created-to'].some((id) => {
+          const hasActive = ['filter-department', 'filter-site', 'filter-employee', 'filter-created-from', 'filter-created-to'].some((id) => {
             const el = document.getElementById(id);
             return el && el.value !== '';
           });
@@ -16295,6 +17320,7 @@ import { formatFmsDelay, formatFmsHoursAndMinutes, formatFmsLeadTime } from './f
 
         allClearM?.addEventListener('click', () => {
           if (els.filterDepartment) els.filterDepartment.value = '';
+          if (els.filterSite) els.filterSite.value = '';
           if (els.filterEmployee) els.filterEmployee.value = '';
           if (els.filterStatus) els.filterStatus.value = 'open';
           if (els.filterCreatedFrom) els.filterCreatedFrom.value = '';

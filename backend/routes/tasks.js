@@ -29,6 +29,8 @@ const {
   verificationAllowedHours,
   employeeDueDate,
   employeeOverdueWorkingHoursAt,
+  verificationOverdueWorkingHours,
+  verificationWorkDueDate,
   rescheduledRemainingHours,
   holdResumeLabel,
   resumeWorkDueAt: taskOverdueResumeWorkDueAt,
@@ -41,6 +43,10 @@ const {
 const { notifyAssigneeOpenTasksList } = require('../lib/taskListDigest');
 const { isMdoOfficeWorkTask } = require('../lib/mdoOfficeWork');
 const { saveVerificationChecklist, discardSubmission } = require('../lib/taskChecklists');
+const {
+  leaveVerificationWindow,
+  approvedVerificationLeaveWindow,
+} = require('../lib/verificationLeaveTimers');
 const router = express.Router();
 router.use(requireAuth);
 
@@ -471,14 +477,7 @@ function employeeOverdueWorkHoursAt(task, at) {
 }
 
 function verifierOverdueWorkHoursAt(task, at) {
-  if (!task.verification_started_at) return 0;
-  const end = new Date(at);
-  const started = new Date(task.verification_started_at);
-  if (Number.isNaN(end.getTime()) || Number.isNaN(started.getTime())) return 0;
-
-  const due = addWorkingHours(started, verificationAllowedHours(task));
-  if (end <= due) return 0;
-  return Math.round(elapsedWorkingHours(due, end) * 100) / 100;
+  return verificationOverdueWorkingHours(task, new Date(at));
 }
 
 function firstStamp(existing, field, value) {
@@ -1167,6 +1166,7 @@ router.get('/verifications', async (req, res) => {
       ));
     }
     if (error) throw error;
+    await catchUpApprovedVerificationLeaveTimers(data || []);
     res.json(data);
   } catch (err) {
     console.error('List verifications error:', err.message);
@@ -1204,6 +1204,28 @@ router.patch('/:id/start-verification', async (req, res) => {
       return res.json(data);
     }
 
+    const now = new Date();
+    const { data: approvedLeaves, error: leaveError } = await supabase
+      .from('leaves')
+      .select('id, from_date, to_date, is_half_day, half_day_period')
+      .eq('user_id', existing.verifier_id)
+      .eq('status', 'Approved');
+    if (leaveError) throw leaveError;
+    const leaveWindows = (approvedLeaves || [])
+      .map((leave) => ({ leave, window: leaveVerificationWindow(leave, now) }))
+      .filter((entry) => entry.window);
+    const currentlyOnLeave = leaveWindows.some(({ window }) => new Date(window.held_at) <= now);
+    if (currentlyOnLeave) {
+      return res.status(409).json({
+        error: 'The verifier is on approved leave. Verification can start after the leave ends.',
+      });
+    }
+    const upcomingLeaves = leaveWindows.filter(({ window }) => new Date(window.held_at) > now);
+    /*
+     * A future leave can be approved before this request is sent to start
+     * verification, so its pause event is added after the timer starts.
+     */
+
     if (!Number.isFinite(allowedHours) || allowedHours <= 0 || allowedHours > 24) {
       return res.status(400).json({ error: 'Enter how many hours the verification will take (more than 0, up to 24)' });
     }
@@ -1222,12 +1244,35 @@ router.patch('/:id/start-verification', async (req, res) => {
     if (stampErr) throw stampErr;
 
     try {
+      const startEvents = withTaskEvent(existing, 'start_verification', req.user.id, {
+        at,
+        allowed_hours: allowedHours,
+      });
+      for (const upcomingLeave of upcomingLeaves) {
+        if (startEvents.some((event) =>
+          event?.action === 'verification_leave_hold'
+          && String(event.leave_id) === String(upcomingLeave.leave.id)
+        )) continue;
+        const heldAt = new Date(upcomingLeave.window.held_at);
+        const timerTask = {
+          ...existing,
+          verification_started_at: at,
+          verification_allowed_hours: allowedHours,
+          task_events: startEvents,
+        };
+        startEvents.push({
+          at: upcomingLeave.window.held_at,
+          action: 'verification_leave_hold',
+          by: req.user.id,
+          leave_id: upcomingLeave.leave.id,
+          resume_at: upcomingLeave.window.resume_at,
+          overdue_hours_at_hold: verificationOverdueWorkingHours(timerTask, heldAt),
+          work_due_at_at_hold: verificationWorkDueDate(timerTask, heldAt)?.toISOString() || null,
+        });
+      }
       await updateTaskTolerant(id, {
         first_verification_started_at: firstStamp(existing, 'first_verification_started_at', at),
-        task_events: withTaskEvent(existing, 'start_verification', req.user.id, {
-          at,
-          allowed_hours: allowedHours,
-        }),
+        task_events: startEvents.slice(-80),
       }, 'id');
     } catch (extraErr) {
       console.warn('Start verification extra fields skip:', extraErr.message);
@@ -2887,14 +2932,85 @@ router.patch('/:id/reassign', requireAdmin, async (req, res) => {
       .eq('id', id)
       .select(TASK_SELECT)
       .single();
-
     if (error) throw error;
+
     res.json(data);
   } catch (err) {
     console.error('Reassign task error:', err.message);
     res.status(500).json({ error: err.message || 'Could not reassign task' });
   }
 });
+
+async function catchUpApprovedVerificationLeaveTimers(tasks) {
+  const verifierIds = [...new Set(tasks
+    .filter((task) => task.verifier_id && task.verification_started_at)
+    .map((task) => task.verifier_id))];
+  if (!verifierIds.length) return;
+
+  const { data: leaves, error } = await supabase
+    .from('leaves')
+    .select('id, user_id, from_date, to_date, is_half_day, half_day_period, decided_at, decided_by')
+    .in('user_id', verifierIds)
+    .eq('status', 'Approved');
+  if (error) throw error;
+
+  const leavesByVerifier = new Map();
+  for (const leave of leaves || []) {
+    const verifierLeaves = leavesByVerifier.get(leave.user_id) || [];
+    verifierLeaves.push(leave);
+    leavesByVerifier.set(leave.user_id, verifierLeaves);
+  }
+
+  for (const task of tasks) {
+    if (!task.verifier_id || !task.verification_started_at) continue;
+
+    const events = taskEventsOf(task);
+    let changed = false;
+    for (const leave of leavesByVerifier.get(task.verifier_id) || []) {
+      if (events.some((event) =>
+        event?.action === 'verification_leave_hold'
+        && String(event.leave_id) === String(leave.id)
+      )) continue;
+
+      const window = approvedVerificationLeaveWindow(
+        leave,
+        task.verification_started_at,
+        leave.decided_at
+      );
+      if (!window) continue;
+
+      const heldAt = new Date(window.held_at);
+      events.push({
+        at: window.held_at,
+        action: 'verification_leave_hold',
+        by: leave.decided_by || null,
+        leave_id: leave.id,
+        resume_at: window.resume_at,
+        overdue_hours_at_hold: verificationOverdueWorkingHours(
+          { ...task, task_events: events },
+          heldAt
+        ),
+        work_due_at_at_hold: verificationWorkDueDate(
+          { ...task, task_events: events },
+          heldAt
+        )?.toISOString() || null,
+      });
+      changed = true;
+    }
+
+    if (!changed) continue;
+    const updatedEvents = events.slice(-80);
+    const { data: updated, error: updateError } = await supabase
+      .from('tasks')
+      .update({ task_events: updatedEvents })
+      .eq('id', task.id)
+      .eq('verification_status', 'Pending Verification')
+      .select('id')
+      .maybeSingle();
+    if (updateError) throw updateError;
+    if (updated) task.task_events = updatedEvents;
+  }
+}
 
 // ----------------------------- admin report -----------------------------
 // GET /tasks/report?range=day|week|month|custom&from=DATE&to=DATE

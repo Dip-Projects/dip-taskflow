@@ -9,7 +9,7 @@ const empty = {
   location: '',
   start_date: '',
   expected_end_date: '',
-  team_leader_id: '',
+  site_engineer_id: '',
   coordinator_id: '',
   site_incharge_id: '',
   description: '',
@@ -128,8 +128,8 @@ export default function Sites() {
             <input type="date" value={form.expected_end_date} onChange={(e) => set('expected_end_date', e.target.value)} />
           </label>
           <label>
-            Team incharge
-            <select required value={form.team_leader_id} onChange={(e) => set('team_leader_id', e.target.value)}>
+            Site engineer
+            <select required value={form.site_engineer_id} onChange={(e) => set('site_engineer_id', e.target.value)}>
               <option value="">Select…</option>
               {people.map((p) => (
                 <option key={p.id} value={p.id}>{p.full_name}</option>

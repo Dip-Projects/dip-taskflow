@@ -3647,7 +3647,7 @@ export default function ClientPortal() {
     return (
       <>
         <Navbar />
-        <div className="cp-loading" style={{ paddingTop: 80 }}>
+        <div className="cp-loading">
           {siteLoadError ? (
             <div style={{ color: "#b91c1c" }}>Could not load the active site list: {siteLoadError}</div>
           ) : (

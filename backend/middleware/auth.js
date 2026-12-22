@@ -28,6 +28,9 @@ function signToken(user) {
     can_add_employee: !!user.can_add_employee,
     can_add_task: !!user.can_add_task,
     can_resolve_tickets: !!user.can_resolve_tickets,
+    can_upload_files: !!user.can_upload_files,
+    can_view_all_files: !!user.can_view_all_files,
+    can_access_monthly_report: !!user.can_access_monthly_report,
   };
   return jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: TOKEN_LIFETIME });
 }
@@ -100,6 +103,46 @@ function requireAdminOrMis(req, res, next) {
   return res.status(403).json({ error: 'Only an admin or MIS executive can do this' });
 }
 
+const USER_PERMISSION_FLAGS = new Set([
+  'can_upload_files',
+  'can_view_all_files',
+  'can_access_monthly_report',
+]);
+
+function requireUserPermission(...permissions) {
+  if (!permissions.length || permissions.some((permission) => !USER_PERMISSION_FLAGS.has(permission))) {
+    throw new Error('Invalid user permission flag');
+  }
+
+  return async function userPermissionMiddleware(req, res, next) {
+    if (req.user?.role === 'admin') return next();
+    try {
+      const supabase = require('../lib/supabaseClient');
+      const columns = ['role', ...permissions].join(', ');
+      const { data, error } = await supabase
+        .from('users')
+        .select(columns)
+        .eq('id', req.user.id)
+        .maybeSingle();
+      if (error) throw error;
+      if (data?.role === 'admin' || permissions.some((permission) => data?.[permission] === true)) {
+        return next();
+      }
+      return res.status(403).json({
+        error: 'You do not have this permission. Ask an admin to enable it in Permissions.',
+      });
+    } catch (err) {
+      console.error('User permission check error:', err.message);
+      if (/can_upload_files|can_view_all_files|can_access_monthly_report/i.test(err.message || '')) {
+        return res.status(503).json({
+          error: 'Run backend/sql/add_file_report_permissions.sql in Supabase before using file permissions.',
+        });
+      }
+      return res.status(503).json({ error: 'Could not verify access permissions. Try again later.' });
+    }
+  };
+}
+
 /** Admin, Permissions can_add_task (live DB), or Who sees what grants Add task. */
 async function requireCanAddTask(req, res, next) {
   if (req.user?.role === 'admin' || req.user?.can_add_task) return next();
@@ -136,6 +179,7 @@ module.exports = {
   requireAdmin,
   requireAdminOrHr,
   requireAdminOrMis,
+  requireUserPermission,
   requireCanAddTask,
   signToken,
   isHrUser,

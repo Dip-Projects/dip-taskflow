@@ -6,6 +6,7 @@
   import { supabase, supabaseUrl, supabaseAnonKey, fromMaybe } from '../../lib/supabase';
   import { api } from '../../lib/api';
   import { ensureSiteBucket, sanitizeBucketName, SITE_FILES_BUCKET, uploadViaApi } from '../../lib/ensureBucket';
+  import { showChristmasVerifiedCelebration } from '../../lib/christmasSeason';
 
   const SUBMIT_STEPS = [
     { key: "saving",    label: "Saving report…" },
@@ -644,6 +645,7 @@
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 
       setSubmitResult({ type: "success", msg: "Report generated and downloaded successfully!" });
+      showChristmasVerifiedCelebration();
       showToast("success", `${reportTitle} submitted successfully!`);
 
       // Reset form

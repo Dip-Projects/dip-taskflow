@@ -20,12 +20,7 @@ export default function TaskflowApp() {
   const navigate = useNavigate();
   const christmasSeason = useChristmasSeason();
   const userId = user?.id || '';
-  const department = String(user?.department || '').toLowerCase().replace(/[^a-z]/g, '');
-  const christmasPortal = christmasSeason && (
-    String(user?.role || '').toLowerCase() === 'admin' ||
-    department === 'enggdivision' ||
-    department === 'engineeringdivision'
-  );
+  const christmasPortal = christmasSeason;
 
   useEffect(() => {
     if (!isAuthenticated) return;

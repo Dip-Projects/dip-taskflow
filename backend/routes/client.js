@@ -626,7 +626,7 @@ router.get('/site-profile', async (req, res) => {
           phone: user?.whatsapp_number || null,
         };
       };
-      const teamLeader    = personFor(project.team_leader_id);
+      const siteEngineer  = personFor(project.team_leader_id);
       const siteIncharge  = personFor(project.site_incharge_id);
       const coordinator   = personFor(project.coordinator_id);
       const processController = personFor(project.pc_id);
@@ -639,7 +639,7 @@ router.get('/site-profile', async (req, res) => {
         usedIds.add(id);
         return person;
       };
-      const pickedHead       = pickPerson(project.team_leader_id,   teamLeader);
+      const pickedHead       = pickPerson(project.team_leader_id, siteEngineer);
       const pickedIncharge   = pickPerson(project.site_incharge_id, siteIncharge);
       const pickedCoord      = pickPerson(project.coordinator_id,   coordinator);
       const pickedPc         = pickPerson(project.pc_id,            processController);

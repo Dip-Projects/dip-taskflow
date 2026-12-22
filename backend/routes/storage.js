@@ -1,7 +1,11 @@
 const express = require('express');
 const multer = require('multer');
 const supabase = require('../lib/supabaseClient');
-const { requireAuth, requireAdmin } = require('../middleware/auth');
+const {
+  requireAuth,
+  requireAdmin,
+  requireUserPermission,
+} = require('../middleware/auth');
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -9,6 +13,8 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 
 const SHARED_BUCKET = 'site-files';
 const STORAGE_LIST_PAGE_SIZE = 1000;
 const STORAGE_REMOVE_BATCH_SIZE = 100;
+const requireCanUploadFiles = requireUserPermission('can_upload_files');
+const requireCanViewAllFiles = requireUserPermission('can_view_all_files');
 /** Preferred per-file limit (requires project global Storage limit ≥ this). */
 const BUCKET_FILE_SIZE_LIMIT = 5 * 1024 * 1024 * 1024; // 5 GiB
 /** Fall back to the largest limit accepted by the project-wide Storage cap. */
@@ -19,6 +25,43 @@ const BUCKET_FILE_SIZE_LIMITS = [
   100 * 1024 * 1024,
   50 * 1024 * 1024,
 ];
+
+async function requireMonthlyReportAccess(req, res, next) {
+  if (req.user?.role === 'admin') return next();
+  try {
+    const { data: user, error: userError } = await supabase
+      .from('users')
+      .select('role, can_access_monthly_report, is_mis_executive, department, designation')
+      .eq('id', req.user.id)
+      .maybeSingle();
+    if (userError) throw userError;
+    if (user?.role === 'admin' || user?.can_access_monthly_report === true) return next();
+
+    const liveUser = { ...req.user, ...(user || {}) };
+    if (require('../lib/navVisibility').isMisExecutive(liveUser)) {
+      const { data: settings, error: settingsError } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'nav_visibility')
+        .maybeSingle();
+      if (settingsError) throw settingsError;
+      const { canSee, mergeMap } = require('../lib/navVisibility');
+      if (canSee('monthly-report', liveUser, mergeMap(settings?.value || null))) return next();
+    }
+
+    return res.status(403).json({
+      error: 'You do not have this permission. Ask an admin to enable it in Permissions.',
+    });
+  } catch (err) {
+    console.error('Monthly report permission check error:', err.message);
+    if (/can_access_monthly_report/i.test(err.message || '')) {
+      return res.status(503).json({
+        error: 'Run backend/sql/add_file_report_permissions.sql in Supabase before using monthly reports.',
+      });
+    }
+    return res.status(503).json({ error: 'Could not verify access permissions. Try again later.' });
+  }
+}
 
 /** Match Supabase Storage isValidKey (ASCII / S3-safe). */
 function sanitizeStorageKey(path) {
@@ -97,6 +140,26 @@ function validateMonthlyReportFolderPath(value) {
   return path;
 }
 
+function requireProtectedStoragePath(req, res, next) {
+  const path = sanitizeStorageKey(req.body?.path || req.query?.path || '');
+  const bucket = req.body?.bucket || req.query?.bucket || SHARED_BUCKET;
+  if (bucket !== SHARED_BUCKET) return next();
+  if (req.user?.role === 'client') return next();
+  const segments = path.split('/');
+  if (segments[1] === 'monthly') return requireMonthlyReportAccess(req, res, next);
+  if (segments[0] === 'site-documents') {
+    return req.method === 'GET'
+      ? requireCanViewAllFiles(req, res, next)
+      : requireCanUploadFiles(req, res, next);
+  }
+  if (segments[1] === 'drawings') {
+    return req.method === 'GET'
+      ? requireCanViewAllFiles(req, res, next)
+      : requireCanUploadFiles(req, res, next);
+  }
+  return next();
+}
+
 async function listMonthlyReportFiles(folderPath) {
   const folders = [folderPath];
   const files = [];
@@ -135,6 +198,75 @@ async function listMonthlyReportFiles(folderPath) {
   return files;
 }
 
+router.get('/monthly-reports', requireAuth, requireMonthlyReportAccess, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('monthly_reports')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(300);
+    if (error) throw error;
+    res.json(data || []);
+  } catch (err) {
+    console.error('List monthly reports error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not load monthly reports' });
+  }
+});
+
+router.post('/monthly-reports', requireAuth, requireMonthlyReportAccess, async (req, res) => {
+  const month = Number(req.body?.month);
+  const year = Number(req.body?.year);
+  const projectName = String(req.body?.project_name || '').trim();
+  const siteName = String(req.body?.site_name || '').trim();
+  const fileCount = Number(req.body?.file_count);
+  const totalBytes = Number(req.body?.total_bytes);
+  let folderPath;
+
+  try {
+    folderPath = validateMonthlyReportFolderPath(req.body?.folder_path);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  const pathParts = folderPath.split('/');
+  if (
+    !projectName ||
+    !Number.isInteger(month) || month < 1 || month > 12 ||
+    !Number.isInteger(year) || year < 2000 || year > 9999 ||
+    pathParts[2] !== String(year) ||
+    pathParts[3] !== String(month).padStart(2, '0') ||
+    !Number.isSafeInteger(fileCount) || fileCount < 1 ||
+    !Number.isSafeInteger(totalBytes) || totalBytes < 0 ||
+    totalBytes > 5 * 1024 * 1024 * 1024
+  ) {
+    return res.status(400).json({ error: 'Monthly report details are invalid' });
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('monthly_reports')
+      .insert({
+        month,
+        year,
+        project_name: projectName,
+        site_name: siteName || null,
+        submitted_by: req.user.username || null,
+        submitted_by_name: req.user.full_name || null,
+        folder_path: folderPath,
+        folder_url: req.body?.folder_url || null,
+        file_count: fileCount,
+        total_bytes: totalBytes,
+      })
+      .select('*')
+      .single();
+    if (error) throw error;
+    res.status(201).json(data);
+  } catch (err) {
+    console.error('Save monthly report error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not save monthly report' });
+  }
+});
+
 router.delete('/monthly-reports/:id', requireAuth, requireAdmin, async (req, res) => {
   try {
     const { data: report, error: findError } = await supabase
@@ -169,7 +301,7 @@ router.delete('/monthly-reports/:id', requireAuth, requireAdmin, async (req, res
   }
 });
 
-router.get('/list', requireAuth, async (req, res) => {
+router.get('/list', requireAuth, requireProtectedStoragePath, async (req, res) => {
   try {
     const prefix = String(req.query.path || '').replace(/^\/+|\/+$/g, '');
     if (!prefix) return res.status(400).json({ error: 'Missing path' });
@@ -232,7 +364,7 @@ router.post('/ensure-bucket', requireAuth, async (req, res) => {
  * proxy below runs as a serverless function with a ~4.5 MB body cap, so
  * anything bigger has to skip it (it came back as 413 Content Too Large).
  */
-router.post('/signed-upload', requireAuth, async (req, res) => {
+router.post('/signed-upload', requireAuth, requireProtectedStoragePath, async (req, res) => {
   try {
     const path = sanitizeStorageKey(req.body.path || '');
     if (!path) return res.status(400).json({ error: 'Missing path' });
@@ -267,7 +399,7 @@ router.post('/signed-upload', requireAuth, async (req, res) => {
  * Upload file via service_role — bypasses Storage RLS that blocks anon key.
  * Body JSON: { path, contentType?, dataUrl } OR multipart field "file" + path
  */
-router.post('/upload', requireAuth, upload.single('file'), async (req, res) => {
+router.post('/upload', requireAuth, upload.single('file'), requireProtectedStoragePath, async (req, res) => {
   try {
     await ensurePublicBucket(SHARED_BUCKET);
 

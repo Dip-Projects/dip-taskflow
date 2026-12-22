@@ -14,5 +14,7 @@ export default function ClientApp() {
   if (!isAuthenticated) return <Navigate to="/login" replace />;
   if (!isClient(user)) return <Navigate to="/app" replace />;
 
-  return <ClientPortal />;
+  return (
+    <ClientPortal />
+  );
 }

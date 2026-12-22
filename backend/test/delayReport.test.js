@@ -65,6 +65,34 @@ test('verification progress describes the allowed review time without SLA jargon
   assert.equal(row.verify_delay_label, 'Verifier has 1 hour to review');
 });
 
+test('Task Delay Report pauses verifier timing during approved leave', () => {
+  const task = {
+    id: 'task-verification-leave',
+    status: 'In Progress',
+    verification_status: 'Pending Verification',
+    sent_for_verification_at: '2026-12-21T03:30:00.000Z',
+    verification_started_at: '2026-12-21T03:30:00.000Z',
+    verification_allowed_hours: 0.5,
+    task_events: [
+      { at: '2026-12-21T03:30:00.000Z', action: 'send_for_verification' },
+      { at: '2026-12-21T03:30:00.000Z', action: 'start_verification', allowed_hours: 0.5 },
+      {
+        at: '2026-12-21T05:30:00.000Z',
+        action: 'verification_leave_hold',
+        leave_id: 'leave-1',
+        resume_at: '2026-12-22T04:00:00.000Z',
+        overdue_hours_at_hold: 1,
+      },
+    ],
+  };
+
+  const [row] = buildDelayReportRows([task], { now: new Date('2026-12-21T08:00:00.000Z') });
+
+  assert.equal(row.verify_status, 'On Hold');
+  assert.match(row.verify_due_label, /22 Dec/);
+  assert.match(row.verify_delay_label, /Paused for approved leave until/);
+});
+
 test('Task Delay and Emp Reports compare FMS work time taken to total assigned hours', () => {
   const task = {
     id: 'task-performance',
