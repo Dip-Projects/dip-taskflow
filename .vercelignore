@@ -1,0 +1,13 @@
+.env*
+**/.env*
+node_modules/
+frontend/dist/
+backend/public/
+/public/
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.log
+.vercel
