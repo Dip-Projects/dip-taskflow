@@ -12,6 +12,7 @@ import { generateSalarySlipPdf, amountInWords } from './payroll/generateSalarySl
 import { generateJoiningFormPdf } from './generateJoiningFormPdf';
 import { PUBLIC_HOLIDAYS } from './publicHolidays';
 import './HrPortal.css';
+import EsslUpload from './EsslUpload';
 
 const svgProps = {
   width: 15,
@@ -1328,6 +1329,7 @@ function AttendanceView() {
 
   return (
     <div className="hr-panel">
+      <EsslUpload onDone={load} />
       <div className="hr-toolbar hr-date-row">
         <label className="hr-field">
           <span className="hr-field-label">From</span>
@@ -1375,8 +1377,8 @@ function AttendanceView() {
                     <td>{r.name || r.user_name || '—'}</td>
                     <td>{r.user_name || '—'}</td>
                     <td><span className={`hr-badge ${statusBadge(r.status)}`}>{r.status || '—'}</span></td>
-                    <td>{r.clock_in ? String(r.clock_in).slice(11, 19) : '—'}</td>
-                    <td>{r.clock_out ? String(r.clock_out).slice(11, 19) : '—'}</td>
+                    <td>{r.clock_in ? new Date(r.clock_in).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
+                    <td>{r.clock_out ? new Date(r.clock_out).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
                   </tr>
                 ))
               )}

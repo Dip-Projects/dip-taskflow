@@ -1,0 +1,6 @@
+{
+  "url": "https://YOUR-SITE.vercel.app/api/hr/essl/sync",
+  "key": "PUT_A_LONG_SECRET_HERE",
+  "database": "C:\\Program Files (x86)\\essl\\eTimeTrackLite\\eTimeTrackLite1.mdb",
+  "days": 3
+}
