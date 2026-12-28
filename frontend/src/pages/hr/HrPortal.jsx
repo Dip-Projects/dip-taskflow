@@ -1320,6 +1320,26 @@ function AttendanceView() {
     load();
   }, [load]);
 
+  const [shiftStart, setShiftStart] = useState('09:00');
+  const [shiftEnd, setShiftEnd] = useState('19:00');
+  const office = section === 'office';
+  const mins = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const hm = (m) => (m ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : '—');
+  const over10 = (m) => (m > 10 ? m : 0); // 10 minutes or less is not counted
+
+  const calc = (r) => {
+    const i = istTime(r.clock_in);
+    const o = istTime(r.clock_out);
+    // Today's last punch may not be the final one, so early going waits until tomorrow
+    const done = r.date < todayISO();
+    return {
+      worked: i && o ? Math.max(0, mins(o) - mins(i)) : 0,
+      late: i && shiftStart ? over10(mins(i) - mins(shiftStart)) : 0,
+      early: o && shiftEnd && done ? over10(mins(shiftEnd) - mins(o)) : 0,
+      ot: o && shiftEnd ? over10(mins(o) - mins(shiftEnd)) : 0,
+    };
+  };
+
   const filtered = rows.filter((r) => {
     if (r.source !== section) return false;
     const t = istTime(r.clock_in);
@@ -1331,6 +1351,18 @@ function AttendanceView() {
       (r.name || '').toLowerCase().includes(s) ||
       (r.status || '').toLowerCase().includes(s)
     );
+  });
+
+  const totals = {};
+  filtered.forEach((r) => {
+    const c = calc(r);
+    const t = (totals[r.user_name] ||= { name: r.name || r.user_name, days: 0, worked: 0, late: 0, lateDays: 0, early: 0, earlyDays: 0, ot: 0, otDays: 0 });
+    t.days += 1;
+    t.worked += c.worked;
+    ['late', 'early', 'ot'].forEach((k) => {
+      t[k] += c[k];
+      if (c[k]) t[`${k}Days`] += 1;
+    });
   });
 
   return (
@@ -1371,6 +1403,39 @@ function AttendanceView() {
         </label>
         <button type="button" className="hr-btn ghost" onClick={load}>Refresh</button>
       </div>
+      {office && (
+        <div className="hr-toolbar hr-date-row">
+          <label className="hr-field">
+            <span className="hr-field-label">Office start</span>
+            <input type="time" value={shiftStart} onChange={(e) => setShiftStart(e.target.value)} />
+          </label>
+          <label className="hr-field">
+            <span className="hr-field-label">Office end</span>
+            <input type="time" value={shiftEnd} onChange={(e) => setShiftEnd(e.target.value)} />
+          </label>
+        </div>
+      )}
+      {office && !loading && filtered.length > 0 && (
+        <div className="hr-table-wrap" style={{ marginBottom: 16 }}>
+          <table className="hr-table">
+            <thead>
+              <tr><th>Employee</th><th>Days</th><th>Worked</th><th>Late</th><th>Early going</th><th>Overtime</th></tr>
+            </thead>
+            <tbody>
+              {Object.entries(totals).map(([user, t]) => (
+                <tr key={user}>
+                  <td>{t.name}</td>
+                  <td>{t.days}</td>
+                  <td>{hm(t.worked)}</td>
+                  <td>{t.lateDays ? `${t.lateDays} days · ${hm(t.late)}` : '—'}</td>
+                  <td>{t.earlyDays ? `${t.earlyDays} days · ${hm(t.early)}` : '—'}</td>
+                  <td>{t.otDays ? `${t.otDays} days · ${hm(t.ot)}` : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {error && <div className="hr-error">{error}</div>}
       {loading ? (
         <div className="hr-empty">Loading attendance…</div>
@@ -1385,11 +1450,12 @@ function AttendanceView() {
                 <th>Status</th>
                 <th>Clock in</th>
                 <th>Clock out</th>
+                {office && <><th>Worked</th><th>Late by</th><th>Early by</th><th>Overtime</th></>}
               </tr>
             </thead>
             <tbody>
               {!filtered.length ? (
-                <tr><td colSpan={6} className="hr-empty">No attendance in this range.</td></tr>
+                <tr><td colSpan={office ? 10 : 6} className="hr-empty">No attendance in this range.</td></tr>
               ) : (
                 filtered.map((r) => (
                   <tr key={r.id || `${r.date}-${r.user_name}`}>
@@ -1399,6 +1465,7 @@ function AttendanceView() {
                     <td><span className={`hr-badge ${statusBadge(r.status)}`}>{r.status || '—'}</span></td>
                     <td>{r.clock_in ? new Date(r.clock_in).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
                     <td>{r.clock_out ? new Date(r.clock_out).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
+                    {office && ['worked', 'late', 'early', 'ot'].map((k) => <td key={k}>{hm(calc(r)[k])}</td>)}
                   </tr>
                 ))
               )}
