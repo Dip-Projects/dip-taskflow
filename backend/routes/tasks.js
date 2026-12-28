@@ -47,6 +47,7 @@ const {
   leaveVerificationWindow,
   approvedVerificationLeaveWindow,
 } = require('../lib/verificationLeaveTimers');
+const { activeLeaveTaskHold } = require('../lib/leaveTaskHold');
 const router = express.Router();
 router.use(requireAuth);
 
@@ -485,7 +486,7 @@ function firstStamp(existing, field, value) {
 }
 
 const TASK_TIME_SELECT =
-  'id, assigned_to, status, verifier_id, verification_status, assigned_at, accepted_at, first_accepted_at, sent_for_verification_at, verification_started_at, verification_started_by, verified_at, rejected_at, verification_decided_at, first_verified_at, first_sent_for_verification_at, first_verification_started_at, task_events, extra_hours, extra_days, correction_extensions, hours_to_complete, original_hours_to_complete, target_date, original_target_date, reschedule_status, reschedule_requested_date, reschedule_requested_additional_hours, reschedule_approved_target_date, reschedule_approved_at, reschedule_count, assigned_deadline_at, work_due_at, accept_count, reaccept_required, reaccept_reason, accept_reminder_sent_at, is_on_hold, hold_remaining_hours, held_at, resumed_at, total_hold_seconds, last_hold_seconds, hold_count, overdue_since_at';
+  'id, task_type_id, assigned_to, status, verifier_id, verification_status, assigned_at, accepted_at, first_accepted_at, sent_for_verification_at, verification_started_at, verification_started_by, verified_at, rejected_at, verification_decided_at, first_verified_at, first_sent_for_verification_at, first_verification_started_at, task_events, extra_hours, extra_days, correction_extensions, hours_to_complete, original_hours_to_complete, target_date, original_target_date, reschedule_status, reschedule_requested_date, reschedule_requested_additional_hours, reschedule_approved_target_date, reschedule_approved_at, reschedule_count, assigned_deadline_at, work_due_at, accept_count, reaccept_required, reaccept_reason, accept_reminder_sent_at, is_on_hold, hold_remaining_hours, held_at, resumed_at, total_hold_seconds, last_hold_seconds, hold_count, overdue_since_at';
 
 // Newer plan/timer columns may not be migrated yet — fall back progressively so
 // a missing migration degrades a field instead of breaking the whole action.
@@ -494,7 +495,7 @@ async function loadTaskForStamp(id) {
   if (error && /column|schema cache/i.test(error.message || '')) {
     const retry = await supabase
       .from('tasks')
-      .select('id, assigned_to, status, verifier_id, verification_status, assigned_at, accepted_at, first_accepted_at, sent_for_verification_at, verification_started_at, verification_allowed_hours, verification_started_by, verified_at, rejected_at, task_events, extra_hours, extra_days, correction_extensions, hours_to_complete, original_hours_to_complete, target_date, reschedule_status, reschedule_requested_date, reschedule_requested_additional_hours, is_on_hold, hold_remaining_hours, held_at, resumed_at')
+      .select('id, task_type_id, assigned_to, status, verifier_id, verification_status, assigned_at, accepted_at, first_accepted_at, sent_for_verification_at, verification_started_at, verification_allowed_hours, verification_started_by, verified_at, rejected_at, task_events, extra_hours, extra_days, correction_extensions, hours_to_complete, original_hours_to_complete, target_date, reschedule_status, reschedule_requested_date, reschedule_requested_additional_hours, is_on_hold, hold_remaining_hours, held_at, resumed_at')
       .eq('id', id)
       .maybeSingle();
     data = retry.data;
@@ -503,7 +504,7 @@ async function loadTaskForStamp(id) {
   if (error && /column|schema cache/i.test(error.message || '')) {
     const retry2 = await supabase
       .from('tasks')
-      .select('id, assigned_to, status, verifier_id, verification_status, accepted_at, sent_for_verification_at, verification_started_at, verification_allowed_hours, verification_started_by, verified_at, rejected_at, extra_hours, extra_days, correction_extensions, hours_to_complete, target_date, reschedule_status, reschedule_requested_date, reschedule_requested_additional_hours')
+      .select('id, task_type_id, assigned_to, status, verifier_id, verification_status, accepted_at, sent_for_verification_at, verification_started_at, verification_allowed_hours, verification_started_by, verified_at, rejected_at, extra_hours, extra_days, correction_extensions, hours_to_complete, target_date, reschedule_status, reschedule_requested_date, reschedule_requested_additional_hours')
       .eq('id', id)
       .maybeSingle();
     data = retry2.data;
@@ -1405,6 +1406,9 @@ router.patch('/:id/accept', async (req, res) => {
     if (!isOwnTask && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'You can only accept your own tasks' });
     }
+    if (isOwnTask && activeLeaveTaskHold(existing)) {
+      return res.status(400).json({ error: 'This task is paused during your approved leave window' });
+    }
 
     const at = nowIso();
     // An approved reschedule resets the timer, so that Accept is a fresh start:
@@ -1467,6 +1471,9 @@ router.patch('/:id/hold', async (req, res) => {
     }
     if (existing.is_on_hold) {
       return res.status(400).json({ error: 'This task is already on hold' });
+    }
+    if (activeLeaveTaskHold(existing)) {
+      return res.status(400).json({ error: 'This task is paused during an approved leave window' });
     }
     if (existing.verification_status === 'Pending Verification') {
       return res.status(400).json({ error: 'Cannot hold while awaiting verification' });
@@ -1662,8 +1669,33 @@ router.patch('/:id/status', async (req, res) => {
     if (!isOwnTask && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'You can only update your own tasks' });
     }
+    if (isOwnTask && activeLeaveTaskHold(existing) && status !== existing.status) {
+      return res.status(400).json({ error: 'This task is paused during your approved leave window' });
+    }
 
     const at = nowIso();
+    let deliverableDuration = null;
+    if (status === 'In Progress' && existing.task_type_id) {
+      const { data: taskType, error: taskTypeError } = await supabase
+        .from('task_types')
+        .select('name')
+        .eq('id', existing.task_type_id)
+        .maybeSingle();
+      if (taskTypeError) throw taskTypeError;
+      if (String(taskType?.name || '').trim().toLowerCase() === 'deliverable') {
+        const durationMinutes = Number(req.body?.work_duration_minutes);
+        if (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0) {
+          return res.status(400).json({ error: 'Enter the expected deliverable work duration in hours or minutes' });
+        }
+        const durationHours = durationMinutes / 60;
+        const dueAt = addWorkingHours(at, durationHours);
+        if (Number.isNaN(dueAt.getTime())) {
+          return res.status(400).json({ error: 'The expected work duration is too large' });
+        }
+        deliverableDuration = { durationMinutes, durationHours, dueAt: dueAt.toISOString() };
+      }
+    }
+
     const updates = { status };
     if (status === 'Completed') {
       updates.completed_at = at;
@@ -1693,7 +1725,18 @@ router.patch('/:id/status', async (req, res) => {
         const budget = Number(existing.original_hours_to_complete ?? existing.hours_to_complete) || 0;
         if (budget > 0) updates.work_due_at = addWorkingHours(at, budget).toISOString();
       }
-      updates.task_events = withTaskEvent(existing, isReaccept ? 'reaccept_task' : 'start_task', req.user.id);
+      if (deliverableDuration) {
+        updates.work_due_at = deliverableDuration.dueAt;
+        updates.overdue_since_at = null;
+        updates.task_events = withTaskEvent(existing, isReaccept ? 'reaccept_task' : 'start_task', req.user.id, {
+          at,
+          hours: deliverableDuration.durationHours,
+          work_duration_minutes: deliverableDuration.durationMinutes,
+          work_due_at: deliverableDuration.dueAt,
+        });
+      } else {
+        updates.task_events = withTaskEvent(existing, isReaccept ? 'reaccept_task' : 'start_task', req.user.id);
+      }
     }
 
     const data = await updateTaskTolerant(id, updates, TASK_SELECT);
@@ -1798,6 +1841,9 @@ router.patch(
       }
       if (existing.is_on_hold) {
         return res.status(400).json({ error: 'Resume the task before sending for verification' });
+      }
+      if (isOwnTask && activeLeaveTaskHold(existing)) {
+        return res.status(400).json({ error: 'This task is paused during your approved leave window' });
       }
       if (existing.reaccept_required) {
         return res.status(400).json({
@@ -3098,6 +3144,7 @@ router.get('/report', requireAdminOrMis, async (req, res) => {
     };
     const ranged = (tasks || [])
       .filter((t) => !isMdoOfficeWorkTask(t))
+      .filter((t) => String(t.status || '').trim().toLowerCase() !== 'rejected')
       .filter(
         (t) =>
           inRange(t.created_at) ||
@@ -3233,7 +3280,9 @@ router.get('/report', requireAdminOrMis, async (req, res) => {
       })),
     }));
 
-    const srMap = buildSrMap(tasks || []);
+    const srMap = buildSrMap((tasks || []).filter(
+      (task) => String(task.status || '').trim().toLowerCase() !== 'rejected'
+    ));
     // Admins can verify tasks without being flagged in can_verify.
     const { data: verifierRows } = await supabase
       .from('users')
@@ -3466,6 +3515,7 @@ router.get('/fms', requireAdminOrMis, async (req, res) => {
     const summaryAt = new Date();
     const rows = (tasks || [])
       .filter((t) => !isMdoOfficeWorkTask(t))
+      .filter((t) => String(t.status || '').trim().toLowerCase() !== 'rejected')
       .filter((t) => stamps(t).some(inRange)
         || (Array.isArray(t.task_events) && t.task_events.some((event) => inRange(event?.at))))
       .filter((t) => !project || String(t.project?.id) === String(project))

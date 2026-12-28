@@ -3,6 +3,7 @@
 
 alter table public.office_holidays add column if not exists from_date date;
 alter table public.office_holidays add column if not exists to_date date;
+alter table public.office_holidays add column if not exists image_url text;
 
 -- Existing one-day rows become one-day ranges.
 update public.office_holidays

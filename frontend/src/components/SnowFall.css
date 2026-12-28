@@ -1,0 +1,207 @@
+.dec28-snow-canvas {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--topbar-h, 64px);
+  bottom: 0;
+  width: 100vw;
+  height: calc(100vh - var(--topbar-h, 64px));
+  z-index: 0;
+  pointer-events: none;
+  display: block;
+}
+
+.dec28-snow-fg-canvas {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 72px;
+  z-index: 10;
+  pointer-events: none;
+  display: block;
+}
+
+/* Isolate main content so z-index: 0 canvas sits above page bg and strictly behind cards/tables/sections */
+.dec28-theme .main-content,
+.dec28-theme .site-shell-body,
+.dec28-theme .hr-shell,
+.dec28-theme .client-shell {
+  position: relative;
+  isolation: isolate;
+}
+
+/* Keep sections, calendar, tables, report views, and cards strictly above the falling snowflakes */
+.dec28-theme .filter-panel,
+.dec28-theme .table-card,
+.dec28-theme .table-wrap,
+.dec28-theme .table-scroll,
+.dec28-theme .hd-table-wrap,
+.dec28-theme .hr-table-wrap,
+.dec28-theme .hd-clock-records,
+.dec28-theme .task-deliverables-table-wrap,
+.dec28-theme .task-deliverables-excel-wrap,
+.dec28-theme .tf-dash-card,
+.dec28-theme .tf-dash-calendar,
+.dec28-theme .hd-section,
+.dec28-theme .hr-card,
+.dec28-theme .card,
+.dec28-theme .main-content table,
+.dec28-theme .site-shell-body table,
+.dec28-theme #view-fms .fms-sheet,
+.dec28-theme #view-fms .fms-table-wrap,
+.dec28-theme #view-rating-report > *,
+.dec28-theme #view-emp-report > *,
+.dec28-theme #view-emp-report-2 > *,
+.dec28-theme #view-delay-report > *,
+.dec28-theme #view-mdo-delay-report > *,
+.dec28-theme #view-time-dashboard > *,
+.dec28-theme #view-mis-report > *,
+.dec28-theme #view-daily-report > *,
+.dec28-theme #view-site-report > *,
+.dec28-theme #view-my-reports > *,
+.dec28-theme #view-monthly-report > *,
+.dec28-theme #view-task-deliverables > *,
+.dec28-theme #view-all-site-deliverables > *,
+.dec28-theme #view-site-deliverable-reports > *,
+.dec28-theme #view-site-deliverable-photos > *,
+.dec28-theme #view-site-deliverable-drawings > *,
+.dec28-theme #view-site-deliverable-folder-type > *,
+.dec28-theme #view-site-deliverable-monthly-reports > *,
+.dec28-theme #view-new-recruitment > *,
+.dec28-theme #view-applyleave > *,
+.dec28-theme #view-buddyrequests > *,
+.dec28-theme #view-leaveapprovals > *,
+.dec28-theme #view-drawings-add > *,
+.dec28-theme #view-drawings-all > *,
+.dec28-theme #view-add > * {
+  position: relative;
+  z-index: 2;
+}
+
+/* Ensure report, hiring, and leave tables/forms have an opaque background so snowflakes stay completely hidden behind data */
+.dec28-theme #view-fms table,
+.dec28-theme #view-rating-report table,
+.dec28-theme #view-emp-report table,
+.dec28-theme #view-emp-report-2 table,
+.dec28-theme #view-delay-report table,
+.dec28-theme #view-mdo-delay-report table,
+.dec28-theme #view-time-dashboard table,
+.dec28-theme #view-mis-report table,
+.dec28-theme #view-daily-report table,
+.dec28-theme #view-site-report table,
+.dec28-theme #view-my-reports table,
+.dec28-theme #view-monthly-report table,
+.dec28-theme #view-task-deliverables table,
+.dec28-theme #view-new-recruitment table,
+.dec28-theme #view-applyleave table,
+.dec28-theme #view-buddyrequests table,
+.dec28-theme #view-leaveapprovals table,
+.dec28-theme #view-applyleave .form-card,
+.dec28-theme #view-new-recruitment .form-card,
+.dec28-theme #view-add .add-task-form,
+.dec28-theme .main-content table {
+  background-color: var(--surface, #ffffff);
+}
+
+/* Snow collected along the top edge and top corners of tables/sections/cards */
+.dec28-snow-pile {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: calc(var(--snow-depth, 0) * 20px);
+  opacity: clamp(0, calc(var(--snow-depth, 0) * 4), 1);
+  pointer-events: none;
+  z-index: 4;
+  background:
+    radial-gradient(ellipse 30% 85% at 6% 0%, #cbd5e1 0%, #e2e8f0 58%, transparent 74%),
+    radial-gradient(ellipse 30% 85% at 94% 0%, #cbd5e1 0%, #e2e8f0 58%, transparent 74%),
+    linear-gradient(180deg, #cbd5e1 0%, rgba(219, 227, 236, 0.92) 55%, rgba(226, 232, 240, 0) 100%);
+  border-top: 1.5px solid rgba(148, 163, 184, 0.7);
+  border-top-left-radius: inherit;
+  border-top-right-radius: inherit;
+  transition: height 0.25s ease-out, opacity 0.25s ease-out;
+}
+
+.dec28-snow-pile::before,
+.dec28-snow-pile::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: calc(var(--snow-depth, 0) * 68px);
+  height: calc(var(--snow-depth, 0) * 32px);
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 0%, #cbd5e1 0%, #dfe6ef 62%, rgba(203, 213, 225, 0) 76%);
+  transition: width 0.25s ease-out, height 0.25s ease-out;
+}
+
+.dec28-snow-pile::before {
+  left: -4px;
+}
+
+.dec28-snow-pile::after {
+  right: -4px;
+}
+
+/* Snowflakes drifting inside calendar sections and Task activity */
+.dec28-section-snow {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.dec28-theme .tf-dash-calendar > *:not(.dec28-section-snow):not(.dec28-snow-pile),
+.dec28-theme .hd-calendar-card > *:not(.dec28-section-snow):not(.dec28-snow-pile),
+.dec28-theme .hr-cal > *:not(.dec28-section-snow):not(.dec28-snow-pile),
+.dec28-theme section.tf-dash-heatmap > *:not(.dec28-section-snow):not(.dec28-snow-pile) {
+  position: relative;
+  z-index: 1;
+}
+
+.dec28-section-flake {
+  position: absolute;
+  top: -18px;
+  display: block;
+  opacity: 0.72;
+  pointer-events: none;
+  animation: dec28-section-fall 12s linear infinite;
+}
+
+.dec28-section-flake svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+@keyframes dec28-section-fall {
+  0% {
+    transform: translate3d(0, -10px, 0) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(8px, 190px, 0) rotate(140deg);
+  }
+  88% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate3d(-6px, 380px, 0) rotate(280deg);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dec28-section-flake {
+    animation: none !important;
+    top: 24px;
+    opacity: 0.5;
+  }
+}

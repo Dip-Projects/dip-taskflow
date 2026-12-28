@@ -2,10 +2,9 @@
  * DIP Bot — live answers from TaskFlow + site tables.
  */
 const supabase = require('./supabaseClient');
-const { getBudgetPreparationCompletionDate } = require('./budgetPreparationSchedule');
 const {
-  getAfterCompletionMonthInterval,
-  getAfterCompletionOccurrences,
+  getAfterNMonthsInterval,
+  getAfterNMonthsOccurrences,
   getMonthlyOccurrencesInRange,
   getProjectStartWindowOccurrence,
   getDayInterval,
@@ -520,19 +519,18 @@ function shouldFireOn(task, date) {
   return false;
 }
 
-function fireDatesBeforeToday(task, budgetPreparationCompletionDate = null) {
+function fireDatesBeforeToday(task) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   let cursor = new Date(today);
   cursor.setDate(cursor.getDate() - 30);
 
   if (task.frequency === 'After every N months') {
-    if (!getAfterCompletionMonthInterval(task.frequency_days) || !budgetPreparationCompletionDate) return [];
+    if (!getAfterNMonthsInterval(task.frequency_days)) return [];
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
-    return getAfterCompletionOccurrences(
+    return getAfterNMonthsOccurrences(
       task,
-      budgetPreparationCompletionDate,
       ymdLocal(cursor),
       ymdLocal(yesterday)
     );
@@ -610,15 +608,6 @@ async function overdueRecurring(assignedTo) {
     console.warn('recurring overdue instances:', error.message);
     return [];
   }
-  const scheduleCache = new Map();
-  const budgetPreparationDates = new Map();
-  for (const task of list) {
-    if (task.frequency !== 'After every N months') continue;
-    budgetPreparationDates.set(
-      task.id,
-      await getBudgetPreparationCompletionDate(task.project_id, task.assigned_to, scheduleCache)
-    );
-  }
   const closed = new Set(['Completed', 'NotApplicable']);
   const taskMap = Object.fromEntries(list.map((t) => [t.id, t]));
   const seen = new Set();
@@ -632,10 +621,7 @@ async function overdueRecurring(assignedTo) {
     rows.push({ due_date: r.due_date, status: r.status || 'Pending', task });
   }
   for (const t of list) {
-    for (const ds of fireDatesBeforeToday(
-      t,
-      budgetPreparationDates.get(t.id)
-    )) {
+    for (const ds of fireDatesBeforeToday(t)) {
       const key = `${t.id}|${ds}`;
       if (seen.has(key)) continue;
       const existing = (inst || []).find(

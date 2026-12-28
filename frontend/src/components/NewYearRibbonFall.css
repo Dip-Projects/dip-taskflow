@@ -1,0 +1,202 @@
+/* ── Dec 28 – Jan 1: Glitter trail canvas (click anywhere + hover over menus) ── */
+.ny-glitter-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 9995;
+  pointer-events: none;
+  display: block;
+}
+
+/* ── Jan 1: Silver & golden falling ribbons behind sections ── */
+.ny-ribbon-canvas {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--topbar-h, 64px);
+  bottom: 0;
+  width: 100vw;
+  height: calc(100vh - var(--topbar-h, 64px));
+  z-index: 0;
+  pointer-events: none;
+  display: block;
+}
+
+/* Ensure main content stacks cleanly so ribbons stay behind cards/tables/sections */
+html.ny-jan1-day .main-content,
+html.ny-jan1-day .site-shell-body,
+html.ny-jan1-day .hr-shell,
+html.ny-jan1-day .client-shell {
+  position: relative;
+  isolation: isolate;
+}
+
+/* Golden sparkling border on the RIGHT and BOTTOM periphery of sections/tables/divs */
+@keyframes ny-gold-sparkle {
+  0%, 100% {
+    box-shadow:
+      inset -2px 0 0 rgba(233, 206, 143, 0.34),
+      inset 0 -2px 0 rgba(236, 212, 154, 0.34),
+      2px 2px 8px -3px rgba(236, 212, 150, 0.16);
+  }
+  50% {
+    box-shadow:
+      inset -2px 0 0 rgba(241, 222, 170, 0.52),
+      inset 0 -2px 0 rgba(243, 226, 180, 0.52),
+      3px 3px 10px -2px rgba(238, 216, 156, 0.24);
+  }
+}
+
+html.ny-jan1-day :is(
+  .table-card,
+  .table-wrap,
+  .all-files-explorer,
+  .tf-dash-card,
+  .tf-dash-calendar,
+  .hd-calendar-card,
+  .hd-section,
+  .hr-card,
+  .hr-panel,
+  .card,
+  .filter-panel,
+  #view-add .add-task-form
+) {
+  position: relative;
+  z-index: 2;
+  border-right-color: rgba(232, 204, 140, 0.45) !important;
+  border-bottom-color: rgba(232, 204, 140, 0.45) !important;
+  animation: ny-gold-sparkle 2.8s ease-in-out infinite;
+}
+
+/* Stagger shimmer slightly so it feels sparkling and alive */
+html.ny-jan1-day :is(.tf-dash-card, .table-card, .hd-section, .card):nth-child(2n) {
+  animation-delay: -0.9s;
+}
+
+html.ny-jan1-day :is(.tf-dash-card, .table-card, .hd-section, .card):nth-child(3n) {
+  animation-delay: -1.8s;
+}
+
+/* Hide any leftover snowflakes/snow piles on Jan 1 */
+html.ny-jan1-day :is(.dec28-snow-canvas, .dec28-snow-fg-canvas, .dec28-snow-pile, .dec28-section-snow) {
+  display: none !important;
+}
+
+/* ── Light golden calendars (Admin & Head portals) ── */
+html.ny-jan1-day .tf-dash-calendar,
+html.ny-jan1-day .hd-calendar-card {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, #fffdf5 0%, #fef6dc 55%, #fdf0c4 100%) !important;
+  border-color: #f0d58c !important;
+  box-shadow: 0 2px 14px rgba(217, 164, 32, 0.16) !important;
+}
+
+html.ny-jan1-day .tf-dash-calendar > :not(.ny-cal-corner-fireworks),
+html.ny-jan1-day .hd-calendar-card > :not(.ny-cal-corner-fireworks) {
+  position: relative;
+  z-index: 1;
+}
+
+html.ny-jan1-day .ny-cal-corner-fireworks {
+  position: absolute !important;
+  top: auto !important;
+  left: auto !important;
+  right: 2px !important;
+  bottom: 2px !important;
+  width: 155px;
+  max-width: 42%;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+  z-index: 0 !important;
+  opacity: 0.85;
+  mix-blend-mode: multiply;
+}
+
+/* ── Vine lights in Rating report bottom-right corner ── */
+html.ny-jan1-day .tf-dash-score {
+  position: relative;
+  overflow: hidden;
+}
+
+html.ny-jan1-day .tf-dash-score > :not(.ny-rating-corner-vine) {
+  position: relative;
+  z-index: 1;
+}
+
+html.ny-jan1-day .ny-rating-corner-vine {
+  position: absolute !important;
+  top: auto !important;
+  left: auto !important;
+  right: -2px !important;
+  bottom: -2px !important;
+  width: 155px;
+  max-width: 58%;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+  z-index: 0 !important;
+  opacity: 0.85;
+  mix-blend-mode: multiply;
+  transform: scaleY(-1);
+}
+
+/* ── Single vine image in the bottom-right corner of Task activity ── */
+html.ny-jan1-day section.tf-dash-heatmap {
+  position: relative;
+  overflow: hidden;
+}
+
+html.ny-jan1-day section.tf-dash-heatmap > :not(.ny-heatmap-corner-vine) {
+  position: relative;
+  z-index: 1;
+}
+
+html.ny-jan1-day .ny-heatmap-corner-vine {
+  position: absolute !important;
+  top: auto !important;
+  left: auto !important;
+  right: 2px !important;
+  bottom: 0 !important;
+  width: 165px;
+  max-width: 46%;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+  z-index: 0 !important;
+  opacity: 0.88;
+  mix-blend-mode: multiply;
+  transform: scaleY(-1);
+}
+
+/* ── Blue → golden gradient bars (less blue at start) replacing orange ── */
+html.ny-jan1-day .tf-dash-bar:not(.tf-dash-bar--green):not(.tf-dash-bar--blue):not(.tf-dash-bar--red) > span,
+html.ny-jan1-day .tf-dash-bar--amber > span,
+html.ny-jan1-day .hd-site-bar-2 {
+  background: linear-gradient(90deg, #1d4ed8 0%, #2563eb 15%, #eab308 42%, #f59e0b 74%, #fbbf24 100%) !important;
+}
+
+html.ny-jan1-day .tf-dash-bar > span[style*="width:100%"],
+html.ny-jan1-day .tf-dash-bar > span[style*="width: 100%"] {
+  background-size: 100% 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.ny-jan1-day :is(
+    .table-card,
+    .table-wrap,
+    .all-files-explorer,
+    .tf-dash-card,
+    .tf-dash-calendar,
+    .hd-section,
+    .hr-card,
+    .hr-panel,
+    .card,
+    .filter-panel,
+    #view-add .add-task-form
+  ) {
+    animation: none !important;
+  }
+}

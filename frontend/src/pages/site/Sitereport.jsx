@@ -7,6 +7,7 @@
   import { api } from '../../lib/api';
   import { ensureSiteBucket, sanitizeBucketName, SITE_FILES_BUCKET, uploadViaApi } from '../../lib/ensureBucket';
   import { showChristmasVerifiedCelebration } from '../../lib/christmasSeason';
+  import { scrollToTop } from '../../lib/scrollToTop';
 
   const SUBMIT_STEPS = [
     { key: "saving",    label: "Saving report…" },
@@ -646,6 +647,7 @@
 
       setSubmitResult({ type: "success", msg: "Report generated and downloaded successfully!" });
       showChristmasVerifiedCelebration();
+      scrollToTop();
       showToast("success", `${reportTitle} submitted successfully!`);
 
       // Reset form

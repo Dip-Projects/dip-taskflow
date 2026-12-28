@@ -121,7 +121,20 @@ begin
       and current_assignment.deliverable_id = assignment.deliverable_id
       and current_assignment.user_id = assignment.user_id;
 
-    if recurring_id is null then
+    if exists (
+      select 1
+      from public.project_deliverables deliverable
+      where deliverable.id = assignment.deliverable_id
+        and regexp_replace(lower(deliverable.name), '[^a-z0-9]', '', 'g')
+          in ('dpr', 'weeklyreportchecksavedata', 'weeklyreportcheckandsavedata')
+    ) then
+      if recurring_id is not null then
+        update public.recurring_tasks
+        set is_active = false
+        where id = recurring_id;
+      end if;
+      recurring_id := null;
+    elsif recurring_id is null then
       insert into public.recurring_tasks (
         project_id, task_type_id, assigned_to, assigned_by, description,
         priority, frequency, frequency_days, start_date, end_date, is_active
@@ -177,5 +190,21 @@ begin
   end loop;
 end;
 $$;
+
+update public.recurring_tasks task
+set is_active = false
+from public.project_deliverable_assignments assignment
+join public.project_deliverables deliverable on deliverable.id = assignment.deliverable_id
+where assignment.recurring_task_id = task.id
+  and regexp_replace(lower(deliverable.name), '[^a-z0-9]', '', 'g')
+    in ('dpr', 'weeklyreportchecksavedata', 'weeklyreportcheckandsavedata');
+
+update public.project_deliverable_assignments assignment
+set recurring_task_id = null
+from public.project_deliverables deliverable
+where deliverable.id = assignment.deliverable_id
+  and assignment.recurring_task_id is not null
+  and regexp_replace(lower(deliverable.name), '[^a-z0-9]', '', 'g')
+    in ('dpr', 'weeklyreportchecksavedata', 'weeklyreportcheckandsavedata');
 
 notify pgrst, 'reload schema';

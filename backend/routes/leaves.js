@@ -12,11 +12,19 @@ const {
 } = require('../lib/taskOverdue');
 const { leaveVerificationWindow } = require('../lib/verificationLeaveTimers');
 const {
+  leaveTaskHoldWindow,
+  approvedLeaveTaskHoldWindow,
+  approvedLeaveTaskActionWindowIsActive,
+  approvedLeaveTaskWindowHasStarted,
+  leaveTaskHoldEvents,
+} = require('../lib/leaveTaskHold');
+const {
   buildOfficeLeaveBalance,
   leaveDayCount,
 } = require('../lib/officeLeaveBalance');
 
 const router = express.Router();
+router.get('/cron/task-actions', handleLeaveTaskActionCron);
 router.use(requireAuth);
 
 const LEAVE_SELECT_BASIC = `
@@ -301,6 +309,353 @@ function taskEventsOf(task) {
   return [];
 }
 
+function taskActionRequestForLeave(task, leaveId) {
+  const requests = taskEventsOf(task).filter((event) =>
+    event?.action === 'leave_task_action_requested'
+    && String(event.leave_id) === String(leaveId)
+  );
+  const latest = requests[requests.length - 1];
+  if (latest) return latest;
+  const legacyHold = taskEventsOf(task).find((event) =>
+    event?.action === 'leave_task_hold_requested'
+    && String(event.leave_id) === String(leaveId)
+  );
+  return legacyHold ? { ...legacyHold, task_action: 'hold' } : null;
+}
+
+function taskActionAlreadyApplied(task, leaveId, action) {
+  return taskEventsOf(task).some((event) =>
+    event?.action === 'leave_task_action_applied'
+    && String(event.leave_id) === String(leaveId)
+    && event.task_action === action
+  );
+}
+
+function buildLeaveTaskHoldEvent(task, leave, actorId, approvedAt) {
+  const window = approvedLeaveTaskHoldWindow(leave, approvedAt);
+  if (!window) return null;
+
+  const anchor = workTimerAnchor(task) || task.accepted_at || task.assigned_at || task.created_at;
+  const budget = Number(workTimerBudgetHours(task));
+  const remaining = task.accepted_at && anchor && Number.isFinite(budget)
+    ? Math.max(0, budget - elapsedWorkingHours(anchor, window.held_at))
+    : null;
+  return {
+    at: approvedAt,
+    action: 'leave_task_hold',
+    by: actorId,
+    leave_id: leave.id,
+    held_at: window.held_at,
+    resume_at: window.resume_at,
+    remaining_hours: remaining == null ? null : Math.round(remaining * 100) / 100,
+    timer: 'stopped',
+    reason: leave.is_half_day ? 'half_day_leave' : 'leave',
+  };
+}
+
+function withLeaveTaskActionApplied(events, leave, action, actorId, at) {
+  return [...events, {
+    at: new Date(at).toISOString(),
+    action: 'leave_task_action_applied',
+    task_action: action,
+    by: actorId,
+    leave_id: leave.id,
+  }].slice(-80);
+}
+
+async function scheduleApprovedLeaveTaskHolds(leave, actorId, approvedAt) {
+  if (!approvedLeaveTaskHoldWindow(leave, approvedAt)) return { scheduled: 0, errors: [] };
+
+  const { data: tasks, error } = await supabase
+    .from('tasks')
+    .select(
+      'id, assigned_to, status, accepted_at, assigned_at, created_at, hours_to_complete, original_hours_to_complete, is_on_hold, hold_remaining_hours, verification_status, task_events'
+    )
+    .eq('assigned_to', leave.user_id)
+    .in('status', ['Pending', 'In Progress', 'Ticket Raised']);
+  if (error) throw error;
+
+  let scheduled = 0;
+  const errors = [];
+  for (const task of tasks || []) {
+    try {
+      const request = taskActionRequestForLeave(task, leave.id);
+      if (request?.task_action !== 'hold') continue;
+      if (taskActionAlreadyApplied(task, leave.id, 'hold')) continue;
+      const events = taskEventsOf(task);
+      if (leaveTaskHoldEvents(task).some((event) =>
+        String(event.leave_id) === String(leave.id)
+      )) {
+        const marked = withLeaveTaskActionApplied(events, leave, 'hold', actorId, approvedAt);
+        const { error: markError } = await supabase
+          .from('tasks')
+          .update({ task_events: marked })
+          .eq('id', task.id)
+          .eq('assigned_to', leave.user_id);
+        if (markError) throw markError;
+        continue;
+      }
+      if (task.verification_status === 'Pending Verification' || task.is_on_hold) {
+        errors.push({
+          task_id: task.id,
+          error: 'Task is already on hold or awaiting verification',
+        });
+        continue;
+      }
+
+      const event = buildLeaveTaskHoldEvent(task, leave, actorId, approvedAt);
+      if (!event) continue;
+      const taskEvents = withLeaveTaskActionApplied([...events, event], leave, 'hold', actorId, approvedAt);
+      const { data: updated, error: updateError } = await supabase
+        .from('tasks')
+        .update({ task_events: taskEvents })
+        .eq('id', task.id)
+        .eq('assigned_to', leave.user_id)
+        .select('id')
+        .maybeSingle();
+      if (updateError) throw updateError;
+      if (updated) scheduled += 1;
+    } catch (taskError) {
+      errors.push({
+        task_id: task.id,
+        error: taskError.message || 'Could not schedule leave task hold',
+      });
+    }
+  }
+  return { scheduled, errors };
+}
+
+async function applyApprovedLeaveTaskActions(leave, actorId, now = new Date()) {
+  if (leave?.status !== 'Approved') return { applied: 0, transferred: 0, scheduled: 0, errors: [] };
+
+  if (!approvedLeaveTaskActionWindowIsActive(leave, now)) {
+    return { applied: 0, transferred: 0, scheduled: 0, errors: [] };
+  }
+  const holds = await scheduleApprovedLeaveTaskHolds(leave, actorId, now.toISOString());
+
+  const { data: tasks, error } = await supabase
+    .from('tasks')
+    .select(
+      'id, assigned_to, status, target_date, accepted_at, rescheduling_possible, reschedule_status, reschedule_requested_at, verification_status, task_events'
+    )
+    .eq('assigned_to', leave.user_id)
+    .in('status', ['Pending', 'In Progress', 'Ticket Raised']);
+  if (error) throw error;
+
+  let applied = 0;
+  let transferred = 0;
+  const errors = [...holds.errors];
+  for (const task of tasks || []) {
+    try {
+      const request = taskActionRequestForLeave(task, leave.id);
+      const action = request?.task_action;
+      if (!['buddy', 'reschedule'].includes(action) || taskActionAlreadyApplied(task, leave.id, action)) continue;
+      const events = taskEventsOf(task);
+      const appliedEvents = withLeaveTaskActionApplied(events, leave, action, actorId, now);
+      if (action === 'buddy') {
+        const acceptedLeave = await getAcceptedBuddyLeave(leave.id);
+        if (!acceptedLeave) continue;
+        let { data: updated, error: updateError } = await supabase
+          .from('tasks')
+          .update({
+            assigned_to: acceptedLeave.buddy_id,
+            leave_cover_id: acceptedLeave.id,
+            leave_cover_from: acceptedLeave.user_id,
+            task_events: appliedEvents,
+          })
+          .eq('id', task.id)
+          .eq('assigned_to', leave.user_id)
+          .select('id')
+          .maybeSingle();
+        if (updateError && isBuddySchemaError(updateError)) {
+          const retry = await supabase
+            .from('tasks')
+            .update({ assigned_to: acceptedLeave.buddy_id, task_events: appliedEvents })
+            .eq('id', task.id)
+            .eq('assigned_to', leave.user_id)
+            .select('id')
+            .maybeSingle();
+          updated = retry.data;
+          updateError = retry.error;
+        }
+        if (updateError) throw updateError;
+        if (updated) {
+          applied += 1;
+          transferred += 1;
+        }
+        continue;
+      }
+
+      const requestedDate = String(request.requested_date || '').slice(0, 10);
+      if (
+        !requestedDate
+        || !task.rescheduling_possible
+        || task.status === 'Ticket Raised'
+        || task.verification_status === 'Pending Verification'
+        || task.reschedule_status === 'Pending'
+        || task.reschedule_requested_at
+      ) continue;
+      let patch = {
+        reschedule_status: 'Pending',
+        reschedule_requested_date: requestedDate,
+        reschedule_reason: `Leave ${String(leave.from_date).slice(0, 10)} → ${String(leave.to_date).slice(0, 10)}`,
+        reschedule_requested_at: new Date(now).toISOString(),
+        reschedule_decided_by: null,
+        reschedule_decided_at: null,
+        leave_cover_id: leave.id,
+        leave_cover_from: leave.user_id,
+        task_events: appliedEvents,
+      };
+      let { data: updated, error: updateError } = await supabase
+        .from('tasks')
+        .update(patch)
+        .eq('id', task.id)
+        .eq('assigned_to', leave.user_id)
+        .select('id')
+        .maybeSingle();
+      if (updateError && isBuddySchemaError(updateError)) {
+        delete patch.leave_cover_id;
+        delete patch.leave_cover_from;
+        const retry = await supabase
+          .from('tasks')
+          .update(patch)
+          .eq('id', task.id)
+          .eq('assigned_to', leave.user_id)
+          .select('id')
+          .maybeSingle();
+        updated = retry.data;
+        updateError = retry.error;
+      }
+      if (updateError) throw updateError;
+      if (updated) applied += 1;
+    } catch (taskError) {
+      errors.push({ task_id: task.id, error: taskError.message || 'Could not apply leave task action' });
+    }
+  }
+  return { applied, transferred, scheduled: holds.scheduled, errors };
+}
+
+async function runDueApprovedLeaveTaskActions(now = new Date()) {
+  const today = todayYmd();
+  let { data: leaves, error } = await supabase
+    .from('leaves')
+    .select('id, user_id, from_date, to_date, is_half_day, half_day_period, buddy_id, buddy_status, status, decided_at')
+    .eq('status', 'Approved')
+    .lte('from_date', today)
+    .gte('to_date', today);
+  if (error && isBuddySchemaError(error)) {
+    ({ data: leaves, error } = await supabase
+      .from('leaves')
+      .select('id, user_id, from_date, to_date, is_half_day, half_day_period, status, decided_at')
+      .eq('status', 'Approved')
+      .lte('from_date', today)
+      .gte('to_date', today));
+  }
+  if (error) throw error;
+
+  const results = [];
+  for (const leave of leaves || []) {
+    const result = await applyApprovedLeaveTaskActions(leave, null, now);
+    results.push({ leave_id: leave.id, ...result });
+  }
+  return results;
+}
+
+async function cancelScheduledLeaveTaskActions(leave) {
+  const { data: tasks, error } = await supabase
+    .from('tasks')
+    .select('id, task_events, leave_cover_id, reschedule_status')
+    .eq('assigned_to', leave.user_id);
+  if (error) {
+    if (!isBuddySchemaError(error)) throw error;
+    const retry = await supabase
+      .from('tasks')
+      .select('id, task_events')
+      .eq('assigned_to', leave.user_id);
+    if (retry.error) throw retry.error;
+    for (const task of retry.data || []) {
+      const events = taskEventsOf(task);
+      const remaining = events.filter((event) => !(
+        String(event.leave_id) === String(leave.id)
+        && [
+          'leave_task_hold',
+          'leave_task_hold_requested',
+          'leave_task_action_requested',
+          'leave_task_action_applied',
+        ].includes(event.action)
+      ));
+      if (remaining.length !== events.length) {
+        const { error: updateError } = await supabase
+          .from('tasks')
+          .update({ task_events: remaining.slice(-80) })
+          .eq('id', task.id);
+        if (updateError) throw updateError;
+      }
+    }
+    return;
+  }
+
+  for (const task of tasks || []) {
+    const events = taskEventsOf(task);
+    const leaveRescheduleApplied = events.some((event) =>
+      event?.action === 'leave_task_action_applied'
+      && event.task_action === 'reschedule'
+      && String(event.leave_id) === String(leave.id)
+    );
+    const remaining = events.filter((event) => !(
+      String(event.leave_id) === String(leave.id)
+      && [
+        'leave_task_hold',
+        'leave_task_hold_requested',
+        'leave_task_action_requested',
+        'leave_task_action_applied',
+      ].includes(event.action)
+    ));
+    if (remaining.length === events.length && !leaveRescheduleApplied) continue;
+
+    const patch = { task_events: remaining.slice(-80) };
+    if (
+      leaveRescheduleApplied
+      && String(task.leave_cover_id) === String(leave.id)
+      && task.reschedule_status === 'Pending'
+    ) {
+      Object.assign(patch, {
+        reschedule_status: null,
+        reschedule_requested_date: null,
+        reschedule_reason: null,
+        reschedule_requested_at: null,
+        reschedule_decided_by: null,
+        reschedule_decided_at: null,
+        leave_cover_id: null,
+        leave_cover_from: null,
+      });
+    }
+    const { error: updateError } = await supabase
+      .from('tasks')
+      .update(patch)
+      .eq('id', task.id);
+    if (updateError) throw updateError;
+  }
+}
+
+function cronAuthorized(req) {
+  const secret = process.env.CRON_SECRET || '';
+  const authorization = req.headers.authorization || '';
+  return (secret && authorization === `Bearer ${secret}`)
+    || (!secret && process.env.VERCEL !== '1');
+}
+
+async function handleLeaveTaskActionCron(req, res) {
+  try {
+    if (!cronAuthorized(req)) return res.status(401).json({ error: 'Unauthorized cron' });
+    const results = await runDueApprovedLeaveTaskActions();
+    res.json({ ok: true, leaves_processed: results.length, results });
+  } catch (err) {
+    console.error('Leave task action cron error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not apply scheduled leave task actions' });
+  }
+}
+
 async function pauseVerifierTimersForLeave(leave, actorId) {
   const now = new Date();
   const window = leaveVerificationWindow(leave, now);
@@ -446,7 +801,7 @@ async function getAcceptedBuddyLeave(leaveId) {
   if (
     !leave?.buddy_id ||
     String(leave.buddy_status || '').trim().toLowerCase() !== 'accepted' ||
-    ['rejected', 'cancelled'].includes(String(leave.status || '').trim().toLowerCase())
+    String(leave.status || '').trim().toLowerCase() !== 'approved'
   ) {
     return null;
   }
@@ -460,49 +815,6 @@ async function setCoverNeeded(leaveId, needed) {
   const { error } = await supabase.from('leaves').update(patch).eq('id', leaveId);
   if (error && !isBuddySchemaError(error)) throw error;
   return !error;
-}
-
-async function transferTasksToBuddy(leave) {
-  // Always verify acceptance against the current database state before moving tasks.
-  const acceptedLeave = await getAcceptedBuddyLeave(leave?.id);
-  if (!acceptedLeave) return { transferred: 0 };
-  const tasks = await fetchLeaveWindowTasks(acceptedLeave);
-  if (!tasks.length) return { transferred: 0 };
-
-  // Keep each task's original target_date. Accept day must not pull a
-  // 20 Aug task forward to 15 Aug just because the buddy said Yes today.
-  let transferred = 0;
-  for (const t of tasks) {
-    const fullPatch = {
-      assigned_to: acceptedLeave.buddy_id,
-      leave_cover_id: acceptedLeave.id,
-      leave_cover_from: acceptedLeave.user_id,
-    };
-    const { data: updatedTask, error: upErr } = await supabase
-      .from('tasks')
-      .update(fullPatch)
-      .eq('id', t.id)
-      .eq('assigned_to', acceptedLeave.user_id)
-      .select('id')
-      .maybeSingle();
-    if (upErr && !isBuddySchemaError(upErr)) throw upErr;
-    if (!upErr && updatedTask) {
-      transferred += 1;
-      continue;
-    }
-    if (!upErr) continue;
-    const { data: fallbackTask, error: up2 } = await supabase
-      .from('tasks')
-      .update({ assigned_to: acceptedLeave.buddy_id })
-      .eq('id', t.id)
-      .eq('assigned_to', acceptedLeave.user_id)
-      .select('id')
-      .maybeSingle();
-    if (up2) throw up2;
-    if (fallbackTask) transferred += 1;
-  }
-  if (transferred > 0) await setCoverNeeded(acceptedLeave.id, false);
-  return { transferred };
 }
 
 /** If tasks were moved for this leave, put them back on the original assignee. */
@@ -552,7 +864,11 @@ async function revertTasksFromBuddy(leave, opts = {}) {
 /** Undo early buddy assigns until buddy has Accepted. */
 async function revertPrematureBuddyTransfers(leave) {
   if (!leave?.id) return { reverted: 0 };
-  if (leave.buddy_status === 'Accepted') {
+  if (
+    String(leave.buddy_status || '').toLowerCase() === 'accepted'
+    && leave.status === 'Approved'
+    && approvedLeaveTaskActionWindowIsActive(leave)
+  ) {
     return { reverted: 0 };
   }
   return revertTasksFromBuddy(leave, { onlyIfOnBuddy: true });
@@ -1347,7 +1663,7 @@ router.get('/:id/open-tasks', async (req, res) => {
   try {
     const { data: leave, error } = await supabase
       .from('leaves')
-      .select('id, user_id, from_date, to_date, buddy_id, status')
+      .select('id, user_id, from_date, to_date, is_half_day, half_day_period, buddy_id, status')
       .eq('id', req.params.id)
       .maybeSingle();
     if (error) throw error;
@@ -1382,12 +1698,12 @@ router.get('/:id/open-tasks', async (req, res) => {
   }
 });
 
-// ----------------------------- plan task actions right after leave apply -----------------------------
+// ----------------------------- queue task actions for the approved leave window -----------------------------
 router.post('/:id/task-actions', async (req, res) => {
   try {
     const { data: leave, error } = await supabase
       .from('leaves')
-      .select('id, user_id, from_date, to_date, buddy_id, buddy_status, status')
+      .select('id, user_id, from_date, to_date, is_half_day, half_day_period, buddy_id, buddy_status, status')
       .eq('id', req.params.id)
       .maybeSingle();
     if (error) throw error;
@@ -1398,13 +1714,13 @@ router.post('/:id/task-actions', async (req, res) => {
     if (String(leave.status) !== 'Pending' && String(leave.status) !== 'Approved') {
       return res.status(400).json({ error: 'Leave is no longer open for task planning' });
     }
-
-    // Pull back any tasks that were wrongly moved to buddy before Accept+Approve
-    try {
-      await revertPrematureBuddyTransfers(leave);
-    } catch (revErr) {
-      console.warn('Leave task-actions premature revert skip:', revErr.message);
+    if (
+      leave.status === 'Approved'
+      && new Date(leaveTaskHoldWindow(leave)?.resume_at || 0) <= new Date()
+    ) {
+      return res.status(400).json({ error: 'The approved leave window has already ended' });
     }
+    await revertPrematureBuddyTransfers(leave);
 
     const actions = Array.isArray(req.body?.actions) ? req.body.actions : [];
     if (!actions.length) {
@@ -1442,6 +1758,78 @@ router.post('/:id/task-actions', async (req, res) => {
           continue;
         }
 
+        if (!approvedLeaveTaskActionWindowIsActive(leave)) {
+          if (action === 'buddy' && !leave.buddy_id) {
+            results.push({ task_id: taskId, action, ok: false, error: 'No buddy on this leave' });
+            continue;
+          }
+          if (action === 'hold' && (
+            task.verification_status === 'Pending Verification'
+            || !['Pending', 'In Progress'].includes(task.status)
+            || task.is_on_hold
+          )) {
+            results.push({ task_id: taskId, action, ok: false, error: 'Task cannot be held during this leave' });
+            continue;
+          }
+          if (action === 'reschedule') {
+            const requestedDate = String(raw?.requested_date || '').slice(0, 10);
+            if (!requestedDate) {
+              results.push({ task_id: taskId, action, ok: false, error: 'Pick a new date' });
+              continue;
+            }
+            if (!task.rescheduling_possible) {
+              results.push({ task_id: taskId, action, ok: false, error: 'Reschedule not allowed on this task' });
+              continue;
+            }
+            if (
+              task.status === 'Ticket Raised'
+              || task.verification_status === 'Pending Verification'
+              || task.reschedule_status === 'Pending'
+              || task.reschedule_requested_at
+            ) {
+              results.push({ task_id: taskId, action, ok: false, error: 'Task cannot be rescheduled right now' });
+              continue;
+            }
+          }
+
+          const now = new Date();
+          const events = taskEventsOf(task).filter((event) => {
+            if (String(event.leave_id) !== String(leave.id)) return true;
+            if (
+              event.action === 'leave_task_action_requested'
+              || event.action === 'leave_task_action_applied'
+            ) return false;
+            return !(
+              event.action === 'leave_task_hold'
+              && new Date(event.held_at) > now
+            );
+          });
+          const request = {
+            at: new Date().toISOString(),
+            action: 'leave_task_action_requested',
+            task_action: action,
+            requested_date: action === 'reschedule'
+              ? String(raw.requested_date).slice(0, 10)
+              : null,
+            by: req.user.id,
+            leave_id: leave.id,
+          };
+          const { error: queueError } = await supabase
+            .from('tasks')
+            .update({ task_events: [...events, request].slice(-80) })
+            .eq('id', taskId)
+            .eq('assigned_to', leave.user_id);
+          if (queueError) throw queueError;
+          results.push({
+            task_id: taskId,
+            action,
+            ok: true,
+            queued: true,
+            message: 'Will apply only after leave approval, when the leave window starts',
+          });
+          continue;
+        }
+
         if (action === 'buddy') {
           if (!leave.buddy_id) {
             results.push({ task_id: taskId, action, ok: false, error: 'No buddy on this leave' });
@@ -1450,12 +1838,31 @@ router.post('/:id/task-actions', async (req, res) => {
           // Recheck the persisted request so a stale leave object cannot transfer tasks.
           const acceptedLeave = await getAcceptedBuddyLeave(leave.id);
           if (!acceptedLeave) {
+            const events = taskEventsOf(task).filter((event) => !(
+              event?.action === 'leave_task_action_requested'
+              && String(event.leave_id) === String(leave.id)
+            ));
+            const { error: queueError } = await supabase
+              .from('tasks')
+              .update({
+                task_events: [...events, {
+                  at: new Date().toISOString(),
+                  action: 'leave_task_action_requested',
+                  task_action: 'buddy',
+                  requested_date: null,
+                  by: req.user.id,
+                  leave_id: leave.id,
+                }].slice(-80),
+              })
+              .eq('id', taskId)
+              .eq('assigned_to', leave.user_id);
+            if (queueError) throw queueError;
             results.push({
               task_id: taskId,
               action,
               ok: true,
               queued: true,
-              message: 'Kept with you — moves to buddy only after they Accept',
+              message: 'Queued until the buddy accepts the approved leave',
             });
             continue;
           }
@@ -1466,6 +1873,13 @@ router.post('/:id/task-actions', async (req, res) => {
             is_on_hold: false,
             hold_remaining_hours: null,
             held_at: null,
+            task_events: withLeaveTaskActionApplied(
+              taskEventsOf(task),
+              leave,
+              'buddy',
+              req.user.id,
+              new Date(),
+            ),
           };
           let { data: updatedTask, error: upErr } = await supabase
             .from('tasks')
@@ -1477,7 +1891,10 @@ router.post('/:id/task-actions', async (req, res) => {
           if (upErr && isBuddySchemaError(upErr)) {
             const retry = await supabase
               .from('tasks')
-              .update({ assigned_to: acceptedLeave.buddy_id })
+              .update({
+                assigned_to: acceptedLeave.buddy_id,
+                task_events: patch.task_events,
+              })
               .eq('id', taskId)
               .eq('assigned_to', acceptedLeave.user_id)
               .select('id')
@@ -1499,78 +1916,33 @@ router.post('/:id/task-actions', async (req, res) => {
             results.push({ task_id: taskId, action, ok: false, error: 'Cannot hold while verifying' });
             continue;
           }
-          const at = new Date().toISOString();
-          const markCover = {
-            leave_cover_id: leave.id,
-            leave_cover_from: leave.user_id,
-          };
-          if (task.status === 'In Progress' && task.accepted_at && !task.is_on_hold) {
-            const totalHours = Number(task.hours_to_complete);
-            let remaining = totalHours > 0 ? totalHours : 0;
-            try {
-              const anchor = workTimerAnchor(task) || task.accepted_at;
-              const budget = workTimerBudgetHours(task);
-              const elapsed = elapsedWorkingHours(anchor, at);
-              remaining = Math.max(0, Math.round((budget - elapsed) * 100) / 100);
-            } catch (_) {
-              /* keep remaining as hours_to_complete */
-            }
-            const events = Array.isArray(task.task_events) ? [...task.task_events] : [];
-            events.push({
-              at,
-              action: 'hold',
-              by: req.user.id,
-              remaining_hours: remaining,
-              timer: 'stopped',
-              reason: 'leave',
-              leave_id: leave.id,
-            });
-            const holdPatch = {
-              ...markCover,
-              is_on_hold: true,
-              held_at: at,
-              hold_remaining_hours: remaining,
-              hold_count: (Number(task.hold_count) || 0) + 1,
-              original_hours_to_complete:
-                task.original_hours_to_complete != null
-                  ? task.original_hours_to_complete
-                  : task.hours_to_complete,
-              task_events: events.slice(-80),
-            };
-            let { error: upErr } = await supabase.from('tasks').update(holdPatch).eq('id', taskId);
-            if (upErr) {
-              // Fallback without optional columns
-              const { error: up2 } = await supabase
-                .from('tasks')
-                .update({
-                  is_on_hold: true,
-                  held_at: at,
-                  hold_remaining_hours: remaining,
-                  ...markCover,
-                })
-                .eq('id', taskId);
-              if (up2 && isBuddySchemaError(up2)) {
-                const { error: up3 } = await supabase
-                  .from('tasks')
-                  .update({ is_on_hold: true, held_at: at, hold_remaining_hours: remaining })
-                  .eq('id', taskId);
-                if (up3) throw up3;
-              } else if (up2) throw up2;
-            }
-            results.push({ task_id: taskId, action, ok: true });
+          const events = taskEventsOf(task);
+          if (leaveTaskHoldEvents(task).some((event) =>
+            String(event.leave_id) === String(leave.id)
+          )) {
+            results.push({ task_id: taskId, action, ok: true, scheduled: true });
             continue;
           }
-          // Pending / already held: keep with employee, mark handled so buddy auto-transfer skips
-          let { error: upErr } = await supabase.from('tasks').update(markCover).eq('id', taskId);
-          if (upErr && isBuddySchemaError(upErr)) {
-            results.push({
-              task_id: taskId,
-              action,
-              ok: true,
-              note: 'Kept with you (cover columns not available)',
-            });
-          } else if (upErr) throw upErr;
-          else results.push({ task_id: taskId, action, ok: true });
+          const at = new Date().toISOString();
+          const holdEvent = buildLeaveTaskHoldEvent(task, leave, req.user.id, at);
+          if (!holdEvent) {
+            results.push({ task_id: taskId, action, ok: false, error: 'The leave window has already ended' });
+            continue;
+          }
+          const nextEvents = withLeaveTaskActionApplied(
+            [...events, holdEvent],
+            leave,
+            'hold',
+            req.user.id,
+            at,
+          );
+          const { error: updateError } = await supabase
+            .from('tasks')
+            .update({ task_events: nextEvents })
+            .eq('id', taskId)
+            .eq('assigned_to', leave.user_id);
+          if (updateError) throw updateError;
+          results.push({ task_id: taskId, action, ok: true, scheduled: true });
           continue;
         }
 
@@ -1612,6 +1984,13 @@ router.post('/:id/task-actions', async (req, res) => {
             reschedule_decided_at: null,
             leave_cover_id: leave.id,
             leave_cover_from: leave.user_id,
+            task_events: withLeaveTaskActionApplied(
+              taskEventsOf(task),
+              leave,
+              'reschedule',
+              req.user.id,
+              new Date(),
+            ),
           };
           let { error: upErr } = await supabase.from('tasks').update(patch).eq('id', taskId);
           if (upErr && isBuddySchemaError(upErr)) {
@@ -1626,6 +2005,24 @@ router.post('/:id/task-actions', async (req, res) => {
       } catch (inner) {
         results.push({ task_id: taskId, action, ok: false, error: inner.message || 'Failed' });
       }
+    }
+
+    const { data: currentLeave, error: currentLeaveError } = await supabase
+      .from('leaves')
+      .select('id, user_id, from_date, to_date, is_half_day, half_day_period, buddy_id, buddy_status, status, decided_at')
+      .eq('id', leave.id)
+      .maybeSingle();
+    if (currentLeaveError) throw currentLeaveError;
+    if (currentLeave?.status === 'Approved') {
+      const appliedActions = await applyApprovedLeaveTaskActions(currentLeave, req.user.id);
+      appliedActions.errors.forEach((actionError) => {
+        results.push({
+          task_id: actionError.task_id || null,
+          action: 'scheduled',
+          ok: false,
+          error: actionError.error,
+        });
+      });
     }
 
     const okCount = results.filter((r) => r.ok).length;
@@ -1702,12 +2099,8 @@ router.patch('/:id/buddy-respond', async (req, res) => {
       return res.status(400).json({ error: 'This leave is no longer active' });
     }
 
-    // Safety: never leave tasks on buddy while request was still Pending
-    try {
-      await revertPrematureBuddyTransfers(existing);
-    } catch (revErr) {
-      console.warn('Buddy respond premature revert skip:', revErr.message);
-    }
+    // Repair older transfers that happened before approval or the leave date.
+    await revertPrematureBuddyTransfers(existing);
 
     const buddy_status = accept ? 'Accepted' : 'Declined';
     const { data, error } = await supabase
@@ -1724,16 +2117,12 @@ router.patch('/:id/buddy-respond', async (req, res) => {
 
     let tasksMoved = 0;
     const acceptDay = todayYmd();
-    if (accept) {
-      // Buddy Accept is the only gate — move leave-window tasks now
-      // (even if leave is still Pending). Leave approve without Accept never moves.
-      const transfer = await transferTasksToBuddy({
-        ...existing,
-        buddy_id: req.user.id,
-        buddy_status: 'Accepted',
-        status: existing.status,
-      });
-      tasksMoved = transfer.transferred || 0;
+    if (accept && existing.status === 'Approved') {
+      const taskActions = await applyApprovedLeaveTaskActions(
+        { ...data, status: 'Approved', buddy_id: req.user.id, buddy_status: 'Accepted' },
+        req.user.id,
+      );
+      tasksMoved = taskActions.transferred || 0;
       if (tasksMoved > 0) {
         try {
           await notifyHeadAndChirag(
@@ -2109,12 +2498,14 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
         if (basic.status !== 'Pending') {
           return res.status(400).json({ error: 'This request has already been decided' });
         }
+        await revertPrematureBuddyTransfers(basic);
+        const approvedAt = new Date().toISOString();
         const { data, error } = await supabase
           .from('leaves')
           .update({
             status: 'Approved',
             decided_by: req.user.id,
-            decided_at: new Date().toISOString(),
+            decided_at: approvedAt,
             decision_note: null,
           })
           .eq('id', id)
@@ -2127,14 +2518,28 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
         } catch (pauseErr) {
           verificationTimers.errors.push({ error: pauseErr.message || 'Could not pause verification timers' });
         }
+        let leaveTaskActions = { applied: 0, transferred: 0, scheduled: 0, errors: [] };
+        try {
+          leaveTaskActions = await applyApprovedLeaveTaskActions(
+            { ...basic, status: 'Approved', decided_at: approvedAt },
+            req.user.id,
+            new Date(approvedAt),
+          );
+        } catch (holdErr) {
+          leaveTaskActions.errors.push({
+            error: holdErr.message || 'Could not schedule leave task actions',
+          });
+        }
         if (verificationTimers.errors.length) {
           console.error('Leave approved but verification timers were not all paused:', verificationTimers.errors);
         }
         return res.json({
           ...withBuddyDefaults([data])[0],
-          tasks_transferred: 0,
+          tasks_transferred: leaveTaskActions.transferred,
           verification_timers_paused: verificationTimers.paused,
           verification_timer_errors: verificationTimers.errors,
+          leave_task_actions_scheduled: leaveTaskActions.scheduled,
+          leave_task_action_errors: leaveTaskActions.errors,
         });
       }
       throw fetchErr;
@@ -2143,14 +2548,16 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
     if (existing.status !== 'Pending') {
       return res.status(400).json({ error: 'This request has already been decided' });
     }
-    // Head/admin may approve even if buddy has not answered yet.
-    // Tasks move ONLY when buddy_status === 'Accepted' — never on approve alone.
+    await revertPrematureBuddyTransfers(existing);
+    const approvedAt = new Date().toISOString();
+    // Head/admin may approve even if buddy has not answered yet. Task plans
+    // remain queued until the leave window starts, and buddy moves require acceptance.
 
     const coverNeeded = !!(existing.buddy_id && existing.buddy_status === 'Declined');
     const updatePayload = {
         status: 'Approved',
         decided_by: req.user.id,
-        decided_at: new Date().toISOString(),
+        decided_at: approvedAt,
       decision_note: null,
     };
     // Prefer writing cover flags when column exists
@@ -2175,7 +2582,7 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
         .update({
           status: 'Approved',
           decided_by: req.user.id,
-          decided_at: new Date().toISOString(),
+          decided_at: approvedAt,
           decision_note: null,
         })
         .eq('id', id)
@@ -2196,14 +2603,21 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
       console.error('Leave approved but verification timers were not all paused:', verificationTimers.errors);
     }
 
-    let transferred = 0;
-    if (existing.buddy_status === 'Accepted') {
-      const transfer = await transferTasksToBuddy({
-        ...existing,
-        buddy_status: 'Accepted',
-        status: 'Approved',
+    let leaveTaskActions = { applied: 0, transferred: 0, scheduled: 0, errors: [] };
+    try {
+      leaveTaskActions = await applyApprovedLeaveTaskActions(
+        { ...existing, status: 'Approved', decided_at: approvedAt },
+        req.user.id,
+        new Date(approvedAt),
+      );
+    } catch (holdErr) {
+      leaveTaskActions.errors.push({
+        error: holdErr.message || 'Could not schedule leave task actions',
       });
-      transferred = transfer.transferred;
+    }
+
+    const transferred = leaveTaskActions.transferred;
+    if (existing.buddy_status === 'Accepted') {
       if (transferred > 0) {
         const { data: buddy } = await supabase
           .from('users')
@@ -2234,6 +2648,8 @@ router.patch('/:id/approve', requireAdminOrHr, async (req, res) => {
       cover_needed: coverNeeded,
       verification_timers_paused: verificationTimers.paused,
       verification_timer_errors: verificationTimers.errors,
+      leave_task_actions_scheduled: leaveTaskActions.scheduled,
+      leave_task_action_errors: leaveTaskActions.errors,
     });
   } catch (err) {
     console.error('Approve leave error:', err.message);
@@ -2313,7 +2729,7 @@ router.delete('/:id', async (req, res) => {
 
     const { data: existing, error: fetchErr } = await supabase
       .from('leaves')
-      .select('id, user_id, buddy_id, status')
+      .select('id, user_id, buddy_id, status, from_date, to_date, is_half_day, half_day_period')
       .eq('id', id)
       .maybeSingle();
     if (fetchErr) throw fetchErr;
@@ -2326,12 +2742,12 @@ router.delete('/:id', async (req, res) => {
     if (!['Pending', 'Approved'].includes(existing.status)) {
       return res.status(400).json({ error: 'Only pending or approved requests can be cancelled' });
     }
-
-    try {
-      await revertTasksFromBuddy(existing);
-    } catch (revertErr) {
-      console.warn('Leave cancellation task revert skip:', revertErr.message);
+    if (approvedLeaveTaskWindowHasStarted(existing)) {
+      return res.status(400).json({ error: 'Approved leave cannot be cancelled after its leave window starts' });
     }
+
+    await revertTasksFromBuddy(existing);
+    await cancelScheduledLeaveTaskActions(existing);
 
     let verificationTimers = { resumed: 0, errors: [] };
     try {
@@ -2361,7 +2777,7 @@ router.delete('/site/:id', async (req, res) => {
     const { id } = req.params;
     const { data: existing, error: fetchErr } = await supabase
       .from('site_leaves')
-      .select('id, user_name, status, level_approved, head_approved')
+      .select('id, user_name, status, level_approved, head_approved, from_date, to_date, is_half_day, half_day_period')
       .eq('id', id)
       .maybeSingle();
     if (fetchErr) throw fetchErr;
@@ -2380,6 +2796,9 @@ router.delete('/site/:id', async (req, res) => {
     );
     if (!approved && status !== 'pending') {
       return res.status(400).json({ error: 'Only pending or approved requests can be cancelled' });
+    }
+    if (approved && approvedLeaveTaskWindowHasStarted({ ...existing, status: 'Approved' })) {
+      return res.status(400).json({ error: 'Approved leave cannot be cancelled after its leave window starts' });
     }
 
     const { error } = await supabase.from('site_leaves').delete().eq('id', id);

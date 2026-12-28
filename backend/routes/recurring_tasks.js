@@ -2,10 +2,13 @@ const express = require('express');
 const multer = require('multer');
 const supabase = require('../lib/supabaseClient');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
-const { getBudgetPreparationCompletionDate } = require('../lib/budgetPreparationSchedule');
 const {
-  getAfterCompletionMonthInterval,
-  getAfterCompletionOccurrences,
+  getRecurringCompletionTimingFields,
+  normalizeCompletionDurationMinutes,
+} = require('../lib/recurringCompletion');
+const {
+  getAfterNMonthsInterval,
+  getAfterNMonthsOccurrences,
   getMonthlyOccurrencesInRange,
   getProjectStartWindowOccurrence,
   getDayInterval,
@@ -55,7 +58,7 @@ function parseCheckpointIds(body) {
 // ─── helpers ────────────────────────────────────────────────────────────────
 
 const RT_SELECT = `
-  id, project_id, description, priority, frequency, frequency_days,
+  id, project_id, description, priority, frequency, frequency_days, completion_duration_minutes,
   start_date, end_date, is_active, created_at, department_id,
   department:departments ( id, name ),
   project:projects ( id, name ),
@@ -72,6 +75,37 @@ const BACKFILL_DAYS = 30;
 
 function isInstanceClosed(status) {
   return status === 'Completed' || status === 'NotApplicable';
+}
+
+function isDeliverableRecurringTask(task) {
+  return String(task?.task_type?.name || '').trim().toLowerCase() === 'deliverable';
+}
+
+function getCompletionTimingPatch(task, instance, completedAt) {
+  if (isDeliverableRecurringTask(task)) return {};
+  if (!completedAt) {
+    return {
+      started_at: null,
+      duration_minutes: null,
+      work_due_at: null,
+    };
+  }
+  return {
+    started_at: null,
+    duration_minutes: null,
+    work_due_at: null,
+    ...getRecurringCompletionTimingFields(task, instance, completedAt),
+  };
+}
+
+function isRecurringTimingSchemaError(err) {
+  return /completion_duration_minutes|started_at|duration_minutes|work_due_at/i.test(err?.message || '');
+}
+
+function sendRecurringTimingSchemaError(res) {
+  return res.status(503).json({
+    error: 'Recurring completion timing needs a Supabase migration. Run backend/sql/add_recurring_task_instance_work_timer.sql, then retry.',
+  });
 }
 
 const MDO_OFFICE_DEPT_ID = '3dce1637-bbec-4081-9b7d-01e2e890e2ae';
@@ -172,24 +206,17 @@ function isSundayYmd(ymdStr) {
 }
 
 // Monthly windows create one deadline instance once their first day arrives.
-async function getFireDates(task, today, scheduleCache = new Map()) {
+function getFireDates(task, today) {
   const todayStr = localYmd(today);
   const todayOnly = new Date(`${todayStr}T00:00:00.000Z`);
   let cursor = new Date(todayOnly);
   cursor.setDate(cursor.getDate() - BACKFILL_DAYS);
 
   if (task.frequency === 'After every N months') {
-    const interval = getAfterCompletionMonthInterval(task.frequency_days);
+    const interval = getAfterNMonthsInterval(task.frequency_days);
     if (!interval) throw new Error(`Recurring task ${task.id} needs a valid month interval`);
-    const completionDate = await getBudgetPreparationCompletionDate(
-      task.project_id || task.project?.id,
-      task.assigned_to,
-      scheduleCache
-    );
-    if (!completionDate) return [];
-    return getAfterCompletionOccurrences(
+    return getAfterNMonthsOccurrences(
       task,
-      completionDate,
       cursor.toISOString().slice(0, 10),
       todayStr
     ).map((date) => new Date(`${date}T00:00:00.000Z`));
@@ -309,24 +336,27 @@ async function getOrCreateInstances(recurringTaskId, dueDates, task = null) {
     }
   }
 
-  const selectWithPhoto = 'id, due_date, status, completed_at, photo_url, recurring_task_checkpoint_completions ( checkpoint_id )';
-  const selectNoPhoto = 'id, due_date, status, completed_at, recurring_task_checkpoint_completions ( checkpoint_id )';
+  const selectWithTimerAndPhoto = 'id, due_date, status, completed_at, photo_url, started_at, duration_minutes, work_due_at, recurring_task_checkpoint_completions ( checkpoint_id )';
+  const selectWithTimer = 'id, due_date, status, completed_at, started_at, duration_minutes, work_due_at, recurring_task_checkpoint_completions ( checkpoint_id )';
 
   let { data: existing, error } = await supabase
     .from('recurring_task_instances')
-    .select(selectWithPhoto)
+    .select(selectWithTimerAndPhoto)
     .eq('recurring_task_id', recurringTaskId)
     .in('due_date', dueDateStrs);
-  let instanceSelect = selectWithPhoto;
+  let instanceSelect = selectWithTimerAndPhoto;
   if (error && /photo_url|schema cache|column/i.test(error.message || '')) {
-    instanceSelect = selectNoPhoto;
+    instanceSelect = selectWithTimer;
     const retry = await supabase
       .from('recurring_task_instances')
-      .select(selectNoPhoto)
+      .select(selectWithTimer)
       .eq('recurring_task_id', recurringTaskId)
       .in('due_date', dueDateStrs);
     existing = retry.data;
     error = retry.error;
+  }
+  if (error && /started_at|duration_minutes|work_due_at/i.test(error.message || '')) {
+    throw new Error('Recurring task timers need a Supabase migration. Run backend/sql/add_recurring_task_instance_work_timer.sql, then retry.');
   }
   if (error) throw error;
 
@@ -377,7 +407,7 @@ router.post('/', requireAdmin, async (req, res) => {
       department_id, project_id, task_type_id,
       assigned_to, description, priority,
       frequency, frequency_days, start_date, end_date,
-      checkpoints = []
+      completion_duration_minutes, checkpoints = []
     } = req.body || {};
 
     if (!assigned_to || !description || !frequency || !start_date) {
@@ -385,6 +415,12 @@ router.post('/', requireAdmin, async (req, res) => {
     }
     if (frequency === 'Weekly' && (!frequency_days || frequency_days.length === 0)) {
       return res.status(400).json({ error: 'Please select at least one day for weekly tasks' });
+    }
+    let completionDurationMinutes;
+    try {
+      completionDurationMinutes = normalizeCompletionDurationMinutes(completion_duration_minutes);
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
     }
     let storedFrequencyDays = null;
     if (frequency === 'Weekly') {
@@ -426,6 +462,7 @@ router.post('/', requireAdmin, async (req, res) => {
         priority: priority || 'Medium',
         frequency,
         frequency_days: storedFrequencyDays,
+        completion_duration_minutes: completionDurationMinutes,
         start_date,
         end_date: end_date || null,
         is_active: true
@@ -465,6 +502,7 @@ router.post('/', requireAdmin, async (req, res) => {
   } catch (err) {
     const detail = err.message || err.details || err.hint || JSON.stringify(err);
     console.error('Create recurring task error:', detail, err);
+    if (isRecurringTimingSchemaError(err)) return sendRecurringTimingSchemaError(res);
     res.status(500).json({ error: detail || 'Could not create recurring task' });
   }
 });
@@ -487,13 +525,12 @@ router.get('/all', requireAdmin, async (req, res) => {
     // if so, how many days overdue the oldest one is — so the admin can
     // see at a glance which recurring tasks have fallen behind.
     const result = [];
-    const scheduleCache = new Map();
     for (const task of tasks) {
       let overdue_days = 0;
       let oldest_overdue_date = null;
 
       if (task.is_active) {
-        const fireDates = await getFireDates(task, today, scheduleCache);
+        const fireDates = getFireDates(task, today);
         const instances = await getOrCreateInstances(task.id, fireDates, task);
         const overdueInstances = instances.filter(
           i => !isInstanceClosed(i.status) && i.due_date < todayStr
@@ -517,7 +554,7 @@ router.get('/all', requireAdmin, async (req, res) => {
     res.json(result);
   } catch (err) {
     console.error('List recurring tasks error:', err.message);
-    res.status(500).json({ error: 'Could not load recurring tasks' });
+    res.status(500).json({ error: err.message || 'Could not load recurring tasks' });
   }
 });
 
@@ -537,20 +574,20 @@ router.get('/my', async (req, res) => {
     if (error) throw error;
 
     const result = [];
-    const scheduleCache = new Map();
     for (const task of tasks) {
-      const fireDates = await getFireDates(task, today, scheduleCache);
+      const fireDates = getFireDates(task, today);
       const instances = await getOrCreateInstances(task.id, fireDates, task);
 
       for (const inst of instances) {
         // MDO OFFICE: never show Sunday rows (even if stale rows linger).
         if (isMdoOfficeDept(task) && isSundayYmd(inst.due_date)) continue;
-        // A day that's already been completed just disappears — except
-        // today's, which stays visible (as "Completed") until the page
-        // is next refreshed, so the checkmark doesn't vanish instantly.
-        // Completed / Not Applicable past days drop off; today's stay visible.
+        const completedToday = isInstanceClosed(inst.status) &&
+          inst.completed_at &&
+          localYmd(new Date(inst.completed_at)) === todayStr;
+        // Keep a completion visible for the rest of the day it was submitted,
+        // including instances whose scheduled due date has passed.
         // N/A only clears THIS due date — next weekly fire still appears.
-        if (isInstanceClosed(inst.status) && inst.due_date !== todayStr) continue;
+        if (isInstanceClosed(inst.status) && inst.due_date !== todayStr && !completedToday) continue;
         const isOverdue = inst.due_date < todayStr;
         const overdueDays = isOverdue
           ? Math.round((new Date(`${todayStr}T00:00:00.000Z`) - new Date(`${inst.due_date}T00:00:00.000Z`)) / 86400000)
@@ -560,6 +597,7 @@ router.get('/my', async (req, res) => {
           ...task,
           due_date: inst.due_date,
           is_today: inst.due_date === todayStr,
+          is_completed_today: !!completedToday,
           is_overdue: isOverdue,
           overdue_days: overdueDays,
           instance: inst,
@@ -576,7 +614,7 @@ router.get('/my', async (req, res) => {
     res.json(result);
   } catch (err) {
     console.error('My recurring tasks error:', err.message);
-    res.status(500).json({ error: 'Could not load recurring tasks' });
+    res.status(500).json({ error: err.message || 'Could not load recurring tasks' });
   }
 });
 
@@ -589,11 +627,19 @@ router.patch('/:id', requireAdmin, async (req, res) => {
     const allowed = [
       'department_id', 'project_id', 'task_type_id', 'assigned_to',
       'description', 'priority', 'frequency', 'frequency_days',
-      'start_date', 'end_date', 'is_active'
+      'completion_duration_minutes', 'start_date', 'end_date', 'is_active'
     ];
     const updates = {};
     for (const f of allowed) {
       if (req.body[f] !== undefined) updates[f] = req.body[f];
+    }
+    if (updates.completion_duration_minutes !== undefined) {
+      try {
+        updates.completion_duration_minutes =
+          normalizeCompletionDurationMinutes(updates.completion_duration_minutes);
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
     }
     if (updates.frequency_days !== undefined) {
       if (Array.isArray(updates.frequency_days)) {
@@ -654,8 +700,95 @@ router.patch('/:id', requireAdmin, async (req, res) => {
   } catch (err) {
     const detail = err.message || err.details || err.hint || JSON.stringify(err);
     console.error('Update recurring task error:', detail, err);
+    if (isRecurringTimingSchemaError(err)) return sendRecurringTimingSchemaError(res);
     res.status(500).json({ error: detail || 'Could not update recurring task' });
   }
+});
+
+// Admin: stop future instances of a recurring task
+router.post('/:id/stop', requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { data, error } = await supabase
+      .from('recurring_tasks')
+      .update({ is_active: false })
+      .eq('id', id)
+      .select(RT_SELECT)
+      .single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    console.error('Stop recurring task error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not stop recurring task' });
+  }
+});
+
+// Admin: continue a stopped recurring task starting from the next day
+// (sets start_date to tomorrow so instances between stop and continue are never generated)
+router.post('/:id/continue', requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const today = new Date();
+    const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+    const tomorrowStr = localYmd(tomorrow);
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('recurring_tasks')
+      .select('id, end_date')
+      .eq('id', id)
+      .single();
+    if (fetchErr) throw fetchErr;
+    if (existing?.end_date && existing.end_date < tomorrowStr) {
+      return res.status(400).json({
+        error: 'End date is already in the past. Please update the end date to continue.',
+      });
+    }
+
+    const { data, error } = await supabase
+      .from('recurring_tasks')
+      .update({ is_active: true, start_date: tomorrowStr })
+      .eq('id', id)
+      .select(RT_SELECT)
+      .single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    console.error('Continue recurring task error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not continue recurring task' });
+  }
+});
+
+// Admin: delete multiple recurring tasks
+router.post('/bulk-delete', requireAdmin, async (req, res) => {
+  const rawIds = req.body?.ids;
+  if (!Array.isArray(rawIds) || rawIds.length === 0) {
+    return res.status(400).json({ error: 'Select at least one recurring task to delete.' });
+  }
+  const ids = [...new Set(rawIds.map((id) => String(id || '').trim()))];
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (ids.some((id) => !uuidPattern.test(id))) {
+    return res.status(400).json({ error: 'Every selected recurring task must have a valid ID.' });
+  }
+
+  const deletedIds = [];
+  for (let offset = 0; offset < ids.length; offset += 100) {
+    const batch = ids.slice(offset, offset + 100);
+    try {
+      const { data, error } = await supabase
+        .from('recurring_tasks')
+        .delete()
+        .in('id', batch)
+        .select('id');
+      if (error) throw error;
+      deletedIds.push(...(data || []).map((row) => row.id));
+    } catch (err) {
+      console.error('Bulk delete recurring tasks error:', err.message);
+      return res.status(500).json({
+        error: `Could not delete all selected recurring tasks. ${deletedIds.length} deleted before failure. ${err.message}`,
+      });
+    }
+  }
+  res.json({ ok: true, deleted_ids: deletedIds });
 });
 
 // Admin: delete recurring task
@@ -671,6 +804,75 @@ router.delete('/:id', requireAdmin, async (req, res) => {
   }
 });
 
+// ─── Employee: start a Deliverable instance timer ────────────────────────────
+// POST /recurring-tasks/instances/:instanceId/start
+router.post('/instances/:instanceId/start', async (req, res) => {
+  try {
+    const { instanceId } = req.params;
+    const durationMinutes = Number(req.body?.duration_minutes);
+    if (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0) {
+      return res.status(400).json({ error: 'Enter a positive duration in hours or minutes' });
+    }
+
+    const { data: inst, error: instErr } = await supabase
+      .from('recurring_task_instances')
+      .select('id, status, recurring_task_id, due_date, started_at')
+      .eq('id', instanceId)
+      .single();
+    if (instErr) throw instErr;
+    if (isInstanceClosed(inst.status)) {
+      return res.status(400).json({ error: 'This due date is already closed' });
+    }
+    if (inst.started_at) {
+      return res.status(409).json({ error: 'This deliverable task has already started' });
+    }
+
+    const { data: task, error: taskErr } = await supabase
+      .from('recurring_tasks')
+      .select('assigned_to, task_type:task_types(name)')
+      .eq('id', inst.recurring_task_id)
+      .single();
+    if (taskErr) throw taskErr;
+    if (task.assigned_to !== req.user.id && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Not your task' });
+    }
+    if (!isDeliverableRecurringTask(task)) {
+      return res.status(400).json({ error: 'Start timers are only available for Deliverable tasks' });
+    }
+
+    const startedAt = new Date();
+    const dueAt = new Date(startedAt.getTime() + durationMinutes * 60000);
+    if (Number.isNaN(dueAt.getTime())) {
+      return res.status(400).json({ error: 'The selected duration is too large' });
+    }
+    const { data: updated, error: updateErr } = await supabase
+      .from('recurring_task_instances')
+      .update({
+        started_at: startedAt.toISOString(),
+        duration_minutes: durationMinutes,
+        work_due_at: dueAt.toISOString(),
+      })
+      .eq('id', instanceId)
+      .eq('status', 'Pending')
+      .is('started_at', null)
+      .select('id, status, started_at, duration_minutes, work_due_at')
+      .maybeSingle();
+    if (updateErr) throw updateErr;
+    if (!updated) {
+      return res.status(409).json({ error: 'This task has already started or is no longer pending' });
+    }
+    res.json(updated);
+  } catch (err) {
+    console.error('Start recurring deliverable error:', err.message);
+    if (/started_at|duration_minutes|work_due_at/i.test(err.message || '')) {
+      return res.status(503).json({
+        error: 'Recurring task timers need a Supabase migration. Run backend/sql/add_recurring_task_instance_work_timer.sql, then retry.',
+      });
+    }
+    res.status(500).json({ error: err.message || 'Could not start deliverable task' });
+  }
+});
+
 // ─── Employee: mark an instance done directly (only for tasks with no checkpoints) ──
 // POST /recurring-tasks/instances/:instanceId/complete
 // multipart optional field: "photo"
@@ -680,7 +882,7 @@ router.post('/instances/:instanceId/complete', upload.single('photo'), async (re
 
     const { data: inst, error: instErr } = await supabase
       .from('recurring_task_instances')
-      .select('id, status, recurring_task_id')
+      .select('id, status, recurring_task_id, due_date, started_at')
       .eq('id', instanceId)
       .single();
     if (instErr) throw instErr;
@@ -688,12 +890,15 @@ router.post('/instances/:instanceId/complete', upload.single('photo'), async (re
     // Check ownership
     const { data: rt, error: rtErr } = await supabase
       .from('recurring_tasks')
-      .select('assigned_to')
+      .select('assigned_to, completion_duration_minutes, task_type:task_types(name)')
       .eq('id', inst.recurring_task_id)
       .single();
     if (rtErr) throw rtErr;
     if (rt.assigned_to !== req.user.id && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Not your task' });
+    }
+    if (isDeliverableRecurringTask(rt) && !inst.started_at) {
+      return res.status(400).json({ error: 'Start this deliverable task before marking it done' });
     }
 
     // Only allow direct completion when the task has no checkpoints —
@@ -709,23 +914,30 @@ router.post('/instances/:instanceId/complete', upload.single('photo'), async (re
     }
 
     const photo_url = await uploadRecurringPhoto(req.file);
-    const patch = { status: 'Completed', completed_at: new Date().toISOString() };
+    const completedAt = new Date().toISOString();
+    const patch = {
+      status: 'Completed',
+      completed_at: completedAt,
+      ...getCompletionTimingPatch(rt, inst, completedAt),
+    };
     if (photo_url) patch.photo_url = photo_url;
 
     let { data: updated, error: updateErr } = await supabase
       .from('recurring_task_instances')
       .update(patch)
       .eq('id', instanceId)
-      .select('id, status, completed_at, photo_url, recurring_task_checkpoint_completions ( checkpoint_id )')
+      .select('id, status, completed_at, photo_url, started_at, duration_minutes, work_due_at, recurring_task_checkpoint_completions ( checkpoint_id )')
       .single();
 
     // Older DBs without photo_url column — still complete the instance.
-    if (updateErr && /photo_url|schema cache|column/i.test(updateErr.message || '')) {
+    if (updateErr && /photo_url/i.test(updateErr.message || '')) {
+      const patchWithoutPhoto = { ...patch };
+      delete patchWithoutPhoto.photo_url;
       const retry = await supabase
         .from('recurring_task_instances')
-        .update({ status: 'Completed', completed_at: patch.completed_at })
+        .update(patchWithoutPhoto)
         .eq('id', instanceId)
-        .select('id, status, completed_at, recurring_task_checkpoint_completions ( checkpoint_id )')
+        .select('id, status, completed_at, started_at, duration_minutes, work_due_at, recurring_task_checkpoint_completions ( checkpoint_id )')
         .single();
       updated = retry.data;
       updateErr = retry.error;
@@ -738,6 +950,7 @@ router.post('/instances/:instanceId/complete', upload.single('photo'), async (re
     res.json(updated);
   } catch (err) {
     console.error('Complete instance error:', err.message);
+    if (isRecurringTimingSchemaError(err)) return sendRecurringTimingSchemaError(res);
     res.status(500).json({ error: err.message || 'Could not mark task as done' });
   }
 });
@@ -797,7 +1010,7 @@ router.post('/instances/:instanceId/submit', upload.single('photo'), async (req,
 
     const { data: inst, error: instErr } = await supabase
       .from('recurring_task_instances')
-      .select('id, status, recurring_task_id')
+      .select('id, status, recurring_task_id, due_date, started_at')
       .eq('id', instanceId)
       .single();
     if (instErr) throw instErr;
@@ -805,12 +1018,15 @@ router.post('/instances/:instanceId/submit', upload.single('photo'), async (req,
     // Ownership check
     const { data: rt, error: rtErr } = await supabase
       .from('recurring_tasks')
-      .select('assigned_to')
+      .select('assigned_to, completion_duration_minutes, task_type:task_types(name)')
       .eq('id', inst.recurring_task_id)
       .single();
     if (rtErr) throw rtErr;
     if (rt.assigned_to !== req.user.id && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Not your task' });
+    }
+    if (isDeliverableRecurringTask(rt) && !inst.started_at) {
+      return res.status(400).json({ error: 'Start this deliverable task before submitting checkpoints' });
     }
 
     // All valid checkpoint ids for this task — used to ignore anything
@@ -838,10 +1054,12 @@ router.post('/instances/:instanceId/submit', upload.single('photo'), async (req,
     const allDone = allCheckpoints.length > 0 && submittedIds.length === allCheckpoints.length;
     const newStatus = allDone ? 'Completed' : 'Pending';
     const photo_url = allDone ? await uploadRecurringPhoto(req.file) : null;
+    const completedAt = allDone ? new Date().toISOString() : null;
 
     const patch = {
       status: newStatus,
-      completed_at: allDone ? new Date().toISOString() : null,
+      completed_at: completedAt,
+      ...getCompletionTimingPatch(rt, inst, completedAt),
     };
     if (photo_url) patch.photo_url = photo_url;
 
@@ -849,15 +1067,17 @@ router.post('/instances/:instanceId/submit', upload.single('photo'), async (req,
       .from('recurring_task_instances')
       .update(patch)
       .eq('id', instanceId)
-      .select('id, status, completed_at, photo_url, recurring_task_checkpoint_completions ( checkpoint_id )')
+      .select('id, status, completed_at, photo_url, started_at, duration_minutes, work_due_at, recurring_task_checkpoint_completions ( checkpoint_id )')
       .single();
 
-    if (updateErr && /photo_url|schema cache|column/i.test(updateErr.message || '')) {
+    if (updateErr && /photo_url/i.test(updateErr.message || '')) {
+      const patchWithoutPhoto = { ...patch };
+      delete patchWithoutPhoto.photo_url;
       const retry = await supabase
         .from('recurring_task_instances')
-        .update({ status: patch.status, completed_at: patch.completed_at })
+        .update(patchWithoutPhoto)
         .eq('id', instanceId)
-        .select('id, status, completed_at, recurring_task_checkpoint_completions ( checkpoint_id )')
+        .select('id, status, completed_at, started_at, duration_minutes, work_due_at, recurring_task_checkpoint_completions ( checkpoint_id )')
         .single();
       updated = retry.data;
       updateErr = retry.error;
@@ -870,6 +1090,7 @@ router.post('/instances/:instanceId/submit', upload.single('photo'), async (req,
     res.json(updated);
   } catch (err) {
     console.error('Submit checkpoints error:', err.message);
+    if (isRecurringTimingSchemaError(err)) return sendRecurringTimingSchemaError(res);
     res.status(500).json({ error: err.message || 'Could not submit checkpoints' });
   }
 });
@@ -883,7 +1104,7 @@ router.post('/instances/:instanceId/checkpoints/:checkpointId/toggle', async (re
     // Verify the instance belongs to this user's task
     const { data: inst, error: instErr } = await supabase
       .from('recurring_task_instances')
-      .select('id, status, recurring_task_id, recurring_task_checkpoint_completions ( checkpoint_id )')
+      .select('id, status, recurring_task_id, due_date, started_at, recurring_task_checkpoint_completions ( checkpoint_id )')
       .eq('id', instanceId)
       .single();
     if (instErr) throw instErr;
@@ -891,12 +1112,15 @@ router.post('/instances/:instanceId/checkpoints/:checkpointId/toggle', async (re
     // Check ownership
     const { data: rt, error: rtErr } = await supabase
       .from('recurring_tasks')
-      .select('assigned_to')
+      .select('assigned_to, completion_duration_minutes, task_type:task_types(name)')
       .eq('id', inst.recurring_task_id)
       .single();
     if (rtErr) throw rtErr;
     if (rt.assigned_to !== req.user.id && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Not your task' });
+    }
+    if (isDeliverableRecurringTask(rt) && !inst.started_at) {
+      return res.status(400).json({ error: 'Start this deliverable task before completing checkpoints' });
     }
 
     const completedIds = (inst.recurring_task_checkpoint_completions || []).map(c => c.checkpoint_id);
@@ -929,20 +1153,23 @@ router.post('/instances/:instanceId/checkpoints/:checkpointId/toggle', async (re
       doneList.length === allCheckpoints.length;
 
     const newStatus = allDone ? 'Completed' : 'Pending';
+    const completedAt = allDone ? new Date().toISOString() : null;
     const { data: updated, error: updateErr } = await supabase
       .from('recurring_task_instances')
       .update({
         status: newStatus,
-        completed_at: allDone ? new Date().toISOString() : null
+        completed_at: completedAt,
+        ...getCompletionTimingPatch(rt, inst, completedAt),
       })
       .eq('id', instanceId)
-      .select('id, status, completed_at, recurring_task_checkpoint_completions ( checkpoint_id )')
+      .select('id, status, completed_at, started_at, duration_minutes, work_due_at, recurring_task_checkpoint_completions ( checkpoint_id )')
       .single();
     if (updateErr) throw updateErr;
 
     res.json(updated);
   } catch (err) {
     console.error('Toggle checkpoint error:', err.message);
+    if (isRecurringTimingSchemaError(err)) return sendRecurringTimingSchemaError(res);
     res.status(500).json({ error: err.message || 'Could not toggle checkpoint' });
   }
 });

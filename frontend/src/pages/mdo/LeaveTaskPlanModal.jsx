@@ -157,7 +157,8 @@ export default function LeaveTaskPlanModal({ leave, onClose }) {
         <h3 style={{ margin: 0, fontSize: 18 }}>Plan tasks while on leave</h3>
         <p style={{ margin: "6px 0 0", color: "#6b7280", fontSize: 13 }}>
           Leave {fmtDay(leave.from_date)} → {fmtDay(leave.to_date)}. For each task pick: assign to{" "}
-          {buddyName}, keep on hold, or request a reschedule. Tasks move to the buddy only after they accept.
+          {buddyName}, keep on hold, or request a reschedule. Choices take effect only after leave approval,
+          when the leave window starts; buddy assignments also require the buddy's acceptance.
         </p>
 
         {tasks === null && <div style={{ marginTop: 16, color: "#6b7280" }}>Loading tasks…</div>}
@@ -193,7 +194,7 @@ export default function LeaveTaskPlanModal({ leave, onClose }) {
                     checked={c.action === "buddy"}
                     onChange={() => setChoice(t.id, { action: "buddy" })}
                   />{" "}
-                  Plan for buddy ({buddyName}) — moves only after buddy Accepts
+                  Plan for buddy ({buddyName}) — after approval and on the leave date, if they Accept
                 </label>
                 <label>
                   <input

@@ -1,4 +1,4 @@
--- Add Budget Preparation-anchored monthly recurrence to site deliverables.
+-- Add start-date-anchored monthly recurrence to site deliverables.
 -- Run after add_weekly_interval_deliverables.sql. Safe to run more than once.
 
 alter table public.recurring_tasks
@@ -23,7 +23,7 @@ create or replace function public.save_project_deliverable_assignments(
 returns void
 language plpgsql
 security invoker
-as $$
+as $$ 
 declare
   assignment record;
   recurring_id uuid;
@@ -37,27 +37,6 @@ begin
 
   if jsonb_array_length(p_assignments) > 0 and p_task_type_id is null then
     raise exception 'Deliverable task type is required';
-  end if;
-
-  if exists (
-    select 1
-    from jsonb_to_recordset(p_assignments) as selected(
-      deliverable_id uuid,
-      frequency text
-    )
-    where selected.frequency = 'After every N months'
-  ) and not exists (
-    select 1
-    from jsonb_to_recordset(p_assignments) as selected(
-      deliverable_id uuid,
-      frequency text
-    )
-    join public.project_deliverables deliverable
-      on deliverable.id = selected.deliverable_id
-    where selected.frequency = 'Within 1.5 month of project start'
-      and lower(trim(deliverable.name)) = 'budget preparation'
-  ) then
-    raise exception 'After every N months requires Budget Preparation with the project-start frequency';
   end if;
 
   select p.start_date
@@ -168,7 +147,20 @@ begin
       and current_assignment.deliverable_id = assignment.deliverable_id
       and current_assignment.user_id = assignment.user_id;
 
-    if recurring_id is null then
+    if exists (
+      select 1
+      from public.project_deliverables deliverable
+      where deliverable.id = assignment.deliverable_id
+        and regexp_replace(lower(deliverable.name), '[^a-z0-9]', '', 'g')
+          in ('dpr', 'weeklyreportchecksavedata', 'weeklyreportcheckandsavedata')
+    ) then
+      if recurring_id is not null then
+        update public.recurring_tasks
+        set is_active = false
+        where id = recurring_id;
+      end if;
+      recurring_id := null;
+    elsif recurring_id is null then
       insert into public.recurring_tasks (
         project_id, task_type_id, assigned_to, assigned_by, description,
         priority, frequency, frequency_days, start_date, end_date, is_active
@@ -224,5 +216,21 @@ begin
   end loop;
 end;
 $$;
+
+update public.recurring_tasks task
+set is_active = false
+from public.project_deliverable_assignments assignment
+join public.project_deliverables deliverable on deliverable.id = assignment.deliverable_id
+where assignment.recurring_task_id = task.id
+  and regexp_replace(lower(deliverable.name), '[^a-z0-9]', '', 'g')
+    in ('dpr', 'weeklyreportchecksavedata', 'weeklyreportcheckandsavedata');
+
+update public.project_deliverable_assignments assignment
+set recurring_task_id = null
+from public.project_deliverables deliverable
+where deliverable.id = assignment.deliverable_id
+  and assignment.recurring_task_id is not null
+  and regexp_replace(lower(deliverable.name), '[^a-z0-9]', '', 'g')
+    in ('dpr', 'weeklyreportchecksavedata', 'weeklyreportcheckandsavedata');
 
 notify pgrst, 'reload schema';

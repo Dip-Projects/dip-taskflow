@@ -179,7 +179,7 @@ function assignedWorkDeadline(t) {
 }
 
 /** Live work deadline once the task has been accepted (and not re-accept-pending). */
-function employeeWorkDueDate(t) {
+function baseEmployeeWorkDueDate(t) {
   if (needsReaccept(t)) return null;
   if (!t?.accepted_at) return null;
   const events = eventsOf(t)
@@ -254,12 +254,65 @@ function employeeWorkDueDate(t) {
   return addWorkingHours(anchor, hours);
 }
 
+function leaveTaskHoldIntervals(t) {
+  const intervals = eventsOf(t)
+    .filter((event) => event?.action === 'leave_task_hold' && event.held_at && event.resume_at)
+    .map((event) => ({
+      start: toDate(event.held_at),
+      end: toDate(event.resume_at),
+    }))
+    .filter((interval) => interval.start && interval.end && interval.end > interval.start)
+    .sort((a, b) => a.start - b.start);
+
+  return intervals.reduce((merged, interval) => {
+    const previous = merged[merged.length - 1];
+    if (previous && interval.start <= previous.end) {
+      if (interval.end > previous.end) previous.end = interval.end;
+    } else {
+      merged.push({ ...interval });
+    }
+    return merged;
+  }, []);
+}
+
+function extendDueForLeaveTaskHolds(t, dueValue, anchorValue, nowValue = new Date()) {
+  let due = toDate(dueValue);
+  const anchor = toDate(anchorValue);
+  const now = toDate(nowValue);
+  if (!due || !anchor || !now || t?.is_on_hold) return due;
+
+  for (const interval of leaveTaskHoldIntervals(t)) {
+    if (interval.start > now || due <= interval.start || anchor >= interval.end) continue;
+    const overlapStart = anchor > interval.start ? anchor : interval.start;
+    if (interval.end <= overlapStart) continue;
+    const pausedHours = elapsedWorkingHours(overlapStart, interval.end);
+    if (pausedHours > 0) due = addWorkingHours(due, pausedHours);
+  }
+  return due;
+}
+
+function employeeWorkDueDate(t, now = new Date()) {
+  return extendDueForLeaveTaskHolds(
+    t,
+    baseEmployeeWorkDueDate(t),
+    workTimerAnchor(t),
+    now,
+  );
+}
+
 /**
  * The single date the employee should see in the Due column.
  * Never a plan / target date — always a real work deadline.
  */
-function employeeDueDate(t) {
-  return employeeWorkDueDate(t) || assignedWorkDeadline(t);
+function employeeDueDate(t, now = new Date()) {
+  const workDue = employeeWorkDueDate(t, now);
+  if (workDue) return workDue;
+  return extendDueForLeaveTaskHolds(
+    t,
+    assignedWorkDeadline(t),
+    toDate(t?.assigned_at) || toDate(t?.created_at),
+    now,
+  );
 }
 
 function resumeWorkDueAt(t, resumedAt, heldSeconds = 0) {
@@ -353,16 +406,24 @@ function isAssignmentOverdue(t, now = new Date()) {
   }
 
   if (!t?.accepted_at) return false;
-  const due = employeeWorkDueDate(t);
+  const due = employeeWorkDueDate(t, now);
   if (!due) return false;
   return now > due;
 }
 
 function employeeOverdueWorkingHoursAt(t, now = new Date()) {
-  const due = employeeDueDate(t);
+  const due = employeeDueDate(t, now);
   const end = toDate(now);
   if (!due || !end || end <= due) return 0;
-  return Math.max(0, elapsedWorkingHours(due, end));
+  let overdue = elapsedWorkingHours(due, end);
+  for (const interval of leaveTaskHoldIntervals(t)) {
+    const overlapStart = due > interval.start ? due : interval.start;
+    const overlapEnd = end < interval.end ? end : interval.end;
+    if (overlapEnd > overlapStart) {
+      overdue -= elapsedWorkingHours(overlapStart, overlapEnd);
+    }
+  }
+  return Math.max(0, overdue);
 }
 
 /** A plan date with no time means "by close of business" on that day. */

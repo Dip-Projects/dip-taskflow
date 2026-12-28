@@ -1,14 +1,28 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import logo from "../assets/logo.png";
 import "./Navbar.css";
 
 
-export default function Navbar({ onMenuToggle, menuOpen, onLogout, showQrScanner = false, qrActive = false }) {
+export default function Navbar({
+  onMenuToggle,
+  menuOpen,
+  onLogout,
+  showQrScanner = false,
+  qrActive = false,
+  actionReminder,
+}) {
   const navigate = useNavigate();
   const { user: authUser, logout } = useAuth();
   const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [showActionReminder, setShowActionReminder] = useState(false);
+  const actionReminderShown = useRef(false);
+  useEffect(() => {
+    if (actionReminderShown.current || !(actionReminder?.count > 0)) return;
+    actionReminderShown.current = true;
+    setShowActionReminder(true);
+  }, [actionReminder?.count]);
   const isClientLogin =
     String(authUser?.role || "").toLowerCase() === "client" ||
     String(authUser?.department || "").toLowerCase() === "client";
@@ -43,7 +57,46 @@ export default function Navbar({ onMenuToggle, menuOpen, onLogout, showQrScanner
 
   return (
     <>
-      {/* ── Logout Confirmation Modal ── */}
+      {showActionReminder && actionReminder && (
+        <div className="action-reminder-backdrop">
+          <section
+            className="action-reminder-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="action-reminder-title"
+            aria-describedby="action-reminder-message"
+          >
+            <div className="action-reminder-icon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 8v4l3 2" />
+                <circle cx="12" cy="12" r="10" />
+              </svg>
+            </div>
+            <h2 id="action-reminder-title">{actionReminder.title || "Pending items need your attention"}</h2>
+            <p id="action-reminder-message">{actionReminder.message}</p>
+            <div className="action-reminder-actions">
+              <button
+                type="button"
+                className="action-reminder-later"
+                onClick={() => setShowActionReminder(false)}
+              >
+                Remind me later
+              </button>
+              <button
+                type="button"
+                className="action-reminder-confirm"
+                onClick={() => {
+                  setShowActionReminder(false);
+                  actionReminder.onAction();
+                }}
+              >
+                Take Action
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+       {/* ── Logout Confirmation Modal ── */}
       {showLogoutModal && (
         <div className="logout-backdrop" onClick={() => setShowLogoutModal(false)}>
           <div className="logout-modal" onClick={e => e.stopPropagation()}>

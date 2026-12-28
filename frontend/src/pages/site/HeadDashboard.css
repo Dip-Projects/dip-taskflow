@@ -47,18 +47,22 @@
 .hd-cal-month { font-size:14px; font-weight:700; color:#334155; min-width:0; flex:1; text-align:center; }
 .hd-cal-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:8px; width:100%; min-width:0; }
 .hd-cal-dow { font-size:11px; font-weight:700; color:#64748b; text-align:center; padding:4px 0; text-transform:uppercase; letter-spacing:.02em; }
-.hd-cal-cell { min-height:72px; border:1px solid #edf2f7; border-radius:12px; padding:8px; background:#fff; position:relative; min-width:0; }
+.hd-cal-cell { min-height:72px; border:1px solid #edf2f7; border-radius:12px; padding:8px; background:#fff; position:relative; min-width:0; cursor:pointer; display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
 .hd-cal-cell.empty { background:transparent; border-color:transparent; }
 .hd-cal-cell.today { border-color:#3b82f6; box-shadow:inset 0 0 0 1px #3b82f6; }
 .hd-cal-cell.has-leave { background:#fff5f5; border-color:#fecaca; }
 .hd-cal-dayrow { display:flex; align-items:center; justify-content:space-between; gap:4px; }
 .hd-cal-day { font-size:13px; font-weight:600; color:#475569; line-height:1; }
 .hd-cal-dot { width:6px; height:6px; border-radius:50%; background:#ef4444; flex:0 0 auto; }
-.hd-cal-count { margin-top:10px; display:inline-flex; max-width:100%; padding:3px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#fee2e2; color:#dc2626; line-height:1.2; white-space:nowrap; }
+.hd-cal-count { margin-top:4px; display:inline-flex; max-width:100%; padding:3px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#fee2e2; color:#dc2626; line-height:1.2; white-space:nowrap; }
+.hd-cal-image { display:block; width:100%; height:56px; padding:3px; box-sizing:border-box; object-fit:contain; object-position:center; border-radius:8px; background:#f8fafc; border:1px solid rgba(148,163,184,.25); }
+.hd-cal-error { margin-top:8px; color:#b91c1c; font-size:12px; }
 .hd-cal-tip { display:none; position:absolute; z-index:20; left:0; top:100%; margin-top:4px; background:#1e293b; color:#fff; padding:8px 10px; border-radius:8px; font-size:12px; min-width:160px; max-width:240px; box-shadow:0 8px 24px rgba(15,23,42,.25); }
-.hd-cal-cell:hover .hd-cal-tip, .hd-cal-cell:focus-within .hd-cal-tip { display:block; }
+.hd-cal-cell:hover .hd-cal-tip, .hd-cal-cell:focus-visible .hd-cal-tip { display:block; }
 .hd-cal-cell.tip-left .hd-cal-tip { left:auto; right:0; }
 .hd-cal-tip div { padding:2px 0; }
+.hd-cal-detail { margin-top:10px; padding:9px 11px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; border-top:1px solid #e5e7eb; color:#475569; font-size:12px; }
+.hd-cal-detail strong { color:#334155; }
 .hd-clock-records { background:var(--card,#fff); border:1px solid var(--line,#e5e7eb); border-radius:14px; overflow:hidden; }
 .hd-clock-records-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 16px 0; }
 .hd-clock-records-heading h3 { margin:0; color:var(--ink,#0f172a); font-size:16px; font-weight:750; }
@@ -159,7 +163,8 @@
   .hd-cal-dow { font-size:10px; padding:2px 0; }
   .hd-cal-cell { min-height:56px; padding:5px; border-radius:10px; }
   .hd-cal-day { font-size:12px; }
-  .hd-cal-count { margin-top:6px; font-size:10px; padding:2px 6px; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+  .hd-cal-count { margin-top:2px; font-size:10px; padding:2px 6px; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+  .hd-cal-image { height:42px; padding:2px; border-radius:6px; }
   .hd-cal-nav button { width:32px; height:32px; }
   .hd-cal-month { font-size:13px; }
 }
@@ -368,6 +373,7 @@
 [data-theme="dark"] .hd .hd-cal-dow,
 [data-theme="dark"] .hd .hd-cal-day { color:#d5cec5; }
 [data-theme="dark"] .hd .hd-cal-count { background:#512d2b; color:#fca5a5; }
+[data-theme="dark"] .hd .hd-cal-image { background:rgba(255,255,255,.06); border-color:rgba(255,255,255,.12); }
 [data-theme="dark"] .hd .hd-cal-nav,
 [data-theme="dark"] .hd .hd-cal-nav button { background:#292724; border-color:var(--hd-border); color:#e7e5e4; }
 [data-theme="dark"] .hd .hd-cal-month { color:var(--hd-text); }

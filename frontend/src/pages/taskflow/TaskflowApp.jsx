@@ -1,12 +1,16 @@
-import { useEffect, memo } from 'react';
+import { useEffect, memo, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
 import { isHr, isSitePortalOnlyStaff } from '../../lib/api';
 import { useChristmasSeason } from '../../lib/christmasSeason';
+import { useDec28Theme } from '../../lib/dec28Theme';
 import TaskflowDom from './TaskflowDom';
 import { mountTaskflowApp, unmountTaskflowApp } from './mountTaskflowApp';
 import ChristmasDecor from '../../components/ChristmasDecor';
+import Dec28Decor from '../../components/Dec28Decor';
+import NewYearCountdown from '../../components/NewYearCountdown';
 import './taskflow.css';
+import './AllFilesExplorer.css';
 import '../SurfaceToggle.css';
 
 /** Prevent React from wiping legacy-filled #navList on parent re-renders */
@@ -19,6 +23,7 @@ export default function TaskflowApp() {
   const { user, token, isAuthenticated, logout, canToggleSite, canToggleMdo } = useAuth();
   const navigate = useNavigate();
   const christmasSeason = useChristmasSeason();
+  const dec28Theme = useDec28Theme();
   const userId = user?.id || '';
   const christmasPortal = christmasSeason;
 
@@ -95,8 +100,10 @@ export default function TaskflowApp() {
   };
 
   return (
-    <div className={`tf-shell${christmasPortal ? ' christmas-office' : ''}`}>
+    <div className={`tf-shell${christmasPortal ? ' christmas-office' : ''}${dec28Theme ? ' dec28-theme' : ''}`}>
       {christmasPortal && <ChristmasDecor />}
+      {dec28Theme && <Dec28Decor />}
+      <NewYearCountdown />
       {(canToggleMdo || canToggleSite) && (
         <div className="tf-surface-bar">
           <span className="tf-surface-label">Switch view</span>

@@ -23,7 +23,7 @@ function getDayInterval(frequencyDays) {
     : null;
 }
 
-function getAfterCompletionMonthInterval(frequencyDays) {
+function getAfterNMonthsInterval(frequencyDays) {
   const match = String(frequencyDays || '').match(/^([1-9]\d{0,2})$/);
   if (!match) return null;
   const interval = Number(match[1]);
@@ -42,9 +42,9 @@ function addDateMonths(ymd, months) {
   return `${targetYear}-${pad(targetMonth)}-${pad(Math.min(day, lastDay))}`;
 }
 
-function getAfterCompletionOccurrences(task, completionDate, fromDate, throughDate) {
-  const interval = getAfterCompletionMonthInterval(task?.frequency_days);
-  const anchor = completionDateOnly(completionDate);
+function getAfterNMonthsOccurrences(task, fromDate, throughDate) {
+  const interval = getAfterNMonthsInterval(task?.frequency_days);
+  const anchor = dateOnly(task?.start_date);
   const rangeStart = dateOnly(fromDate);
   const rangeEnd = dateOnly(throughDate);
   const taskStart = dateOnly(task?.start_date);
@@ -250,8 +250,8 @@ function getProjectStartWindowOccurrence(task) {
 module.exports = {
   addDateMonths,
   completionDateOnly,
-  getAfterCompletionMonthInterval,
-  getAfterCompletionOccurrences,
+  getAfterNMonthsInterval,
+  getAfterNMonthsOccurrences,
   getDayInterval,
   getMonthlyOccurrencesInRange,
   getProjectStartWindowOccurrence,

@@ -3,6 +3,7 @@ import { supabase, supabaseUrl, supabaseAnonKey } from '../../lib/supabase';
 import { ensureSiteBucket, sanitizeBucketName, SITE_FILES_BUCKET, uploadViaApi } from '../../lib/ensureBucket';
 import { fetchActiveSiteNames, filterActiveSiteNames, isActiveSiteName } from '../../lib/siteVisibility';
 import { showChristmasVerifiedCelebration } from '../../lib/christmasSeason';
+import { scrollToTop } from '../../lib/scrollToTop';
 import generatePPT from "./pptGenerator";
 import PptxGenJS from "pptxgenjs";
 // ─── CSS ────────────────────────────────────────────────────────────────────
@@ -3047,6 +3048,7 @@ export default function WprGenerator({ user, supabase }) {
       await fetchReportNum(site, reportDate);
       setSuccessUrls({ reportId, pptUrl, viewUrl: `/wpr/${reportId}` });
       showChristmasVerifiedCelebration();
+      scrollToTop();
     } catch (err) {
       const msg =
         err?.message ||
@@ -3059,6 +3061,7 @@ export default function WprGenerator({ user, supabase }) {
       if (pptDownloaded) {
         setSuccessUrls({ reportId: "local", pptUrl: "", viewUrl: "" });
         showChristmasVerifiedCelebration();
+        scrollToTop();
         showToast("PowerPoint downloaded. Saving it online failed: " + msg + (detail ? " — " + detail : ""), "error", 12000);
         return;
       }
@@ -3184,6 +3187,7 @@ export default function WprGenerator({ user, supabase }) {
       await fetchReportNum(site, reportDate);
       setSuccessUrls({ reportId, pptUrl, viewUrl: `/wpr/${reportId}` });
       showChristmasVerifiedCelebration();
+      scrollToTop();
     } catch (err) {
       setGenerating(false);
       showToast("❌ " + (err.message || "Upload failed"), "error", 6000);

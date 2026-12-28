@@ -204,7 +204,7 @@ router.patch('/:id', async (req, res) => {
     const site = data.site_name;
     const touchingPeople = head_id !== undefined || coordinator_id !== undefined || pc_id !== undefined;
     if (touchingPeople) {
-      if (!coordinator_id || !pc_id) {
+      if (!head_id || !pc_id) {
         return res.status(400).json({ error: 'Please select Head and PC' });
       }
       const contacts = await contactsFromPeopleIds({ head_id, coordinator_id, pc_id });

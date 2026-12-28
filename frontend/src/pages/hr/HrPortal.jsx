@@ -289,13 +289,25 @@ function HrLeaveCalendar({ leaveBundle }) {
   const todayKey = todayISO();
   const [cursor, setCursor] = useState({ y: now.getFullYear(), m: now.getMonth() });
   const [selected, setSelected] = useState(todayKey);
+  const [selectedDate, setSelectedDate] = useState(todayKey);
   const [officeHolidays, setOfficeHolidays] = useState([]);
+  const [calendarImages, setCalendarImages] = useState([]);
+  const [entryType, setEntryType] = useState('holiday');
   const [holidayName, setHolidayName] = useState('');
   const [holidayTo, setHolidayTo] = useState('');
+  const [holidayImageFile, setHolidayImageFile] = useState(null);
+  const [holidayImagePreview, setHolidayImagePreview] = useState('');
+  const holidayImageInputRef = useRef(null);
   // Id of the holiday range being edited; null means the form creates a new one.
   const [editingId, setEditingId] = useState(null);
+  const [editingImageId, setEditingImageId] = useState(null);
   const [saving, setSaving] = useState(false);
   const [calError, setCalError] = useState('');
+
+  const clearHolidayImageSelection = () => {
+    setHolidayImageFile(null);
+    if (holidayImageInputRef.current) holidayImageInputRef.current.value = '';
+  };
 
   const leaveMap = useMemo(() => buildLeaveMap(leaveBundle), [leaveBundle]);
 
@@ -314,6 +326,33 @@ function HrLeaveCalendar({ leaveBundle }) {
     return m;
   }, [officeHolidays]);
 
+  const calendarImagesByDate = useMemo(() => {
+    const map = {};
+    for (const image of calendarImages) {
+      if (!image.from) continue;
+      const end = image.to || image.from;
+      let cur = image.from;
+      for (let i = 0; cur <= end && i < 366; i++) {
+        (map[cur] ||= []).push(image);
+        cur = addDaysISO(cur, 1);
+      }
+    }
+    return map;
+  }, [calendarImages]);
+
+  const editingHoliday = officeHolidays.find((h) => h.id === editingId);
+  const editingCalendarImage = calendarImages.find((image) => image.id === editingImageId);
+
+  useEffect(() => {
+    if (!holidayImageFile) {
+      setHolidayImagePreview('');
+      return undefined;
+    }
+    const previewUrl = URL.createObjectURL(holidayImageFile);
+    setHolidayImagePreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [holidayImageFile]);
+
   // Public holidays (system-provided, currently empty) plus HR-marked office holidays.
   const holidayNameOn = (iso) => officeByDate[iso]?.name || PUBLIC_HOLIDAYS[iso] || '';
 
@@ -321,8 +360,12 @@ function HrLeaveCalendar({ leaveBundle }) {
     try {
       const data = await api('/hr/office-holidays');
       setOfficeHolidays(Array.isArray(data.holidays) ? data.holidays : []);
-    } catch {
+      setCalendarImages(Array.isArray(data.calendar_images) ? data.calendar_images : []);
+      setCalError('');
+    } catch (e) {
       setOfficeHolidays([]);
+      setCalendarImages([]);
+      setCalError(e.message || 'Could not load office holidays.');
     }
   }, []);
 
@@ -350,6 +393,7 @@ function HrLeaveCalendar({ leaveBundle }) {
   // Picking a "From" date moves "To" along if it would end up before it.
   const pickFrom = (iso) => {
     setSelected(iso);
+    setSelectedDate(iso);
     setHolidayTo((prev) => (!prev || prev < iso ? iso : prev));
     setCalError('');
   };
@@ -357,36 +401,78 @@ function HrLeaveCalendar({ leaveBundle }) {
   // Clicking a day: an existing holiday loads its whole range into the form for editing;
   // any other day starts a new holiday.
   const selectDay = (iso) => {
+    setSelectedDate(iso);
     setCalError('');
     const rec = officeByDate[iso];
     if (rec) {
       setSelected(rec.from);
       setEditingId(rec.id);
+      setEditingImageId(null);
+      setEntryType('holiday');
       setHolidayTo(rec.to || rec.from);
       setHolidayName(rec.name || '');
+      clearHolidayImageSelection();
       return;
     }
-    if (editingId) {
+    const image = calendarImagesByDate[iso]?.[0];
+    if (image) {
+      setSelected(image.from);
       setEditingId(null);
+      setEditingImageId(image.id);
+      setEntryType('image');
+      setHolidayTo(image.to || image.from);
       setHolidayName('');
+      clearHolidayImageSelection();
+      return;
+    }
+    const wasEditing = Boolean(editingId || editingImageId);
+    if (wasEditing) {
+      setEditingId(null);
+      setEditingImageId(null);
+      setEntryType('holiday');
+      setHolidayName('');
+      clearHolidayImageSelection();
     }
     setSelected(iso);
-    setHolidayTo((prev) => (!prev || prev < iso ? iso : prev));
+    setHolidayTo((prev) => (wasEditing || !prev || prev < iso ? iso : prev));
+  };
+
+  const selectCalendarImage = (image, iso, event) => {
+    event.stopPropagation();
+    setCalError('');
+    setSelectedDate(iso);
+    setSelected(image.from);
+    setEditingId(null);
+    setEditingImageId(image.id);
+    setEntryType('image');
+    setHolidayTo(image.to || image.from);
+    setHolidayName('');
+    clearHolidayImageSelection();
+    const [y, m] = image.from.split('-').map(Number);
+    setCursor({ y, m: m - 1 });
   };
 
   const cancelEdit = () => {
     setEditingId(null);
+    setEditingImageId(null);
+    setEntryType('holiday');
     setHolidayName('');
     setHolidayTo(selected);
+    clearHolidayImageSelection();
     setCalError('');
   };
 
-  const selLeaves = (selected && leaveMap[selected]) || [];
-  const selRecord = selected ? officeByDate[selected] : null;
-  const selHoliday = selected ? holidayNameOn(selected) : '';
+  const selLeaves = (selectedDate && leaveMap[selectedDate]) || [];
+  const selRecord = selectedDate ? officeByDate[selectedDate] : null;
+  const selHoliday = selectedDate ? holidayNameOn(selectedDate) : '';
+  const selCalendarImages = (calendarImagesByDate[selectedDate] || []);
+  const imagePreviewUrl = holidayImagePreview || (
+    entryType === 'image' ? editingCalendarImage?.image_url : editingHoliday?.image_url
+  ) || '';
 
   const markHoliday = async () => {
     const name = holidayName.trim();
+    const isImageEntry = entryType === 'image';
     if (!selected) {
       setCalError('Pick a From date first.');
       return;
@@ -396,43 +482,140 @@ function HrLeaveCalendar({ leaveBundle }) {
       setCalError('"To" date must be on or after "From" date.');
       return;
     }
-    if (!name) {
+    if (!isImageEntry && !name) {
       setCalError('Enter a holiday name.');
       return;
+    }
+    if (isImageEntry && !holidayImageFile && !editingImageId) {
+      setCalError('Choose an image to add to the calendar.');
+      return;
+    }
+    if (holidayImageFile) {
+      const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+      if (!allowedTypes.includes(holidayImageFile.type)) {
+        setCalError('Choose a JPG, PNG, WebP, or GIF image.');
+        return;
+      }
+      if (holidayImageFile.size > 5 * 1024 * 1024) {
+        setCalError('Holiday images must be 5 MB or smaller.');
+        return;
+      }
     }
     setSaving(true);
     setCalError('');
     try {
-      if (editingId) {
-        // Update the existing range row in place (no new entry).
-        await api(`/hr/office-holidays/${encodeURIComponent(editingId)}`, {
-          method: 'PATCH',
-          body: { from: selected, to, name },
+      let imageUrl;
+      if (holidayImageFile) {
+        const extension = {
+          'image/jpeg': 'jpg',
+          'image/png': 'png',
+          'image/webp': 'webp',
+          'image/gif': 'gif',
+        }[holidayImageFile.type];
+        imageUrl = await uploadViaApi({
+          path: `hr/holidays/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${extension}`,
+          blob: holidayImageFile,
+          contentType: holidayImageFile.type,
+          bucket: 'documents',
         });
-        setEditingId(null);
-      } else {
-        await api('/hr/office-holidays', { method: 'POST', body: { from: selected, to, name } });
       }
+      if (isImageEntry) {
+        const body = {
+          from: selected,
+          to,
+          ...(imageUrl ? { image_url: imageUrl } : {}),
+        };
+        if (editingImageId) {
+          await api(`/hr/office-calendar-images/${encodeURIComponent(editingImageId)}`, {
+            method: 'PATCH',
+            body,
+          });
+        } else {
+          await api('/hr/office-calendar-images', { method: 'POST', body });
+        }
+      } else {
+        const body = {
+          from: selected,
+          to,
+          name,
+          ...(imageUrl ? { image_url: imageUrl } : {}),
+        };
+        if (editingId) {
+          // Update the existing range row in place (no new entry).
+          await api(`/hr/office-holidays/${encodeURIComponent(editingId)}`, {
+            method: 'PATCH',
+            body,
+          });
+        } else {
+          await api('/hr/office-holidays', { method: 'POST', body });
+        }
+      }
+      setEditingId(null);
+      setEditingImageId(null);
+      setEntryType('holiday');
       setHolidayName('');
+      clearHolidayImageSelection();
       await loadHolidays();
     } catch (e) {
-      setCalError(e.message || 'Could not save the holiday.');
+      setCalError(e.message || 'Could not save the calendar entry.');
     } finally {
       setSaving(false);
     }
   };
 
-  const removeHoliday = async (id) => {
-    if (!window.confirm('Remove this holiday (the whole date range)?')) return;
+  const removeCalendarImage = async (id, targetDate) => {
+    if (!window.confirm(`Remove this calendar image on ${targetDate}? Other dates in its range will be kept.`)) return;
     setCalError('');
     try {
-      await api(`/hr/office-holidays/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await api(`/hr/office-calendar-images/${encodeURIComponent(id)}?date=${encodeURIComponent(targetDate)}`, { method: 'DELETE' });
+      if (editingImageId === id) {
+        setEditingImageId(null);
+        setEntryType('holiday');
+        setSelected(targetDate);
+        setHolidayTo(targetDate);
+        clearHolidayImageSelection();
+      }
+      await loadHolidays();
+    } catch (e) {
+      setCalError(e.message || 'Could not remove the calendar image.');
+    }
+  };
+
+  const removeHoliday = async (id, targetDate) => {
+    if (!window.confirm(`Remove this holiday on ${targetDate}? Other dates in its range will be kept.`)) return;
+    setCalError('');
+    try {
+      await api(`/hr/office-holidays/${encodeURIComponent(id)}?date=${encodeURIComponent(targetDate)}`, { method: 'DELETE' });
+      if (editingId === id) {
+        setEditingId(null);
+        setHolidayName('');
+        setSelected(targetDate);
+        setHolidayTo(targetDate);
+        clearHolidayImageSelection();
+      }
       await loadHolidays();
     } catch (e) {
       setCalError(e.message || 'Could not remove the holiday.');
     }
   };
 
+  const removeHolidayImage = async (id, date) => {
+    if (!window.confirm(`Remove the holiday image on ${date}? The holiday will remain and other dates will be kept.`)) return;
+    setCalError('');
+    try {
+      await api(`/hr/office-holidays/${encodeURIComponent(id)}/image?date=${encodeURIComponent(date)}`, { method: 'DELETE' });
+      if (editingId === id) {
+        setEditingId(null);
+        setHolidayName('');
+        setSelected(date);
+        setHolidayTo(date);
+        clearHolidayImageSelection();
+      }
+      await loadHolidays();
+    } catch (e) {
+      setCalError(e.message || 'Could not remove the holiday image.');
+    }
+  };
   return (
     <div className="hr-panel hr-cal">
       <div className="hr-toolbar">
@@ -449,7 +632,9 @@ function HrLeaveCalendar({ leaveBundle }) {
             className="hr-btn ghost"
             onClick={() => {
               setCursor({ y: now.getFullYear(), m: now.getMonth() });
+              setSelectedDate(todayKey);
               setSelected(todayKey);
+              setHolidayTo(todayKey);
             }}
           >
             Today
@@ -465,13 +650,20 @@ function HrLeaveCalendar({ leaveBundle }) {
           if (!iso) return <div key={`e-${i}`} className="hr-cal-day is-empty" aria-hidden />;
           const leaves = leaveMap[iso] || [];
           const holiday = holidayNameOn(iso);
-          const hasInfo = leaves.length > 0 || !!holiday;
+          const holidayImageUrl = officeByDate[iso]?.image_url || '';
+          const dayCalendarImages = Array.from(new Map(
+            (calendarImagesByDate[iso] || []).map((image) => [image.image_url, image])
+          ).values());
+          const hasCalendarImage = !!holidayImageUrl || dayCalendarImages.length > 0;
+          const showHolidayImage = holidayImageUrl && !dayCalendarImages.some((image) => image.image_url === holidayImageUrl);
+          const hasInfo = leaves.length > 0 || !!holiday || dayCalendarImages.length > 0;
           const classes = [
             'hr-cal-day',
             iso === todayKey && 'is-today',
-            iso === selected && 'is-selected',
+            iso === selectedDate && 'is-selected',
             holiday && 'is-holiday',
             leaves.length > 0 && 'has-leave',
+            dayCalendarImages.length > 0 && 'has-calendar-image',
           ].filter(Boolean).join(' ');
           return (
             <div
@@ -479,8 +671,8 @@ function HrLeaveCalendar({ leaveBundle }) {
               className={classes}
               role="gridcell"
               tabIndex={0}
-              aria-selected={iso === selected}
-              aria-label={`${formatCalDate(iso)}${holiday ? `, ${holiday}` : ''}${leaves.length ? `, ${leaves.length} on leave` : ''}`}
+              aria-selected={iso === selectedDate}
+              aria-label={`${formatCalDate(iso)}${holiday ? `, ${holiday}` : ''}${dayCalendarImages.length ? ', calendar image' : ''}${leaves.length ? `, ${leaves.length} on leave` : ''}`}
               onClick={() => {
                 selectDay(iso);
               }}
@@ -492,7 +684,27 @@ function HrLeaveCalendar({ leaveBundle }) {
               }}
             >
               <span className="hr-cal-num">{Number(iso.slice(8))}</span>
-              {holiday && <span className="hr-cal-hol">{holiday}</span>}
+              {holiday && !hasCalendarImage && <span className="hr-cal-hol">{holiday}</span>}
+              {showHolidayImage && (
+                <img
+                  className="hr-cal-holiday-image"
+                  src={holidayImageUrl}
+                  alt={`${holiday} holiday`}
+                  title={holiday || 'Calendar image'}
+                  loading="lazy"
+                />
+              )}
+              {dayCalendarImages.map((image) => (
+                <img
+                  key={image.id}
+                  className="hr-cal-holiday-image"
+                  src={image.image_url}
+                  alt={holiday || 'Calendar image'}
+                  title={holiday || 'Calendar image'}
+                  loading="lazy"
+                  onClick={(event) => selectCalendarImage(image, iso, event)}
+                />
+              ))}
               {leaves.length > 0 && (
                 <span className="hr-cal-label">{leaves.length} on leave</span>
               )}
@@ -501,6 +713,9 @@ function HrLeaveCalendar({ leaveBundle }) {
                   <div className="hr-cal-pop-date">{formatCalDate(iso)}</div>
                   {holiday && (
                     <div className="hr-cal-pop-hol">Holiday: <strong>{holiday}</strong></div>
+                  )}
+                  {dayCalendarImages.length > 0 && (
+                    <div className="hr-cal-pop-hol">Calendar image</div>
                   )}
                   {leaves.length > 0 ? (
                     <ul className="hr-cal-pop-list">
@@ -513,9 +728,9 @@ function HrLeaveCalendar({ leaveBundle }) {
                         </li>
                       ))}
                     </ul>
-                  ) : (
+                  ) : dayCalendarImages.length === 0 ? (
                     <div className="hr-cal-pop-none">No one on leave</div>
-                  )}
+                  ) : null}
                 </div>
               )}
             </div>
@@ -525,32 +740,66 @@ function HrLeaveCalendar({ leaveBundle }) {
 
       <div className="hr-cal-bar">
         <div className="hr-cal-bar-row">
-          <span className="hr-cal-bar-date">{selected || '—'}</span>
+          <span className="hr-cal-bar-date">{selectedDate || '—'}</span>
           {selHoliday && (
             <span className="hr-cal-chip is-holiday">
               Holiday: {selHoliday}
-              {selRecord && (
-                <button
-                  type="button"
-                  className="hr-cal-chip-x"
-                  aria-label="Remove office holiday"
-                  onClick={() => removeHoliday(selRecord.id)}
-                >
-                  ×
-                </button>
-              )}
             </span>
           )}
           {editingId && <span className="hr-cal-chip is-edit">Editing holiday</span>}
+          {editingImageId && (
+            <span className="hr-cal-chip is-edit">
+              Editing calendar image
+            </span>
+          )}
+          {selRecord && (
+            <button type="button" className="hr-cal-chip is-neutral" onClick={() => removeHoliday(selRecord.id, selectedDate)}>
+              Remove holiday on this date
+            </button>
+          )}
+          {selRecord?.image_url && (
+            <button type="button" className="hr-cal-chip is-neutral" onClick={() => removeHolidayImage(selRecord.id, selectedDate)}>
+              Remove holiday image on this date
+            </button>
+          )}
+          {selCalendarImages.map((image) => (
+            <button
+              key={image.id}
+              type="button"
+              className="hr-cal-chip is-neutral"
+              onClick={() => removeCalendarImage(image.id, selectedDate)}
+            >
+              Remove calendar image on this date
+            </button>
+          ))}
           <span className="hr-cal-chip is-neutral">{selLeaves.length} on leave</span>
         </div>
         <div className="hr-cal-bar-row hr-cal-bar-form">
+          <label className="hr-cal-bar-lbl">
+            Entry
+            <select
+              value={entryType}
+              aria-label="Calendar entry type"
+              onChange={(e) => {
+                const nextType = e.target.value;
+                setEntryType(nextType);
+                setEditingId(null);
+                setEditingImageId(null);
+                if (nextType === 'image') setHolidayName('');
+                clearHolidayImageSelection();
+                setCalError('');
+              }}
+            >
+              <option value="holiday">Holiday</option>
+              <option value="image">Image only</option>
+            </select>
+          </label>
           <label className="hr-cal-bar-lbl">
             From
             <input
               type="date"
               value={selected}
-              aria-label="Holiday from date"
+              aria-label="Calendar entry from date"
               onChange={(e) => {
                 const v = e.target.value;
                 if (!v) {
@@ -569,27 +818,52 @@ function HrLeaveCalendar({ leaveBundle }) {
               type="date"
               value={holidayTo}
               min={selected || undefined}
-              aria-label="Holiday to date"
+              aria-label="Calendar entry to date"
               onChange={(e) => setHolidayTo(e.target.value)}
             />
           </label>
-          <input
-            type="text"
-            value={holidayName}
-            placeholder="Holiday name (e.g. Diwali)"
-            aria-label="Holiday name"
-            autoComplete="off"
-            onChange={(e) => setHolidayName(e.target.value)}
-          />
+          {entryType === 'holiday' && (
+            <input
+              type="text"
+              value={holidayName}
+              placeholder="Holiday name (e.g. Diwali)"
+              aria-label="Holiday name"
+              autoComplete="off"
+              onChange={(e) => setHolidayName(e.target.value)}
+            />
+          )}
+          <label className="hr-cal-image-field">
+            {entryType === 'image' ? 'Calendar image' : 'Holiday image'}
+            <input
+              ref={holidayImageInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              aria-label={entryType === 'image' ? 'Calendar image' : 'Holiday image'}
+              onChange={(e) => setHolidayImageFile(e.target.files?.[0] || null)}
+            />
+          </label>
           <button type="button" className="hr-cal-mark" onClick={markHoliday} disabled={saving}>
-            {saving ? 'Saving…' : editingId ? 'Save changes' : 'Mark office holiday'}
+            {saving ? 'Saving…' : entryType === 'image'
+              ? editingImageId ? 'Save image' : 'Add image'
+              : editingId ? 'Save changes' : 'Mark office holiday'}
           </button>
-          {editingId && (
+          {(editingId || editingImageId) && (
             <button type="button" className="hr-btn ghost" onClick={cancelEdit} disabled={saving}>
               Cancel
             </button>
           )}
         </div>
+        {imagePreviewUrl && (
+          <div className="hr-cal-image-preview">
+            <img src={imagePreviewUrl} alt={entryType === 'image' ? 'Calendar image preview' : 'Holiday preview'} />
+            <span>{holidayImageFile?.name || (entryType === 'image' ? 'Current calendar image' : 'Current holiday image')}</span>
+            {holidayImageFile && (
+              <button type="button" className="hr-btn ghost" onClick={clearHolidayImageSelection} disabled={saving}>
+                Clear selection
+              </button>
+            )}
+          </div>
+        )}
         {calError && <div className="hr-error">{calError}</div>}
       </div>
     </div>
@@ -1296,10 +1570,6 @@ function AttendanceView() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
-  const [section, setSection] = useState('office');
-  const [timeFrom, setTimeFrom] = useState('');
-  const [timeTo, setTimeTo] = useState('');
-  const istTime = (v) => (v ? new Date(v).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata' }).slice(0, 5) : '');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1320,46 +1590,7 @@ function AttendanceView() {
     load();
   }, [load]);
 
-  const [groups, setGroups] = useState({});
-  const SHIFTS = { girl: ['09:30', '18:30'], boy: ['09:00', '19:00'] };
-
-  useEffect(() => {
-    api('/hr/attendance-groups').then((d) => setGroups(d.groups || {})).catch((e) => setError(e.message));
-  }, []);
-
-  const saveGroup = async (user_name, group) => {
-    try {
-      const d = await api('/hr/attendance-groups', { method: 'PUT', body: JSON.stringify({ user_name, group }) });
-      setGroups(d.groups);
-    } catch (e) {
-      setError(e.message || 'Could not save timing');
-    }
-  };
-  const office = section === 'office';
-  const mins = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-  const hm = (m) => (m ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : '—');
-  const over10 = (m) => (m > 10 ? m : 0); // 10 minutes or less is not counted
-
-  const calc = (r) => {
-    const i = istTime(r.clock_in);
-    const o = istTime(r.clock_out);
-    // Today's last punch may not be the final one, so early going waits until tomorrow
-    const done = r.date < todayISO();
-    let [shiftStart, shiftEnd] = SHIFTS[groups[r.user_name]] || SHIFTS.boy;
-    // Saturday: everyone leaves at 6:30 pm
-    if (shiftEnd && new Date(`${r.date}T00:00:00Z`).getUTCDay() === 6) shiftEnd = '18:30';
-    return {
-      worked: i && o ? Math.max(0, mins(o) - mins(i)) : 0,
-      late: i && shiftStart ? over10(mins(i) - mins(shiftStart)) : 0,
-      early: o && shiftEnd && done ? over10(mins(shiftEnd) - mins(o)) : 0,
-      ot: i && o && shiftStart && shiftEnd ? over10(mins(o) - mins(i) - (mins(shiftEnd) - mins(shiftStart))) : 0,
-    };
-  };
-
   const filtered = rows.filter((r) => {
-    if (r.source !== section) return false;
-    const t = istTime(r.clock_in);
-    if ((timeFrom && (!t || t < timeFrom)) || (timeTo && (!t || t > timeTo))) return false;
     const s = q.trim().toLowerCase();
     if (!s) return true;
     return (
@@ -1369,71 +1600,8 @@ function AttendanceView() {
     );
   });
 
-  const people = [...new Map(rows.filter((r) => r.source === section).map((r) => [r.user_name, r.name || r.user_name]))]
-    .sort((a, b) => String(a[1]).localeCompare(String(b[1])));
-
-  const totals = {};
-  filtered.forEach((r) => {
-    const c = calc(r);
-    const t = (totals[r.user_name] ||= { name: r.name || r.user_name, days: 0, worked: 0, late: 0, lateDays: 0, early: 0, earlyDays: 0, ot: 0, otDays: 0 });
-    t.days += 1;
-    t.worked += c.worked;
-    ['late', 'early', 'ot'].forEach((k) => {
-      t[k] += c[k];
-      if (c[k]) t[`${k}Days`] += 1;
-    });
-  });
-
-  const clock = (v) => (v ? new Date(v).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : '—');
-  const detail = () => [
-    ['Date', 'Employee', 'Clock in', 'Clock out', 'Worked', 'Late by', 'Early by', 'Overtime'],
-    ...filtered.map((r) => {
-      const c = calc(r);
-      return [r.date, r.name || r.user_name, clock(r.clock_in), clock(r.clock_out), hm(c.worked), hm(c.late), hm(c.early), hm(c.ot)];
-    }),
-  ];
-  const summary = () => [
-    ['Employee', 'Days', 'Worked', 'Late days', 'Late time', 'Early days', 'Early time', 'Overtime days', 'Overtime'],
-    ...Object.values(totals).map((t) => [t.name, t.days, hm(t.worked), t.lateDays, hm(t.late), t.earlyDays, hm(t.early), t.otDays, hm(t.ot)]),
-  ];
-
-  const downloadExcel = async () => {
-    try {
-      const XLSX = await import('xlsx');
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summary()), 'Summary');
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(detail()), 'Daily');
-      XLSX.writeFile(wb, `office-attendance_${from}_to_${to}.xlsx`);
-    } catch (e) {
-      setError(e.message || 'Excel download failed');
-    }
-  };
-
-  const downloadPdf = async () => {
-    try {
-      const { jsPDF } = await import('jspdf');
-      const { default: autoTable } = await import('jspdf-autotable');
-      const doc = new jsPDF({ orientation: 'landscape' });
-      doc.text(`Dip Projects - Office Attendance (${from} to ${to})`, 14, 14);
-      const [sumHead, ...sumBody] = summary();
-      autoTable(doc, { startY: 20, head: [sumHead], body: sumBody.map((row) => row.map((c) => (c === '—' ? '-' : c))), styles: { fontSize: 8 } });
-      const [head, ...body] = detail().map((row) => row.map((c) => (c === '—' ? '-' : c)));
-      autoTable(doc, { startY: doc.lastAutoTable.finalY + 8, head: [head], body, styles: { fontSize: 8 } });
-      doc.save(`office-attendance_${from}_to_${to}.pdf`);
-    } catch (e) {
-      setError(e.message || 'PDF download failed');
-    }
-  };
-
   return (
     <div className="hr-panel">
-      <div className="hr-toolbar">
-        {[['office', 'Office (eSSL)'], ['site', 'Site (App)']].map(([id, label]) => (
-          <button key={id} type="button" className={section === id ? 'hr-btn' : 'hr-btn ghost'} onClick={() => setSection(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
       <div className="hr-toolbar hr-date-row">
         <label className="hr-field">
           <span className="hr-field-label">From</span>
@@ -1443,68 +1611,18 @@ function AttendanceView() {
           <span className="hr-field-label">To</span>
           <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
         </label>
-        <label className="hr-field">
-          <span className="hr-field-label">In time from</span>
-          <input type="time" value={timeFrom} onChange={(e) => setTimeFrom(e.target.value)} />
-        </label>
-        <label className="hr-field">
-          <span className="hr-field-label">In time to</span>
-          <input type="time" value={timeTo} onChange={(e) => setTimeTo(e.target.value)} />
-        </label>
         <label className="hr-field hr-field--grow">
-          <span className="hr-field-label">Employee name</span>
+          <span className="hr-field-label">Search</span>
           <input
             type="search"
-            list="att-names"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Type or choose a name…"
+            placeholder="Search name / site…"
             autoComplete="off"
           />
-          <datalist id="att-names">
-            {people.map(([user, name]) => <option key={user} value={name} />)}
-          </datalist>
         </label>
         <button type="button" className="hr-btn ghost" onClick={load}>Refresh</button>
       </div>
-      {office && people.length > 0 && (
-        <details style={{ marginBottom: 12 }}>
-          <summary>Girls list (tick once)</summary>
-          {people.map(([user, name]) => (
-            <label key={user} style={{ display: 'inline-block', margin: '6px 16px 0 0' }}>
-              <input type="checkbox" checked={groups[user] === 'girl'} onChange={(e) => saveGroup(user, e.target.checked ? 'girl' : 'boy')} /> {name}
-            </label>
-          ))}
-        </details>
-      )}
-      {office && !loading && filtered.length > 0 && (
-        <div className="hr-table-wrap" style={{ marginBottom: 16 }}>
-          <table className="hr-table">
-            <thead>
-              <tr><th>Employee</th><th>Timing</th><th>Days</th><th>Worked</th><th>Late</th><th>Early going</th><th>Overtime</th></tr>
-            </thead>
-            <tbody>
-              {Object.entries(totals).map(([user, t]) => (
-                <tr key={user}>
-                  <td>{t.name}</td>
-                  <td>{groups[user] === 'girl' ? '9:30 – 6:30' : '9:00 – 7:00'}</td>
-                  <td>{t.days}</td>
-                  <td>{hm(t.worked)}</td>
-                  <td>{t.lateDays ? `${t.lateDays} days · ${hm(t.late)}` : '—'}</td>
-                  <td>{t.earlyDays ? `${t.earlyDays} days · ${hm(t.early)}` : '—'}</td>
-                  <td>{t.otDays ? `${t.otDays} days · ${hm(t.ot)}` : '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {office && (
-        <div className="hr-toolbar">
-          <button type="button" className="hr-btn" onClick={downloadExcel} disabled={loading || !filtered.length}>Download Excel</button>
-          <button type="button" className="hr-btn ghost" onClick={downloadPdf} disabled={loading || !filtered.length}>Download PDF</button>
-        </div>
-      )}
       {error && <div className="hr-error">{error}</div>}
       {loading ? (
         <div className="hr-empty">Loading attendance…</div>
@@ -1519,12 +1637,11 @@ function AttendanceView() {
                 <th>Status</th>
                 <th>Clock in</th>
                 <th>Clock out</th>
-                {office && <><th>Worked</th><th>Late by</th><th>Early by</th><th>Overtime</th></>}
               </tr>
             </thead>
             <tbody>
               {!filtered.length ? (
-                <tr><td colSpan={office ? 10 : 6} className="hr-empty">No attendance in this range.</td></tr>
+                <tr><td colSpan={6} className="hr-empty">No attendance in this range.</td></tr>
               ) : (
                 filtered.map((r) => (
                   <tr key={r.id || `${r.date}-${r.user_name}`}>
@@ -1532,9 +1649,8 @@ function AttendanceView() {
                     <td>{r.name || r.user_name || '—'}</td>
                     <td>{r.user_name || '—'}</td>
                     <td><span className={`hr-badge ${statusBadge(r.status)}`}>{r.status || '—'}</span></td>
-                    <td>{r.clock_in ? new Date(r.clock_in).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
-                    <td>{r.clock_out ? new Date(r.clock_out).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
-                    {office && ['worked', 'late', 'early', 'ot'].map((k) => <td key={k}>{hm(calc(r)[k])}</td>)}
+                    <td>{r.clock_in ? String(r.clock_in).slice(11, 19) : '—'}</td>
+                    <td>{r.clock_out ? String(r.clock_out).slice(11, 19) : '—'}</td>
                   </tr>
                 ))
               )}
@@ -3769,6 +3885,9 @@ export default function HrPortal({ user, onLogout, onOpenOffice }) {
   const [scrollToAlerts, setScrollToAlerts] = useState(false);
 
   const alertCount = (alerts.birthdays?.length || 0) + (alerts.insuranceDue?.length || 0);
+  const pendingHrLeaveApprovals =
+    (leaveBundle?.counts?.mdo_pending || 0) +
+    (leaveBundle?.counts?.office_pending || 0);
 
   useEffect(() => {
     if (tab === 'recruitment' && !canManageRecruitment) setTab('dashboard');
@@ -4023,6 +4142,11 @@ export default function HrPortal({ user, onLogout, onOpenOffice }) {
         onMenuToggle={() => setSidebarOpen((p) => !p)}
         menuOpen={sidebarOpen}
         onLogout={onLogout}
+        actionReminder={pendingHrLeaveApprovals > 0 ? {
+          count: pendingHrLeaveApprovals,
+          message: `You have ${pendingHrLeaveApprovals} leave ${pendingHrLeaveApprovals === 1 ? "request" : "requests"} waiting for your decision.`,
+          onAction: () => goTab("leaves"),
+        } : undefined}
       />
 
       <div className="hr-body">

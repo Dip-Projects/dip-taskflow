@@ -36,6 +36,7 @@ export const NAV_ICONS = {
   'time-dashboard': svg('<path d="M3.5 16a8.5 8.5 0 1 1 17 0"/><path d="M12 16l4-4M7 20h10"/>'),
   'delay-report': svg('<path d="M10.3 4.2 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/><path d="M12 10v4M12 17.5v.01"/>'),
   'rating-report': svg('<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>'),
+  'task-deliverables': svg('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M12 12l1.5 1.5L17 10"/>'),
   'emp-report': svg('<rect x="2.5" y="5" width="19" height="14" rx="2"/><circle cx="9" cy="11" r="2.2"/><path d="M5.5 16c.6-1.5 1.9-2.3 3.5-2.3s2.9.8 3.5 2.3M15 10h3M15 14h3"/>'),
   fms: svg('<rect x="2.5" y="3.5" width="7" height="5" rx="1"/><rect x="14.5" y="3.5" width="7" height="5" rx="1"/><rect x="8.5" y="15.5" width="7" height="5" rx="1"/><path d="M6 8.5V12h6v3.5M18 8.5V12h-6"/>'),
 
@@ -69,6 +70,7 @@ export const TF_ICONS = {
   users: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6.5 6.5-6.5s6.5 2.9 6.5 6.5M16 5a3.5 3.5 0 0 1 0 6.5M17.5 14c2.4.7 4 2.7 4 5"/>'),
   close: svg('<path d="m6 6 12 12M18 6 6 18"/>'),
   play: svg('<path d="m8 5 11 7-11 7z"/>'),
+  trash: svg('<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/>'),
   verify: svg('<path d="m5 12 4 4L19 6"/><path d="M12 22a10 10 0 1 0-10-10"/>'),
   more: svg('<circle cx="12" cy="5" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="19" r="1" fill="currentColor"/>'),
   hourglass: svg('<path d="M6 3h12M6 21h12M7 3c0 4 5 5 5 9s-5 5-5 9M17 3c0 4-5 5-5 9s5 5 5 9"/>'),

@@ -5,6 +5,7 @@ import { supabase, supabaseUrl, supabaseAnonKey } from '../../lib/supabase';
 import { ensureSiteBucket, sanitizeBucketName, SITE_FILES_BUCKET, uploadViaApi } from '../../lib/ensureBucket';
 import { fetchActiveSiteNames, filterActiveSiteNames } from '../../lib/siteVisibility';
 import { showChristmasVerifiedCelebration } from '../../lib/christmasSeason';
+import { scrollToTop } from '../../lib/scrollToTop';
 
 const todayStr = () => {
   const d = new Date();
@@ -1060,42 +1061,25 @@ function buildPhotosHtml(photos) {
   return html;
 }
 
-// ─── Pending materials (live, from Supabase material_requirements) ──────────
-async function fetchPendingMaterials(site) {
-  if (!site) return [];
-  const { data, error } = await supabase
-    .from("material_requirements")
-    .select("material_name, quantity, unit_name, requested_by, created_at")
-    .eq("site_name", site)
-    .eq("status", "pending")
-    .order("created_at", { ascending: true });
-  if (error) {
-    console.error("fetchPendingMaterials error:", error.message);
-    return [];
-  }
-  // Only real rows count — blank/placeholder rows must not force the PDF section
-  return (data || []).filter(
-    (r) => r && String(r.material_name || "").trim() && String(r.quantity ?? "").trim() !== "",
+function materialRequirementItems(requirements) {
+  return (Array.isArray(requirements) ? requirements : []).filter((item) =>
+    item &&
+    String(item.name || item.material_name || "").trim() &&
+    String(item.qty ?? item.quantity ?? "").trim() !== "",
   );
 }
 
-// Pending materials section — ONLY when there are real pending rows.
-// Empty → "" so PDF generation skips this section completely (no header, no empty table).
-function buildPendingMaterialsHtml(rows) {
-  const list = (rows || []).filter(
-    (r) => r && String(r.material_name || "").trim(),
-  );
+function buildMaterialRequirementsHtml(requirements) {
+  const list = materialRequirementItems(requirements);
   if (!list.length) return "";
 
   const rowsHtml = list
     .map(
       (r) => `
       <tr>
-        <td class="pm-mat-name">${esc(r.material_name)}</td>
-        <td class="pm-qty">${esc(String(r.quantity))}</td>
-        <td><span class="pm-unit">${esc(r.unit_name)}</span></td>
-        <td class="td-left">${esc(r.requested_by || "—")}</td>
-        <td class="td-left">${esc(fmtDate((r.created_at || "").slice(0, 10)))}</td>
+        <td class="pm-mat-name">${esc(r.name || r.material_name)}</td>
+        <td class="pm-qty">${esc(String(r.qty ?? r.quantity))}</td>
+        <td><span class="pm-unit">${esc(r.unit || r.unit_name || "")}</span></td>
       </tr>`,
     )
     .join("");
@@ -1108,11 +1092,10 @@ function buildPendingMaterialsHtml(rows) {
           <line x1="12" y1="9" x2="12" y2="13"/>
           <line x1="12" y1="17" x2="12.01" y2="17"/>
         </svg>
-        <span class="pm-title">Pending Material Requirements</span>
+        <span class="pm-title">Material Requirements</span>
       </div>
-      <span class="pm-badge">Action Required</span>
     </div>
-    <div class="pm-subtitle">Materials requested for this site that have not yet been received. Please take action at the earliest.</div>
+    <div class="pm-subtitle">Materials entered for this DPR.</div>
     <div class="pm-body">
       <table class="pm-table">
         <thead>
@@ -1120,8 +1103,6 @@ function buildPendingMaterialsHtml(rows) {
             <th>Material</th>
             <th class="center">Qty</th>
             <th>Unit</th>
-            <th>Requested By</th>
-            <th>Date Requested</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
@@ -1130,39 +1111,8 @@ function buildPendingMaterialsHtml(rows) {
   </div>`;
 }
 
-function mergeMaterialRequirements(payloadRequirements, pendingRows) {
-  const merged = new Map();
-  const add = (name, quantity, unit, requestedBy, requestedAt) => {
-    const normalizedName = String(name || "").trim();
-    if (!normalizedName) return;
-    const normalizedUnit = String(unit || "").trim().toLowerCase();
-    const key = `${normalizedName.toLowerCase()}::${normalizedUnit}`;
-    const existing = merged.get(key);
-    const nextQuantity = Number(quantity) || 0;
-    if (existing) {
-      existing.quantity = (Number(existing.quantity) || 0) + nextQuantity;
-      return;
-    }
-    merged.set(key, {
-      material_name: normalizedName,
-      quantity: nextQuantity,
-      unit_name: String(unit || "").trim(),
-      requested_by: requestedBy || "—",
-      created_at: requestedAt || "",
-    });
-  };
-
-  (payloadRequirements || []).forEach((item) =>
-    add(item.name, item.qty, item.unit, item.requested_by, item.created_at)
-  );
-  (pendingRows || []).forEach((item) =>
-    add(item.material_name, item.quantity, item.unit_name, item.requested_by, item.created_at)
-  );
-  return [...merged.values()];
-}
-
 // ─── Full PDF HTML builder (preview/legacy, non-paginated) ──────────────────
-function buildEveningPdfHtml(payload, pendingMaterials) {
+function buildEveningPdfHtml(payload) {
   _secNum = 0;
   const dispDate = fmtDate(payload.date);
 
@@ -1203,8 +1153,7 @@ function buildEveningPdfHtml(payload, pendingMaterials) {
     buildPlanningHtml(payload.planning),
   );
 
-  const requirementRows = mergeMaterialRequirements(payload.materialRequirement, pendingMaterials);
-  const pendingMaterialsHtml = buildPendingMaterialsHtml(requirementRows);
+  const materialRequirementsHtml = buildMaterialRequirementsHtml(payload.materialRequirement);
 
   const genTime = new Date().toLocaleString("en-IN", {
     day: "2-digit",
@@ -1244,7 +1193,7 @@ function buildEveningPdfHtml(payload, pendingMaterials) {
 
 ${sections}
 
-${pendingMaterialsHtml}
+${materialRequirementsHtml}
 
 <div style="page-break-before:always;">
   <div class="ty-page">
@@ -1670,7 +1619,11 @@ async function generateEveningPdf(payload, onProgress) {
   _secNum = 0;
 
   // ── helper: render one HTML chunk, return canvas ──────────────────────────
-  async function renderChunk(html, fallbackHeader = null) {
+  // scale: lower = smaller canvas = smaller PDF; use 1.2 for photo sections to
+  //         keep the generated PDF under the 4 MB proxy threshold even with 20+
+  //         photos, so it goes through the fast /upload path instead of the
+  //         signed-URL path whose default token used to expire in 60 seconds.
+  async function renderChunk(html, fallbackHeader = null, scale = 1.5) {
     const wrap = document.createElement("div");
     Object.assign(wrap.style, {
       position: "relative",
@@ -1719,7 +1672,7 @@ async function generateEveningPdf(payload, onProgress) {
 
     const captureWrap = () =>
       window.html2canvas(wrap, {
-        scale: 1.5,
+        scale: scale,
         useCORS: true,
         allowTaint: false,
         backgroundColor: "#ffffff",
@@ -1840,7 +1793,7 @@ async function generateEveningPdf(payload, onProgress) {
         );
 
       pdf.addImage(
-        slice.toDataURL("image/jpeg", 0.78),
+        slice.toDataURL("image/jpeg", 0.65),
         "JPEG",
         MARGIN,
         cursorY,
@@ -1902,10 +1855,7 @@ async function generateEveningPdf(payload, onProgress) {
     </div>
   </div>`;
 
-  onProgress("Fetching pending materials…");
-  const pendingMaterials = await fetchPendingMaterials(payload.site);
-  const requirementRows = mergeMaterialRequirements(payload.materialRequirement, pendingMaterials);
-  const pmHtml = buildPendingMaterialsHtml(requirementRows);
+  const materialRequirementsHtml = buildMaterialRequirementsHtml(payload.materialRequirement);
 
   const sectionDefs = [
     ["TODAY'S WORK SUMMARY", buildSummaryHtml(payload.summary)],
@@ -1913,8 +1863,7 @@ async function generateEveningPdf(payload, onProgress) {
     ["EQUIPMENT ON SITE", buildEquipmentHtml(payload.equipment)],
     ["CEMENT STOCK", buildCementHtml(payload)],
     ["CONCRETE CONSUMPTION", buildConcreteHtml(payload)],
-    // Only include when there is real pending material data (never an empty placeholder page)
-    ...(pmHtml ? [["MATERIAL REQUIREMENT", pmHtml]] : []),
+    ...(materialRequirementsHtml ? [["MATERIAL REQUIREMENT", materialRequirementsHtml]] : []),
     ["MATERIAL USED / RECEIVED", buildMaterialHtml(payload.material)],
     ["CUBE TEST RESULTS", buildCubeHtml(payload.cube)],
     ["SITE VISIT & INSTRUCTIONS", buildSiteVisitHtml(payload)],
@@ -1938,9 +1887,9 @@ async function generateEveningPdf(payload, onProgress) {
       title === "CHECKLIST PHOTOS" ||
       (title === "SITE VISIT & INSTRUCTIONS" && body.includes("photo-pair"));
     const isManpower = title === "MANPOWER REPORT";
-    const isPendingMaterials = title === "MATERIAL REQUIREMENT";
+    const isMaterialRequirement = title === "MATERIAL REQUIREMENT";
 
-    if (isPendingMaterials) {
+    if (isMaterialRequirement) {
       onProgress("Rendering material requirement…");
       const pmCanvas = await renderChunk(body);
       const PX_PER_MM = pmCanvas.width / CONTENT_W;
@@ -1981,6 +1930,7 @@ async function generateEveningPdf(payload, onProgress) {
         const pairCanvas = await renderChunk(
           chunkHtml,
           pi === 0 ? { number: _secNum, title } : null,
+          1.2, // lower scale for photo pairs → smaller PDF, faster upload
         );
         const PX_PER_MM = pairCanvas.width / CONTENT_W;
         ensureSpaceFor(pairCanvas.height / PX_PER_MM);
@@ -2067,7 +2017,7 @@ async function generateEveningPdf(payload, onProgress) {
   const tyHeightMM = Math.min(tyCanvas.height / PX_PER_MM, A4_H - MARGIN * 2);
   const tyY = (A4_H - tyHeightMM) / 2;
   pdf.addImage(
-    tyCanvas.toDataURL("image/jpeg", 0.78),
+    tyCanvas.toDataURL("image/jpeg", 0.65),
     "JPEG",
     MARGIN,
     tyY,
@@ -2221,23 +2171,6 @@ async function saveDprReport({
     `DB insert failed: ${lastErr?.message || "could not allocate id"}`,
   );
 }
-async function submitMaterialRequirements(list, site, engineer) {
-  if (!list?.length) return;
-  const payload = list.map((r) => ({
-    material_name: r.name,
-    unit_name: r.unit,
-    quantity: Number(r.qty),
-    site_name: site,
-    requested_by: engineer,
-    status: "pending",
-  }));
-  const { error } = await supabase
-    .from("material_requirements")
-    .insert(payload);
-  if (error)
-    throw new Error(`Material requirement submission failed: ${error.message}`);
-}
-
 // async function getManpowerTypes(scope, workCat) {
 //   let q = supabase.from("dpr_manpower_types").select("name,scope,work_category").order("name");
 //   if (scope) q = q.eq("scope", scope.toUpperCase());
@@ -4882,13 +4815,14 @@ function DprForm({ user }) {
       });
       setSubmitted(true);
       showChristmasVerifiedCelebration();
+      scrollToTop();
       draftOpenedRef.current = false;
     } catch (err) {
       showToast("err", err.message, 10000);
     }
     setSubmitting(false);
   };
-async function uploadBatch(items, uploadFn, concurrency = 2) {
+async function uploadBatch(items, uploadFn, concurrency = 4) {
   const results = new Array(items.length);
   let cursor = 0;
   async function worker() {
@@ -4955,11 +4889,6 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
       payload.visitPhotos = visitMode === "photo" ? uploadedVisitPhotos : [];
       if (visitMode === "photo") payload.visitors = [];
 
-      if (materialReq.length) {
-        setSubmitDetail("Submitting material requirements…");
-        await submitMaterialRequirements(materialReq, site, engineer);
-      }
-
       setSubmitStep("pdf");
       setSubmitDetail("Building document…");
       const { blob, fileName } = await generateEveningPdf(payload, (msg) =>
@@ -5017,6 +4946,7 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
       setMaterialReq([]);
       setSubmitted(true);
       showChristmasVerifiedCelebration();
+      scrollToTop();
       if (pdfUsedTextFallback) {
         showToast(
           "err",
@@ -5156,7 +5086,7 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
     return msg;
   }
 
-  function buildEveningWhatsAppText(payload, requirementRows = []) {
+  function buildEveningWhatsAppText(payload) {
     const RULE = "━━━━━━━━━━━━━━━━━━";
     const formatDate = (value) => {
       if (!value) return "—";
@@ -5225,12 +5155,11 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
     if (material.length) material.forEach((item) => lines.push(`• ${itemLabel(item)}`));
     else lines.push("• —");
 
-    lines.push("", RULE, "", "*4. 📦 MATERIAL REQUIREMENT*", "");
-    const requirements = (requirementRows || []).filter((item) =>
-      item?.name || item?.material_name
-    );
-    if (requirements.length) requirements.forEach((item) => lines.push(`• ${itemLabel(item)}`));
-    else lines.push("• —");
+    const requirements = materialRequirementItems(payload.materialRequirement);
+    if (requirements.length) {
+      lines.push("", RULE, "", "*4. 📦 MATERIAL REQUIREMENT*", "");
+      requirements.forEach((item) => lines.push(`• ${itemLabel(item)}`));
+    }
 
     lines.push("", RULE, "", "*5. 🏗️ CEMENT DETAILS*", "");
     lines.push(`• Opening Available: ${payload.cementAvailable || 0} Bags`);
@@ -5358,12 +5287,7 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
       return;
     }
     const payload = collectPayload();
-    const pendingMaterials = await fetchPendingMaterials(payload.site);
-    const requirementRows = mergeMaterialRequirements(
-      payload.materialRequirement,
-      pendingMaterials,
-    );
-    openWhatsAppShare(buildEveningWhatsAppText(payload, requirementRows));
+    openWhatsAppShare(buildEveningWhatsAppText(payload));
   };
   const handleWhatsApp = async () => {
     if (!site || !engineer || !summary.trim()) {
@@ -5388,6 +5312,7 @@ async function uploadBatch(items, uploadFn, concurrency = 2) {
 
       setSubmitted(true);
       showChristmasVerifiedCelebration();
+      scrollToTop();
     } catch (err) {
       showToast("err", err.message, 10000);
     }

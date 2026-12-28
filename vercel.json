@@ -33,6 +33,14 @@
     {
       "path": "/api/whatsapp/cron/weekly-plan-day-list",
       "schedule": "0 3 * * 1-6"
+    },
+    {
+      "path": "/api/leaves/cron/task-actions",
+      "schedule": "0 4 * * *"
+    },
+    {
+      "path": "/api/leaves/cron/task-actions",
+      "schedule": "30 8 * * *"
     }
   ],
   "headers": [

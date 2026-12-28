@@ -4,6 +4,7 @@
  */
 
 const { elapsedWorkingHours } = require('./workingHours');
+const { fmsEmployeeHoursTaken } = require('./fmsSummaryMetrics');
 
 function hrsBetween(a, b) {
   if (!a || !b) return null;
@@ -30,22 +31,6 @@ function daysBetweenDates(a, b) {
   const utcA = Date.UTC(da.getFullYear(), da.getMonth(), da.getDate());
   const utcB = Date.UTC(db.getFullYear(), db.getMonth(), db.getDate());
   return Math.max(0, Math.round((utcB - utcA) / 86400000));
-}
-
-/**
- * Office hours the employee actually worked on a task: from accept until the
- * task was sent for verification (or now, if still open / on hold since held_at),
- * minus the hold time already recorded.
- */
-function taskHoursTaken(t, now = new Date()) {
-  if (!t.accepted_at) return 0;
-  const start = new Date(t.accepted_at);
-  const end = t.is_on_hold && t.held_at
-    ? new Date(t.held_at)
-    : new Date(t.sent_for_verification_at || t.verified_at || t.rejected_at || now);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return 0;
-  const worked = elapsedWorkingHours(start, end) - (Number(t.total_hold_seconds) || 0) / 3600;
-  return Math.max(0, Math.round(worked * 10) / 10);
 }
 
 function avg(nums) {
@@ -226,7 +211,9 @@ function buildUpdationLog(tasks, { sr = {}, from, to, users = [] } = {}) {
 }
 
 function buildWorkVerificationDashboard(tasks, { srMap, verifierIds = [], updationSource, users = [], from, to } = {}) {
-  const list = tasks || [];
+  const list = (tasks || []).filter(
+    (task) => String(task.status || '').trim().toLowerCase() !== 'rejected'
+  );
   const verifierSet = new Set((verifierIds || []).map(String));
   const sr = srMap || buildSrMap(list);
   const withSr = list.map((t) => ({ ...t, sr: sr[t.id] || null }));
@@ -298,8 +285,9 @@ function buildWorkVerificationDashboard(tasks, { srMap, verifierIds = [], updati
     const personal = mine.filter(isVerified);
     personal.forEach((t) => {
       const row = ensure(projName(t));
+      const hoursTaken = fmsEmployeeHoursTaken(t, now);
       row.count += 1;
-      row.hours += taskHoursTaken(t, now);
+      row.hours += hoursTaken;
       row.completedTasks.push({
         sr: t.sr,
         description: String(t.description || '').trim() || '—',
@@ -307,7 +295,7 @@ function buildWorkVerificationDashboard(tasks, { srMap, verifierIds = [], updati
         assigned_at: t.assigned_at || t.created_at || null,
         accepted_at: t.accepted_at || null,
         submitted_at: t.sent_for_verification_at || null,
-        hours: Math.round(taskHoursTaken(t, now) * 10) / 10,
+        hours: hoursTaken,
       });
     });
     completedVerifications
@@ -348,7 +336,7 @@ function buildWorkVerificationDashboard(tasks, { srMap, verifierIds = [], updati
         .map(([n, v]) => ({
           name: n,
           count: v.count,
-          hours: Math.round(v.hours * 10) / 10,
+          hours: v.hours,
           completed_tasks: v.completedTasks,
           verified: v.verified,
           verify_hours: Math.round(v.verifyHours * 10) / 10,
@@ -490,7 +478,10 @@ function buildWorkVerificationDashboard(tasks, { srMap, verifierIds = [], updati
   // —— 4b · Updation Log ——
   // Uses the unfiltered task list (updation events are not tied to the report's
   // created/assigned/submitted range), filtered by the updation time itself.
-  const updation_log = buildUpdationLog(updationSource || list, { sr, from, to, users });
+  const updationTasks = (updationSource || list).filter(
+    (task) => String(task.status || '').trim().toLowerCase() !== 'rejected'
+  );
+  const updation_log = buildUpdationLog(updationTasks, { sr, from, to, users });
 
   // —— 5a · Task Completion Time (assigned → submitted) — office working hours ——
   const completionRows = withSr

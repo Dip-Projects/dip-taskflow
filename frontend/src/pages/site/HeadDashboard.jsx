@@ -155,6 +155,9 @@ export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveAp
   const nowIst = new Date();
   const [cursor, setCursor] = useState(() => ({ y: Number(nowIst.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata", year: "numeric" })), m: Number(nowIst.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata", month: "2-digit" })) - 1 }));
   const [monthLeaves, setMonthLeaves] = useState(new Map());
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState("");
+  const [calendarMarkerRows, setCalendarMarkerRows] = useState({ holidays: [], calendar_images: [] });
+  const [calendarMarkerError, setCalendarMarkerError] = useState("");
   const [clockFrom, setClockFrom] = useState(() => istToday());
   const [clockTo, setClockTo] = useState(() => istToday());
   const [clockSearch, setClockSearch] = useState("");
@@ -163,6 +166,25 @@ export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveAp
   const [clockRowsError, setClockRowsError] = useState("");
 
   useEffect(() => { const t = setInterval(() => setClock(new Date()), 30000); return () => clearInterval(t); }, []);
+
+  useEffect(() => {
+    let alive = true;
+    api("/hr/office-holidays")
+      .then((data) => {
+        if (!alive) return;
+        setCalendarMarkerRows({
+          holidays: Array.isArray(data?.holidays) ? data.holidays : (Array.isArray(data) ? data : []),
+          calendar_images: Array.isArray(data?.calendar_images) ? data.calendar_images : [],
+        });
+        setCalendarMarkerError("");
+      })
+      .catch((error) => {
+        if (!alive) return;
+        setCalendarMarkerRows({ holidays: [], calendar_images: [] });
+        setCalendarMarkerError(error?.message || "Could not load calendar images.");
+      });
+    return () => { alive = false; };
+  }, []);
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true); else setLoading(true);
@@ -420,6 +442,51 @@ export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveAp
     return () => { alive = false; };
   }, [engineers, monthStart, monthEnd]);
 
+  const calendarImagesByDate = useMemo(() => {
+    const map = new Map();
+    const holidayNamesByDate = new Map();
+    calendarMarkerRows.holidays.forEach((row) => {
+      const from = String(row.from || row.from_date || row.date || "").slice(0, 10);
+      const to = String(row.to || row.to_date || row.from || row.from_date || row.date || from).slice(0, 10);
+      const name = row.name || row.title || row.holiday_name || "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !name) return;
+      let day = new Date(`${from}T00:00:00Z`);
+      for (let guard = 0; guard < 366; guard += 1) {
+        const iso = day.toISOString().slice(0, 10);
+        if (iso > to) break;
+        holidayNamesByDate.set(iso, String(name));
+        day.setUTCDate(day.getUTCDate() + 1);
+      }
+    });
+    const addRange = (row) => {
+      const from = String(row.from || row.from_date || row.date || "").slice(0, 10);
+      const to = String(row.to || row.to_date || row.from || row.from_date || row.date || from).slice(0, 10);
+      const imageUrl = String(row.image_url || row.url || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !imageUrl) return;
+      const festivalName = row.name || row.title || row.holiday_name || "";
+      let day = new Date(`${from}T00:00:00Z`);
+      for (let guard = 0; guard < 366; guard += 1) {
+        const iso = day.toISOString().slice(0, 10);
+        if (iso > to) break;
+        const images = map.get(iso) || [];
+        const title = String(festivalName || holidayNamesByDate.get(iso) || "Calendar image");
+        const existing = images.find((image) => image.image_url === imageUrl);
+        if (existing) {
+          if (existing.title === "Calendar image" && title !== "Calendar image") existing.title = title;
+        } else {
+          images.push({ id: row.id || `${from}-${imageUrl}`, image_url: imageUrl, title });
+        }
+        map.set(iso, images);
+        day.setUTCDate(day.getUTCDate() + 1);
+      }
+    };
+    calendarMarkerRows.holidays.forEach(addRange);
+    calendarMarkerRows.calendar_images.forEach(addRange);
+    return map;
+  }, [calendarMarkerRows]);
+
+  const selectedCalendarLeaves = selectedCalendarDate ? monthLeaves.get(selectedCalendarDate) || [] : [];
+
   const teamKeys = useMemo(() => {
     const s = new Set();
     engineers.forEach((e) => { if (e.username) s.add(norm(e.username)); if (e.name) s.add(norm(e.name)); });
@@ -509,7 +576,7 @@ export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveAp
   for (let i = 0; i < firstDow; i++) calendar.push(null);
   for (let d = 1; d <= daysInMonth; d++) {
     const iso = `${cursor.y}-${pad(cursor.m + 1)}-${pad(d)}`;
-    calendar.push({ iso, day: d, people: monthLeaves.get(iso) || [] });
+    calendar.push({ iso, day: d, people: monthLeaves.get(iso) || [], images: calendarImagesByDate.get(iso) || [] });
   }
   const monthTitle = new Date(cursor.y, cursor.m, 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 
@@ -582,9 +649,9 @@ export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveAp
             <div className="hd-section-sub">{monthTitle}</div>
           </div>
           <div className="hd-cal-nav">
-            <button type="button" onClick={() => setCursor((c) => { const d = new Date(c.y, c.m - 1, 1); return { y: d.getFullYear(), m: d.getMonth() }; })} aria-label="Previous month">&lt;</button>
+            <button type="button" onClick={() => { setSelectedCalendarDate(""); setCursor((c) => { const d = new Date(c.y, c.m - 1, 1); return { y: d.getFullYear(), m: d.getMonth() }; }); }} aria-label="Previous month">&lt;</button>
             <div className="hd-cal-month">{monthTitle}</div>
-            <button type="button" onClick={() => setCursor((c) => { const d = new Date(c.y, c.m + 1, 1); return { y: d.getFullYear(), m: d.getMonth() }; })} aria-label="Next month">&gt;</button>
+            <button type="button" onClick={() => { setSelectedCalendarDate(""); setCursor((c) => { const d = new Date(c.y, c.m + 1, 1); return { y: d.getFullYear(), m: d.getMonth() }; }); }} aria-label="Next month">&gt;</button>
           </div>
         </div>
         <div className="hd-cal-grid">
@@ -592,16 +659,54 @@ export default function HeadDashboard({ approvalsPendingCount = 0, onOpenLeaveAp
           {calendar.map((cell, idx) => {
             if (!cell) return <div key={`e-${idx}`} className="hd-cal-cell empty" />;
             const hasLeave = cell.people.length > 0;
+            const hasImage = cell.images.length > 0;
+            const festivalNames = [...new Set(cell.images
+              .map((image) => image.title)
+              .filter((name) => name && name !== "Calendar image"))];
             const tipLeft = (idx % 7) >= 5;
             return (
-              <div key={cell.iso} className={`hd-cal-cell ${cell.iso === today ? "today" : ""} ${hasLeave ? "has-leave" : ""} ${tipLeft ? "tip-left" : ""}`} tabIndex={hasLeave ? 0 : -1}>
+              <div
+                key={cell.iso}
+                className={`hd-cal-cell ${cell.iso === today ? "today" : ""} ${hasLeave ? "has-leave" : ""} ${hasImage ? "has-image" : ""} ${tipLeft ? "tip-left" : ""}`}
+                role="button"
+                tabIndex={0}
+                aria-label={`${cell.iso}${festivalNames.length ? `, ${festivalNames.join(", ")}` : ""}${hasLeave ? `, ${cell.people.length} on leave` : ""}`}
+                onClick={() => setSelectedCalendarDate(cell.iso)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setSelectedCalendarDate(cell.iso);
+                  }
+                }}
+              >
                 <div className="hd-cal-day">{cell.day}</div>
                 {hasLeave ? <div className="hd-cal-count">{cell.people.length} on leave</div> : null}
-                {hasLeave ? <div className="hd-cal-tip">{cell.people.map((p) => <div key={p.username}>{p.name}</div>)}</div> : null}
+                {cell.images.map((image) => (
+                  <img
+                    key={image.id}
+                    className="hd-cal-image"
+                    src={image.image_url}
+                    alt={image.title}
+                    title={image.title}
+                    loading="lazy"
+                  />
+                ))}
+                {festivalNames.length ? (
+                  <div className="hd-cal-tip">{festivalNames.map((name) => <div key={name}>Festival: {name}</div>)}</div>
+                ) : null}
               </div>
             );
           })}
         </div>
+        {selectedCalendarDate ? (
+          <div className="hd-cal-detail" aria-live="polite">
+            <strong>{fmtDay(selectedCalendarDate)}</strong>
+            {selectedCalendarLeaves.length
+              ? <span>On leave: {selectedCalendarLeaves.map((person) => person.name).join(", ")}</span>
+              : <span>No leave on this date.</span>}
+          </div>
+        ) : null}
+        {calendarMarkerError ? <div className="hd-cal-error">{calendarMarkerError}</div> : null}
         {christmasSeason ? <img className="hd-xmas-art hd-xmas-snowman" src={xmasSnowman} alt="" aria-hidden="true" draggable={false} /> : null}
         </section>
       </div>

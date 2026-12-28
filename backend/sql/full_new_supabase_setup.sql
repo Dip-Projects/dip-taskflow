@@ -48,12 +48,18 @@ create table if not exists projects (
   description text,
   created_at timestamptz not null default now(),
   team_leader_id uuid references users(id),
+  team_leader_ids uuid[] not null default '{}',
   coordinator_id uuid references users(id),
   site_incharge_id uuid references users(id),
   back_office_responsible_id uuid references users(id),
   project_office_head_id uuid references users(id),
   parent_site_id uuid references projects(id) on delete set null
 );
+
+alter table projects add column if not exists team_leader_ids uuid[] not null default '{}';
+alter table projects drop column if exists site_incharge_ids;
+update projects set team_leader_ids = array[team_leader_id]
+where cardinality(team_leader_ids) = 0 and team_leader_id is not null;
 
 create index if not exists idx_projects_parent_site_id
   on projects(parent_site_id);
@@ -175,6 +181,7 @@ create table if not exists recurring_tasks (
     'After every N months'
   )),
   frequency_days text, -- Weekly: weekdays/interval; Monthly: day range; After every N months: N
+  completion_duration_minutes integer check (completion_duration_minutes is null or completion_duration_minutes > 0),
   start_date date not null,
   end_date date,
   is_active boolean not null default true,
@@ -214,20 +221,6 @@ begin
 
   if jsonb_array_length(p_assignments) > 0 and p_task_type_id is null then
     raise exception 'Deliverable task type is required';
-  end if;
-
-  if exists (
-    select 1
-    from jsonb_to_recordset(p_assignments) as selected(deliverable_id uuid, frequency text)
-    where selected.frequency = 'After every N months'
-  ) and not exists (
-    select 1
-    from jsonb_to_recordset(p_assignments) as selected(deliverable_id uuid, frequency text)
-    join project_deliverables deliverable on deliverable.id = selected.deliverable_id
-    where selected.frequency = 'Within 1.5 month of project start'
-      and lower(trim(deliverable.name)) = 'budget preparation'
-  ) then
-    raise exception 'After every N months requires Budget Preparation with the project-start frequency';
   end if;
 
   select p.start_date
@@ -334,7 +327,20 @@ begin
       and current_assignment.deliverable_id = assignment.deliverable_id
       and current_assignment.user_id = assignment.user_id;
 
-    if recurring_id is null then
+    if exists (
+      select 1
+      from public.project_deliverables deliverable
+      where deliverable.id = assignment.deliverable_id
+        and regexp_replace(lower(deliverable.name), '[^a-z0-9]', '', 'g')
+          in ('dpr', 'weeklyreportchecksavedata', 'weeklyreportcheckandsavedata')
+    ) then
+      if recurring_id is not null then
+        update public.recurring_tasks
+        set is_active = false
+        where id = recurring_id;
+      end if;
+      recurring_id := null;
+    elsif recurring_id is null then
       insert into recurring_tasks (
         project_id, task_type_id, assigned_to, assigned_by, description,
         priority, frequency, frequency_days, start_date, end_date, is_active
@@ -391,6 +397,22 @@ begin
 end;
 $$;
 
+update public.recurring_tasks task
+set is_active = false
+from public.project_deliverable_assignments assignment
+join public.project_deliverables deliverable on deliverable.id = assignment.deliverable_id
+where assignment.recurring_task_id = task.id
+  and regexp_replace(lower(deliverable.name), '[^a-z0-9]', '', 'g')
+    in ('dpr', 'weeklyreportchecksavedata', 'weeklyreportcheckandsavedata');
+
+update public.project_deliverable_assignments assignment
+set recurring_task_id = null
+from public.project_deliverables deliverable
+where deliverable.id = assignment.deliverable_id
+  and assignment.recurring_task_id is not null
+  and regexp_replace(lower(deliverable.name), '[^a-z0-9]', '', 'g')
+    in ('dpr', 'weeklyreportchecksavedata', 'weeklyreportcheckandsavedata');
+
 revoke all on function public.save_project_deliverable_assignments(uuid, uuid, uuid, jsonb)
   from public, anon, authenticated;
 grant execute on function public.save_project_deliverable_assignments(uuid, uuid, uuid, jsonb)
@@ -416,6 +438,9 @@ create table if not exists recurring_task_instances (
   due_date date not null,
   status text not null default 'Pending' check (status in ('Pending', 'Completed')),
   completed_at timestamptz,
+  started_at timestamptz,
+  duration_minutes integer,
+  work_due_at timestamptz,
   created_at timestamptz not null default now(),
   unique (recurring_task_id, due_date)
 );

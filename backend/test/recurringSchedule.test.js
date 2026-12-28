@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const {
   addDateMonths,
   completionDateOnly,
-  getAfterCompletionMonthInterval,
-  getAfterCompletionOccurrences,
+  getAfterNMonthsInterval,
+  getAfterNMonthsOccurrences,
   getMonthlyOccurrencesInRange,
   getDayInterval,
   getProjectStartWindowOccurrence,
@@ -157,36 +157,35 @@ test('project-start window creates one occurrence due exactly 45 days after star
   assert.equal(getProjectStartWindowOccurrence({ start_date: null }), null);
 });
 
-test('after-every-N-months intervals require a whole number from 1 to 120', () => {
+test('after-every-N-months intervals accept a whole number from 1 to 120', () => {
   const task = {
     frequency_days: '2',
     start_date: '2026-12-01',
   };
 
-  assert.equal(getAfterCompletionMonthInterval(task.frequency_days), 2);
-  assert.equal(getAfterCompletionMonthInterval('0'), null);
-  assert.equal(getAfterCompletionMonthInterval('121'), null);
-  assert.equal(getAfterCompletionMonthInterval('after_completion_months:2'), null);
+  assert.equal(getAfterNMonthsInterval(task.frequency_days), 2);
+  assert.equal(getAfterNMonthsInterval('0'), null);
+  assert.equal(getAfterNMonthsInterval('121'), null);
+  assert.equal(getAfterNMonthsInterval('after_completion_months:2'), null);
 });
 
-test('after-every-N-months tasks start after Budget Preparation and recur every N months', () => {
+test('after-every-N-months tasks start from their assigned start date and recur every N months', () => {
   const task = {
     frequency_days: '2',
     start_date: '2026-12-01',
   };
 
   assert.deepEqual(
-    getAfterCompletionOccurrences(task, '2027-01-15', '2027-01-01', '2027-06-30'),
-    ['2027-03-15', '2027-05-15']
+    getAfterNMonthsOccurrences(task, '2027-01-01', '2027-06-30'),
+    ['2027-02-01', '2027-04-01', '2027-06-01']
   );
   assert.deepEqual(
-    getAfterCompletionOccurrences(
+    getAfterNMonthsOccurrences(
       { ...task, start_date: '2027-04-01' },
-      '2027-01-15',
       '2027-01-01',
       '2027-06-30'
     ),
-    ['2027-05-15']
+    ['2027-06-01']
   );
 });
 

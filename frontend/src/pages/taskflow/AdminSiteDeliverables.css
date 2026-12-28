@@ -297,6 +297,74 @@
   margin-bottom: 16px;
 }
 
+.asd-drawing-category-tabs {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  margin-bottom: 14px;
+  overflow-x: auto;
+  border: 1px solid #e5e8ee;
+  border-radius: 10px;
+  background: #fff;
+  scrollbar-width: thin;
+}
+
+.asd-drawing-category-tabs button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  min-height: 46px;
+  padding: 0 16px;
+  border: 0;
+  border-right: 1px solid #e5e8ee;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: #536071;
+  font: inherit;
+  font-size: .79rem;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.asd-drawing-category-tabs button:hover {
+  background: #f8fafc;
+  color: #172033;
+}
+
+.asd-drawing-category-tabs button.active {
+  border-bottom-color: #ef4444;
+  color: #172033;
+  font-weight: 800;
+}
+
+.asd-drawing-category-tabs button:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid #2563eb;
+  outline-offset: -2px;
+}
+
+.asd-drawing-category-count {
+  display: inline-flex;
+  min-width: 19px;
+  height: 19px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: #e7e9ed;
+  color: #596273;
+  font-size: .7rem;
+  font-weight: 800;
+}
+
+.asd-drawing-category-tabs button.active .asd-drawing-category-count {
+  background: #ef4444;
+  color: #fff;
+}
+
 .asd-filters {
   display: flex;
   align-items: flex-end;
@@ -699,6 +767,18 @@
   border-radius: 12px;
   background: #fff;
   box-shadow: 0 2px 10px rgba(19, 30, 52, .04);
+}
+
+.tf-shell .asd-page .asd-drawings-table-wrap {
+  height: min(78dvh, 820px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.tf-shell .asd-page .asd-drawings-table-wrap .asd-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
 }
 
 .tf-shell .asd-page .asd-table {
@@ -1297,5 +1377,71 @@
   .tf-shell .asd-page .asd-table-footer {
     align-items: flex-start;
     flex-wrap: wrap;
+  }
+}
+
+/* ===== Drawings: page scroll, sticky filters + tabs + table header ===== */
+#appScreen #view-site-deliverable-drawings {
+  /* if you fine-tuned 28px earlier, keep your value */
+  --drawings-sticky-top: calc(var(--surface-bar-h, 0px) + var(--topbar-h, 58px) + 28px);
+  --drawings-filters-h: 78px;
+  --drawings-tabs-h: 48px;
+}
+
+#appScreen #view-site-deliverable-drawings .asd-drawings-page {
+  padding-top: 12px;
+}
+
+/* Sticky filter bar */
+#appScreen #view-site-deliverable-drawings .asd-filters {
+  position: sticky;
+  top: var(--drawings-sticky-top);
+  right: auto;
+  z-index: 13;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  height: var(--drawings-filters-h);
+  margin: 0 0 12px;
+  background: #fff;
+  backdrop-filter: none;
+}
+
+/* Sticky category tabs, under the filters */
+#appScreen #view-site-deliverable-drawings .asd-drawing-category-tabs {
+  position: sticky;
+  top: calc(var(--drawings-sticky-top) + var(--drawings-filters-h));
+  z-index: 12;
+  box-sizing: border-box;
+  height: var(--drawings-tabs-h);
+  margin-bottom: 0;
+}
+
+#appScreen #view-site-deliverable-drawings .asd-drawings-table-wrap {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+}
+
+/* Sticky table header, under the tabs */
+#appScreen #view-site-deliverable-drawings .asd-drawings-table-wrap thead th {
+  position: sticky;
+  top: calc(var(--drawings-sticky-top) + var(--drawings-filters-h) + var(--drawings-tabs-h));
+  z-index: 11;
+}
+
+/* Small screens: filters wrap and get tall, so let them scroll away */
+@media (max-width: 800px) {
+  #appScreen #view-site-deliverable-drawings .asd-filters {
+    position: static;
+    height: auto;
+  }
+
+  #appScreen #view-site-deliverable-drawings .asd-drawing-category-tabs {
+    top: var(--drawings-sticky-top);
+  }
+
+  #appScreen #view-site-deliverable-drawings .asd-drawings-table-wrap {
+    overflow-x: auto;
   }
 }

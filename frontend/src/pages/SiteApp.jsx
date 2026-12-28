@@ -5,12 +5,16 @@ import { syncSiteUser, isSitePortalOnlyStaff } from '../lib/api';
 import SitePortal from './site/SitePortal';
 import QrAttendance from './site/QrAttendance';
 import ChristmasDecor from '../components/ChristmasDecor';
+import Dec28Decor from '../components/Dec28Decor';
+import NewYearCountdown from '../components/NewYearCountdown';
 import { useChristmasSeason } from '../lib/christmasSeason';
+import { useDec28Theme } from '../lib/dec28Theme';
 import './SurfaceToggle.css';
 
 export default function SiteApp() {
   const { user, isAuthenticated, canToggleSite, canToggleMdo, isSiteEngineer } = useAuth();
   const christmasSeason = useChristmasSeason();
+  const dec28Theme = useDec28Theme();
   const navigate = useNavigate();
   const location = useLocation();
   const isQrScan = /\/site\/qr-scan\/?$/.test(location.pathname);
@@ -42,8 +46,10 @@ export default function SiteApp() {
   };
 
   return (
-    <div className={`site-shell site-theme${christmasSeason ? ' christmas-site' : ''}`}>
+    <div className={`site-shell site-theme${christmasSeason ? ' christmas-site' : ''}${dec28Theme ? ' dec28-theme' : ''}`}>
       {christmasSeason && <ChristmasDecor />}
+      {dec28Theme && <Dec28Decor />}
+      <NewYearCountdown />
       {canToggleSite && !isQrScan && (
         <div className="tf-surface-bar">
           <span className="tf-surface-label">Switch view</span>

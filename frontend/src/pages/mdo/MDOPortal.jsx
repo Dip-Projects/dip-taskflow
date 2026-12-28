@@ -1,7 +1,9 @@
 import { Fragment, useEffect, useState, useCallback, useMemo } from "react";
+import { useNavigate } from "react-router-dom";
 import Navbar from "../../components/Navbar";
 import { supabase, fromMaybe } from "../../lib/supabase";
 import { api } from "../../lib/api";
+import { leaveTaskWindowHasStarted } from "../../lib/leaveWindow";
 import { ensureSiteBucket, sanitizeBucketName, sanitizeStorageKey, SITE_FILES_BUCKET } from "../../lib/ensureBucket";
 import { filterActiveSiteNames } from "../../lib/siteVisibility";
 import LeaveTaskPlanModal from "./LeaveTaskPlanModal";
@@ -5767,8 +5769,14 @@ function MyLeave({ user, onApply }) {
   const [leaves, setLeaves] = useState([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState(null);
+  const [leaveWindowNow, setLeaveWindowNow] = useState(() => new Date());
   const [cancellingId, setCancellingId] = useState(null);
   const [confirmLeave, setConfirmLeave] = useState(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setLeaveWindowNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -5784,16 +5792,21 @@ function MyLeave({ user, onApply }) {
 
 const canCancel = (l) => {
   const status = computeLeaveStatus(l);
-  const endDate = String(l?.to_date || '').slice(0, 10);
-  const today = new Date();
-  const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  const leaveHasEnded = /^\d{4}-\d{2}-\d{2}$/.test(endDate) && endDate < todayKey;
-  return status === 'pending' || (status === 'approved' && !leaveHasEnded);
+  return status === 'pending' || (
+    status === 'approved' && !leaveTaskWindowHasStarted(l, leaveWindowNow)
+  );
 };
   const requestCancel = (l, e) => { e.stopPropagation(); setConfirmLeave(l); };
 
   const confirmCancel = async () => {
     if (!confirmLeave) return;
+    if (
+      computeLeaveStatus(confirmLeave) === 'approved'
+      && leaveTaskWindowHasStarted(confirmLeave, leaveWindowNow)
+    ) {
+      setConfirmLeave(null);
+      return;
+    }
     setCancellingId(confirmLeave.id);
     let error = null;
     try {
@@ -5810,6 +5823,9 @@ const canCancel = (l) => {
   const badgeCls = { approved: "badge-green", pending: "badge-amber", rejected: "badge-red" };
   const counts = { total: leaves.length, approved: 0, pending: 0, rejected: 0 };
   leaves.forEach((l) => { const s = computeLeaveStatus(l); if (counts[s] !== undefined) counts[s]++; });
+  const confirmLeaveWindowStarted = !!confirmLeave
+    && computeLeaveStatus(confirmLeave) === 'approved'
+    && leaveTaskWindowHasStarted(confirmLeave, leaveWindowNow);
 
   const dayCount = (from, to) => (!from || !to ? null : Math.ceil((new Date(to) - new Date(from)) / 86400000) + 1);
 
@@ -5889,13 +5905,17 @@ const canCancel = (l) => {
             <div style={{ fontSize: 16, fontWeight: 800, marginBottom: 6 }}>Cancel this leave application?</div>
             <div style={{ fontSize: 13, color: "var(--ink2)", marginBottom: 20 }}>
               <strong>{confirmLeave.leave_type}</strong> &#183; {fmtD(confirmLeave.from_date)} &#8594; {fmtD(confirmLeave.to_date)}
-              <br />This action cannot be undone.
+              <br />{confirmLeaveWindowStarted
+                ? "The approved leave window has started, so it can no longer be cancelled."
+                : "This action cannot be undone."}
             </div>
             <div style={{ display: "flex", gap: 10 }}>
               <button className="btn btn-out" style={{ flex: 1 }} onClick={() => setConfirmLeave(null)} disabled={!!cancellingId}>Keep It</button>
-              <button className="btn" style={{ flex: 1, background: "var(--red)", color: "#fff" }} onClick={confirmCancel} disabled={!!cancellingId}>
-                {cancellingId ? "Cancelling\u2026" : "Yes, Cancel"}
-              </button>
+              {!confirmLeaveWindowStarted && (
+                <button className="btn" style={{ flex: 1, background: "var(--red)", color: "#fff" }} onClick={confirmCancel} disabled={!!cancellingId}>
+                  {cancellingId ? "Cancelling\u2026" : "Yes, Cancel"}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -5935,7 +5955,10 @@ function mdoCanSeeWeeklyPlan(user, visMap) {
 }
 
 export default function MDOPortal({ onLogout }) {
+  const navigate = useNavigate();
   const [user, setUser] = useState(null);
+  const [pendingProxyApprovals, setPendingProxyApprovals] = useState(0);
+  const [pendingBuddyRequests, setPendingBuddyRequests] = useState(0);
   const [visMap, setVisMap] = useState(null);
   const [activeTab, setActiveTab] = useState("attendance");
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -5957,6 +5980,36 @@ export default function MDOPortal({ onLogout }) {
   const [allDrawings, setAllDrawings] = useState([]);
   const [loadingDrawings, setLoadingDrawings] = useState(false);
   const [allSites, setAllSites] = useState([]);
+
+  useEffect(() => {
+    if (!user?.user_name) return undefined;
+    let cancelled = false;
+    const loadPendingActions = async () => {
+      const [proxyResult, buddyRequests] = await Promise.all([
+        supabase
+          .from("leaves")
+          .select("id")
+          .eq("proxy_user_name", user.user_name)
+          .is("proxy_approved", null),
+        api("/leaves/buddy-requests"),
+      ]);
+      if (cancelled) return;
+      if (proxyResult.error) {
+        console.error("Could not load pending proxy leave approvals:", proxyResult.error);
+      } else {
+        setPendingProxyApprovals(proxyResult.data?.length || 0);
+      }
+      if (Array.isArray(buddyRequests)) {
+        setPendingBuddyRequests(buddyRequests.length);
+      } else {
+        console.error("Could not load pending buddy requests: unexpected response");
+      }
+    };
+    loadPendingActions().catch((error) => {
+      if (!cancelled) console.error("Could not load pending leave actions:", error);
+    });
+    return () => { cancelled = true; };
+  }, [user?.user_name]);
 
   const toggleTheme = () => {
     const next = !isDark;
@@ -6211,7 +6264,22 @@ useEffect(() => {
 
   return (
     <div>
-      <Navbar onMenuToggle={() => setSidebarOpen((p) => !p)} menuOpen={sidebarOpen} onLogout={onLogout} />
+      <Navbar
+        onMenuToggle={() => setSidebarOpen((p) => !p)}
+        menuOpen={sidebarOpen}
+        onLogout={onLogout}
+        actionReminder={pendingProxyApprovals + pendingBuddyRequests > 0 ? {
+          count: pendingProxyApprovals + pendingBuddyRequests,
+          message: [
+            pendingProxyApprovals > 0 && `${pendingProxyApprovals} leave ${pendingProxyApprovals === 1 ? "approval" : "approvals"}`,
+            pendingBuddyRequests > 0 && `${pendingBuddyRequests} buddy ${pendingBuddyRequests === 1 ? "request" : "requests"}`,
+          ].filter(Boolean).join(" and ") + " need your attention.",
+          onAction: () => {
+            if (pendingProxyApprovals > 0) setActiveTab("proxy-request");
+            else navigate("/app?view=buddyrequests");
+          },
+        } : undefined}
+      />
 
       <div className="body">
         {sidebarOpen && window.innerWidth <= 768 && (

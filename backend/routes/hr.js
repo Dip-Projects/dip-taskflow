@@ -3,6 +3,7 @@ const multer = require('multer');
 const crypto = require('crypto');
 const supabase = require('../lib/supabaseClient');
 const { requireAuth, requireAdmin, requireAdminOrHr, isHrUser } = require('../middleware/auth');
+const { addDaysISO, intersectDateRange, subtractDateRange } = require('../lib/officeCalendarRanges');
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
@@ -1101,29 +1102,6 @@ async function fetchAttendanceRows({ from, to, dateEq } = {}) {
 }
 
 /** HR/admin: list attendance from existing public.attendance (Site clock-in data). */
-router.get('/attendance-groups', requireAdminOrHr, async (req, res) => {
-  try {
-    res.json({ groups: await readJson('hr/_meta/office_groups.json', {}) });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Saves one employee's timing group: girl, boy or blank
-router.put('/attendance-groups', requireAdminOrHr, async (req, res) => {
-  try {
-    const user = String(req.body.user_name || '').trim();
-    const group = ['girl', 'boy'].includes(req.body.group) ? req.body.group : '';
-    if (!user) return res.status(400).json({ error: 'user_name required' });
-    const groups = await readJson('hr/_meta/office_groups.json', {}, { strict: true });
-    groups[user] = group;
-    await writeJson('hr/_meta/office_groups.json', groups);
-    res.json({ groups });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 router.get('/attendance', requireAdminOrHr, async (req, res) => {
   try {
     const from = String(req.query.from || '').trim() || null;
@@ -1153,23 +1131,8 @@ router.get('/attendance', requireAdminOrHr, async (req, res) => {
       });
     }
 
-    // App clock-ins carry a photo or location; rows without either came from the eSSL machine
-    const appIds = new Set();
-    for (let page = 0; page < 30; page++) {
-      let aq = supabase.from('attendance').select('id')
-        .or('clock_in_image.not.is.null,clock_in_location.not.is.null');
-      if (date) aq = aq.eq('date', date);
-      if (from) aq = aq.gte('date', from);
-      if (to) aq = aq.lte('date', to);
-      const { data, error } = await aq.order('id').range(page * 1000, page * 1000 + 999);
-      if (error) throw error;
-      (data || []).forEach((a) => appIds.add(a.id));
-      if (!data || data.length < 1000) break;
-    }
-
     const attendance = rows.map((r) => ({
       id: r.id,
-      source: appIds.has(r.id) ? 'site' : 'office',
       date: r.date,
       user_name: r.user_name,
       name: nameByUser[r.user_name] || r.user_name || null,
@@ -2443,27 +2406,242 @@ router.delete('/insurances/:id', requireAdminOrHr, async (req, res) => {
 });
 
 // ----------------------------- Official office holidays (public.office_holidays) -----------------------------
-// Table (see sql/office_holidays_ranges.sql): id uuid, from_date date, to_date date, title text.
+// Table (see sql/office_holidays_ranges.sql): id, from_date, to_date, title, image_url.
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 // Table: id uuid, from_date date, to_date date, title text, created_at. One row per holiday range.
-const toHolidayDto = (r) => ({ id: r.id, from: r.from_date, to: r.to_date, name: r.title });
+const toHolidayDto = (r) => ({
+  id: r.id,
+  from: r.from_date,
+  to: r.to_date,
+  name: r.title,
+  image_url: r.image_url || null,
+});
+const toCalendarImageDto = (r) => ({
+  id: r.id,
+  from: r.from_date,
+  to: r.to_date,
+  image_url: r.image_url,
+});
+const normalizeHolidayImageUrl = (value) => {
+  if (value == null || value === '') return null;
+  const imageUrl = String(value).trim();
+  if (imageUrl.length > 2048) throw new RangeError('Holiday image URL is too long');
+  const parsed = new URL(imageUrl);
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new RangeError('Holiday image URL must use HTTP or HTTPS');
+  }
+  return imageUrl;
+};
+const isMissingCalendarImageSchema = (err) => /image_url|office_calendar_images/i.test(err?.message || '');
+const sendCalendarImageMigrationError = (res) => res.status(503).json({
+  error: 'Calendar images need a Supabase migration. Run backend/sql/add_office_holiday_image.sql, then retry.',
+});
 
-router.get('/office-holidays', requireAdminOrHr, async (_req, res) => {
+const rangeSegmentPayload = (table, row, segment) => ({
+  from_date: segment.from,
+  to_date: segment.to,
+  ...(table === 'office_holidays' ? { title: row.title } : {}),
+  image_url: row.image_url || null,
+  ...(row.created_at ? { created_at: row.created_at } : {}),
+});
+
+const insertRangeSegments = async (table, row, segments) => {
+  if (!segments.length) return;
+  const { error } = await supabase.from(table).insert(
+    segments.map((segment) => rangeSegmentPayload(table, row, segment)),
+  );
+  if (error) throw error;
+};
+
+const preserveRangeOutside = async (table, row, cutFrom, cutTo) => {
+  const remaining = subtractDateRange(row.from_date, row.to_date, cutFrom, cutTo);
+  if (!remaining.length) {
+    const { error } = await supabase.from(table).delete().eq('id', row.id);
+    if (error) throw error;
+    return;
+  }
+  const [first, ...rest] = remaining;
+  const { error } = await supabase.from(table).update({
+    from_date: first.from,
+    to_date: first.to,
+  }).eq('id', row.id);
+  if (error) throw error;
+  await insertRangeSegments(table, row, rest);
+};
+
+const clearHolidayImagesInRange = async (row, cutFrom, cutTo) => {
+  const overlap = intersectDateRange(row.from_date, row.to_date, cutFrom, cutTo);
+  if (!overlap) return;
+  const outside = subtractDateRange(row.from_date, row.to_date, overlap.from, overlap.to);
+  const { error } = await supabase.from('office_holidays').update({
+    from_date: overlap.from,
+    to_date: overlap.to,
+    image_url: null,
+  }).eq('id', row.id);
+  if (error) throw error;
+  await insertRangeSegments('office_holidays', row, outside);
+};
+
+const replaceCalendarImagesInRange = async (from, to, { excludeImageId, excludeHolidayId } = {}) => {
+  let imageQuery = supabase.from('office_calendar_images')
+    .select('id, from_date, to_date, image_url, created_at')
+    .lte('from_date', to)
+    .gte('to_date', from)
+    .limit(1000);
+  if (excludeImageId) imageQuery = imageQuery.neq('id', excludeImageId);
+  const { data: imageRows, error: imageError } = await imageQuery;
+  if (imageError) throw imageError;
+  for (const row of imageRows || []) {
+    await preserveRangeOutside('office_calendar_images', row, from, to);
+  }
+
+  let holidayQuery = supabase.from('office_holidays')
+    .select('id, from_date, to_date, title, image_url, created_at')
+    .not('image_url', 'is', null)
+    .lte('from_date', to)
+    .gte('to_date', from)
+    .limit(1000);
+  if (excludeHolidayId) holidayQuery = holidayQuery.neq('id', excludeHolidayId);
+  const { data: holidayRows, error: holidayError } = await holidayQuery;
+  if (holidayError) throw holidayError;
+  for (const row of holidayRows || []) {
+    await clearHolidayImagesInRange(row, from, to);
+  }
+};
+
+// Authenticated dashboards can read holiday/image markers; HR/admin-only routes still control edits.
+router.get('/office-holidays', async (_req, res) => {
   try {
     const { data, error } = await supabase
       .from('office_holidays')
-      .select('id, from_date, to_date, title')
+      .select('id, from_date, to_date, title, image_url')
       .order('from_date', { ascending: true })
       .limit(1000);
     if (error) throw error;
-    res.json({ holidays: (data || []).map(toHolidayDto) });
+    const { data: imageRows, error: imageError } = await supabase
+      .from('office_calendar_images')
+      .select('id, from_date, to_date, image_url')
+      .order('from_date', { ascending: true })
+      .limit(1000);
+    if (imageError) throw imageError;
+    res.json({
+      holidays: (data || []).map(toHolidayDto),
+      calendar_images: (imageRows || []).map(toCalendarImageDto),
+    });
   } catch (err) {
+    if (isMissingCalendarImageSchema(err)) return sendCalendarImageMigrationError(res);
     res.status(500).json({ error: err.message });
   }
 });
 
-// Body: { from, to, name }. "to" defaults to "from". Stores a single row for the whole range.
+router.post('/office-calendar-images', requireAdminOrHr, async (req, res) => {
+  try {
+    const from = String(req.body?.from || '').trim();
+    const to = String(req.body?.to || from).trim();
+    if (!ISO_DATE_RE.test(from) || !ISO_DATE_RE.test(to)) {
+      return res.status(400).json({ error: 'from and to must be YYYY-MM-DD' });
+    }
+    if (to < from) return res.status(400).json({ error: '"to" must be on or after "from"' });
+    let imageUrl;
+    try {
+      imageUrl = normalizeHolidayImageUrl(req.body?.image_url);
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+    if (!imageUrl) return res.status(400).json({ error: 'image_url required' });
+
+    const { data, error } = await supabase
+      .from('office_calendar_images')
+      .insert({ from_date: from, to_date: to, image_url: imageUrl })
+      .select('id, from_date, to_date, image_url')
+      .single();
+    if (error) throw error;
+    await replaceCalendarImagesInRange(from, to, { excludeImageId: data.id });
+    res.status(201).json({ image: toCalendarImageDto(data) });
+  } catch (err) {
+    if (isMissingCalendarImageSchema(err)) return sendCalendarImageMigrationError(res);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.patch('/office-calendar-images/:id', requireAdminOrHr, async (req, res) => {
+  try {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid id' });
+    const body = req.body || {};
+    const { data: current, error: readError } = await supabase
+      .from('office_calendar_images')
+      .select('id, from_date, to_date, image_url')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    if (readError) throw readError;
+    if (!current) return res.status(404).json({ error: 'Calendar image not found' });
+
+    const from = body.from !== undefined ? String(body.from).trim() : current.from_date;
+    const to = body.to !== undefined ? String(body.to).trim() : current.to_date;
+    if (!ISO_DATE_RE.test(from) || !ISO_DATE_RE.test(to)) {
+      return res.status(400).json({ error: 'from and to must be YYYY-MM-DD' });
+    }
+    if (to < from) return res.status(400).json({ error: '"to" must be on or after "from"' });
+    const updates = { from_date: from, to_date: to };
+    if (body.image_url !== undefined) {
+      try {
+        updates.image_url = normalizeHolidayImageUrl(body.image_url);
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
+      if (!updates.image_url) return res.status(400).json({ error: 'image_url required' });
+    }
+
+    const { data, error } = await supabase
+      .from('office_calendar_images')
+      .update(updates)
+      .eq('id', req.params.id)
+      .select('id, from_date, to_date, image_url')
+      .single();
+    if (error) throw error;
+    if (updates.image_url || current.image_url) {
+      await replaceCalendarImagesInRange(from, to, { excludeImageId: current.id });
+    }
+    res.json({ image: toCalendarImageDto(data) });
+  } catch (err) {
+    if (isMissingCalendarImageSchema(err)) return sendCalendarImageMigrationError(res);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/office-calendar-images/:id', requireAdminOrHr, async (req, res) => {
+  try {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid id' });
+    const date = String(req.query.date || '').trim();
+    if (date) {
+      if (!ISO_DATE_RE.test(date)) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+      const { data: current, error: readError } = await supabase
+        .from('office_calendar_images')
+        .select('id, from_date, to_date, image_url, created_at')
+        .eq('id', req.params.id)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (!current) return res.status(404).json({ error: 'Calendar image not found' });
+      if (date < current.from_date || date > current.to_date) {
+        return res.status(400).json({ error: 'date is outside the calendar image range' });
+      }
+      await preserveRangeOutside('office_calendar_images', current, date, date);
+      return res.json({ ok: true });
+    }
+    const { error } = await supabase
+      .from('office_calendar_images')
+      .delete()
+      .eq('id', req.params.id);
+    if (error) throw error;
+    res.json({ ok: true });
+  } catch (err) {
+    if (isMissingCalendarImageSchema(err)) return sendCalendarImageMigrationError(res);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Body: { from, to, name, image_url? }. "to" defaults to "from"; one row stores the full range.
 router.post('/office-holidays', requireAdminOrHr, async (req, res) => {
   try {
     const from = String(req.body?.from || req.body?.date || '').trim();
@@ -2474,15 +2652,25 @@ router.post('/office-holidays', requireAdminOrHr, async (req, res) => {
     }
     if (to < from) return res.status(400).json({ error: '"to" must be on or after "from"' });
     if (!name) return res.status(400).json({ error: 'name required' });
+    let imageUrl;
+    try {
+      imageUrl = normalizeHolidayImageUrl(req.body?.image_url);
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
 
     const { data, error } = await supabase
       .from('office_holidays')
-      .insert({ from_date: from, to_date: to, title: name })
-      .select('id, from_date, to_date, title')
+      .insert({ from_date: from, to_date: to, title: name, image_url: imageUrl })
+      .select('id, from_date, to_date, title, image_url')
       .single();
     if (error) throw error;
+    if (imageUrl) {
+      await replaceCalendarImagesInRange(from, to, { excludeHolidayId: data.id });
+    }
     res.status(201).json({ holiday: toHolidayDto(data) });
   } catch (err) {
+    if (isMissingCalendarImageSchema(err)) return sendCalendarImageMigrationError(res);
     res.status(500).json({ error: err.message });
   }
 });
@@ -2490,10 +2678,50 @@ router.post('/office-holidays', requireAdminOrHr, async (req, res) => {
 router.delete('/office-holidays/:id', requireAdminOrHr, async (req, res) => {
   try {
     if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid id' });
+    const date = String(req.query.date || '').trim();
+    if (date) {
+      if (!ISO_DATE_RE.test(date)) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+      const { data: current, error: readError } = await supabase
+        .from('office_holidays')
+        .select('id, from_date, to_date, title, image_url, created_at')
+        .eq('id', req.params.id)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (!current) return res.status(404).json({ error: 'Holiday not found' });
+      if (date < current.from_date || date > current.to_date) {
+        return res.status(400).json({ error: 'date is outside the holiday range' });
+      }
+      await preserveRangeOutside('office_holidays', current, date, date);
+      return res.json({ ok: true });
+    }
     const { error } = await supabase.from('office_holidays').delete().eq('id', req.params.id);
     if (error) throw error;
     res.json({ ok: true });
   } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/office-holidays/:id/image', requireAdminOrHr, async (req, res) => {
+  try {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid id' });
+    const date = String(req.query.date || '').trim();
+    if (!ISO_DATE_RE.test(date)) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    const { data: current, error: readError } = await supabase
+      .from('office_holidays')
+      .select('id, from_date, to_date, title, image_url, created_at')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    if (readError) throw readError;
+    if (!current) return res.status(404).json({ error: 'Holiday not found' });
+    if (date < current.from_date || date > current.to_date) {
+      return res.status(400).json({ error: 'date is outside the holiday range' });
+    }
+    if (!current.image_url) return res.json({ ok: true });
+    await clearHolidayImagesInRange(current, date, date);
+    res.json({ ok: true });
+  } catch (err) {
+    if (isMissingCalendarImageSchema(err)) return sendCalendarImageMigrationError(res);
     res.status(500).json({ error: err.message });
   }
 });
@@ -2505,7 +2733,7 @@ router.patch('/office-holidays/:id', requireAdminOrHr, async (req, res) => {
     const body = req.body || {};
     const { data: current, error: readErr } = await supabase
       .from('office_holidays')
-      .select('id, from_date, to_date, title')
+      .select('id, from_date, to_date, title, image_url')
       .eq('id', req.params.id)
       .maybeSingle();
     if (readErr) throw readErr;
@@ -2520,15 +2748,28 @@ router.patch('/office-holidays/:id', requireAdminOrHr, async (req, res) => {
     if (to < from) return res.status(400).json({ error: '"to" must be on or after "from"' });
     if (!name) return res.status(400).json({ error: 'name required' });
 
+    const updates = { from_date: from, to_date: to, title: name };
+    if (body.image_url !== undefined) {
+      try {
+        updates.image_url = normalizeHolidayImageUrl(body.image_url);
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
+    }
     const { data, error } = await supabase
       .from('office_holidays')
-      .update({ from_date: from, to_date: to, title: name })
+      .update(updates)
       .eq('id', req.params.id)
-      .select('id, from_date, to_date, title')
+      .select('id, from_date, to_date, title, image_url')
       .single();
     if (error) throw error;
+    const resultingImageUrl = updates.image_url !== undefined ? updates.image_url : current.image_url;
+    if (resultingImageUrl) {
+      await replaceCalendarImagesInRange(from, to, { excludeHolidayId: current.id });
+    }
     res.json({ holiday: toHolidayDto(data) });
   } catch (err) {
+    if (isMissingCalendarImageSchema(err)) return sendCalendarImageMigrationError(res);
     res.status(500).json({ error: err.message });
   }
 });

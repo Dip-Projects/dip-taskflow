@@ -7,7 +7,9 @@
 3. Paste and run: `backend/sql/full_new_supabase_setup.sql`  
    (If it times out, run sections 1→16 one file at a time in the same order listed inside that file.)
    For an existing database, run `backend/sql/add_after_every_n_months_deliverables.sql` after `add_weekly_interval_deliverables.sql`.
-4. **Storage**: create buckets the app uses (same names as old project), e.g. site files / attachments — check old project **Storage** and recreate empty buckets, then copy files (step C).
+4. For an existing database, also run `backend/sql/add_recurring_task_instance_work_timer.sql` to enable recurring Deliverable timers and admin-assigned completion timing.
+5. If the office-holiday table is not set up yet, run `backend/sql/add_office_holidays.sql` followed by `backend/sql/office_holidays_ranges.sql`. Run `backend/sql/add_office_holiday_image.sql` in Supabase SQL Editor to enable optional images on holidays and standalone calendar images that do not mark a holiday.
+6. **Storage**: create buckets the app uses (same names as old project), e.g. site files / attachments — check old project **Storage** and recreate empty buckets, then copy files (step C).
 
 ## B) Data transfer (rows)
 

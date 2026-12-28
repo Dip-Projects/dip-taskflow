@@ -114,7 +114,7 @@ function normalizeClientSites({ sites, site_name, head_id, coordinator_id, pc_id
   if (!normalized.length || normalized.some((site) => !site.site_name)) {
     fail('Please select the project / site');
   }
-  if (normalized.some((site) => !site.coordinator_id || !site.pc_id)) {
+  if (normalized.some((site) => !site.head_id || !site.pc_id)) {
     fail('Please select Head and PC for every site');
   }
   const siteKeys = normalized.map((site) => site.site_name.toLowerCase());

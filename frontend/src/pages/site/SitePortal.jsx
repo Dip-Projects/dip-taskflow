@@ -31,6 +31,7 @@ import {
   deriveLeaveStatus,
 } from "./leaveUtils.js";
 import { supabase, supabaseUrl, supabaseAnonKey, fromMaybe, tableExists } from '../../lib/supabase';
+import { leaveTaskWindowHasStarted } from '../../lib/leaveWindow';
 import { useAuth } from '../../auth/AuthContext';
 import {
   api,
@@ -775,8 +776,14 @@ function MyLeave({ user, onApply }) {
   const [leaves, setLeaves] = useState([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState(null);
+  const [leaveWindowNow, setLeaveWindowNow] = useState(() => new Date());
   const [cancellingId, setCancellingId] = useState(null);
   const [confirmLeave, setConfirmLeave] = useState(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setLeaveWindowNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -797,11 +804,9 @@ function MyLeave({ user, onApply }) {
 
   const canCancel = (l) => {
     const status = computeLeaveStatus(l);
-    const endDate = String(l?.to_date || '').slice(0, 10);
-    const today = new Date();
-    const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    const leaveHasEnded = /^\d{4}-\d{2}-\d{2}$/.test(endDate) && endDate < todayKey;
-    return status === 'pending' || (status === 'approved' && !leaveHasEnded);
+    return status === 'pending' || (
+      status === 'approved' && !leaveTaskWindowHasStarted(l, leaveWindowNow)
+    );
   };
 
   const requestCancel = (l, e) => {
@@ -811,6 +816,13 @@ function MyLeave({ user, onApply }) {
 
   const confirmCancel = async () => {
     if (!confirmLeave) return;
+    if (
+      computeLeaveStatus(confirmLeave) === 'approved'
+      && leaveTaskWindowHasStarted(confirmLeave, leaveWindowNow)
+    ) {
+      setConfirmLeave(null);
+      return;
+    }
     setCancellingId(confirmLeave.id);
     let error = null;
     try {
@@ -839,6 +851,9 @@ function MyLeave({ user, onApply }) {
     const s = computeLeaveStatus(l);
     if (counts[s] !== undefined) counts[s]++;
   });
+  const confirmLeaveWindowStarted = !!confirmLeave
+    && computeLeaveStatus(confirmLeave) === 'approved'
+    && leaveTaskWindowHasStarted(confirmLeave, leaveWindowNow);
 
   // Days between two date strings
   const dayCount = (from, to, isHalfDay = false) => {
@@ -1129,7 +1144,9 @@ function MyLeave({ user, onApply }) {
               <strong>{confirmLeave.leave_type}</strong> ·{" "}
               {fmtD(confirmLeave.from_date)} → {fmtD(confirmLeave.to_date)}
               <br />
-              This action cannot be undone.
+              {confirmLeaveWindowStarted
+                ? "The approved leave window has started, so it can no longer be cancelled."
+                : "This action cannot be undone."}
             </div>
 
             <div style={{ display: "flex", gap: 10 }}>
@@ -1141,7 +1158,7 @@ function MyLeave({ user, onApply }) {
               >
                 Keep It
               </button>
-              <button
+              {!confirmLeaveWindowStarted && <button
                 className="btn"
                 style={{
                   flex: 1,
@@ -1154,7 +1171,7 @@ function MyLeave({ user, onApply }) {
                 disabled={!!cancellingId}
               >
                 {cancellingId ? "Cancelling…" : "Yes, Cancel"}
-              </button>
+              </button>}
             </div>
           </div>
         </div>
@@ -1676,7 +1693,7 @@ const submit = async () => {
                   ? "the Co-ordinator and Head of this site."
                   : "the Head of this site.")}
               {chain?.requiresLevel
-                ? " Both must approve before leave is granted. If either rejects, the request is rejected."
+                ? " They need to approve the leave."
                 : " Only the Head needs to approve."}
             </>
           )}
@@ -3391,6 +3408,11 @@ useEffect(() => {
           menuOpen={sidebarOpen}
           onLogout={handleLogout}
           showQrScanner
+          actionReminder={approvalsPendingCount > 0 ? {
+            count: approvalsPendingCount,
+            message: `You have ${approvalsPendingCount} pending leave ${approvalsPendingCount === 1 ? "approval" : "approvals"} requiring your action.`,
+            onAction: () => nav("leave-approvals"),
+          } : undefined}
         />
 
         <div className="body">

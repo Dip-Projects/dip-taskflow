@@ -347,3 +347,74 @@
           .navbar-ham { display: flex !important; }
           .app-navbar.client-navbar .navbar-ham { display: none !important; }
         }
+
+        .action-reminder-backdrop {
+          position: fixed;
+          inset: 0;
+          z-index: 10000;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 16px;
+          background: rgba(15, 13, 10, .62);
+          backdrop-filter: blur(4px);
+        }
+        .action-reminder-modal {
+          width: min(100%, 420px);
+          padding: 28px;
+          border: 1px solid #e8e2d8;
+          border-radius: 16px;
+          background: #fffefb;
+          color: #0f0d0a;
+          box-shadow: 0 20px 60px rgba(0, 0, 0, .24);
+          text-align: center;
+          animation: nbSlideUp .2s ease;
+        }
+        .action-reminder-icon {
+          display: flex;
+          width: 48px;
+          height: 48px;
+          align-items: center;
+          justify-content: center;
+          margin: 0 auto 14px;
+          border-radius: 50%;
+          background: #fffbeb;
+          color: #b45309;
+        }
+        .action-reminder-modal h2 {
+          margin: 0 0 8px;
+          font: 700 18px 'DM Sans', sans-serif;
+        }
+        .action-reminder-modal p {
+          margin: 0;
+          color: #57534e;
+          font: 14px/1.6 'DM Sans', sans-serif;
+        }
+        .action-reminder-actions {
+          display: flex;
+          justify-content: center;
+          gap: 10px;
+          margin-top: 22px;
+        }
+        .action-reminder-actions button {
+          min-height: 42px;
+          flex: 1;
+          padding: 9px 14px;
+          border-radius: 8px;
+          font: 700 13px 'DM Sans', sans-serif;
+          cursor: pointer;
+        }
+        .action-reminder-later {
+          border: 1px solid #d4ccc0;
+          background: #fff;
+          color: #4a4540;
+        }
+        .action-reminder-confirm {
+          border: 1px solid #b45309;
+          background: #b45309;
+          color: #fff;
+        }
+        @media (max-width: 440px) {
+          .action-reminder-modal { padding: 24px 18px; }
+          .action-reminder-actions { flex-direction: column-reverse; }
+        }

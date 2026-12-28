@@ -48,6 +48,26 @@ test('overdue extension becomes the latest employee deadline', () => {
   assert.equal(employeeDueDate(task).toISOString(), '2026-12-10T08:00:00.000Z');
 });
 
+test('deliverable start deadline uses the employee-entered duration', () => {
+  const task = {
+    accepted_at: '2026-12-09T04:00:00.000Z',
+    hours_to_complete: 8,
+    original_hours_to_complete: 8,
+    work_due_at: '2026-12-09T05:30:00.000Z',
+    task_events: [
+      {
+        at: '2026-12-09T04:00:00.000Z',
+        action: 'start_task',
+        hours: 1.5,
+        work_duration_minutes: 90,
+        work_due_at: '2026-12-09T05:30:00.000Z',
+      },
+    ],
+  };
+
+  assert.equal(employeeWorkDueDate(task).toISOString(), '2026-12-09T05:30:00.000Z');
+});
+
 test('resume preserves overdue accumulated before hold and excludes hold time', () => {
   const task = {
     accepted_at: '2026-12-09T04:00:00.000Z',

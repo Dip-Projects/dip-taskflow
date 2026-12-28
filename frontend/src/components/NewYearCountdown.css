@@ -1,0 +1,423 @@
+.ny-countdown-wrap {
+  position: absolute;
+  left: 42%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ny-fuse-canvas {
+  position: absolute;
+  inset: -18px -28px;
+  width: calc(100% + 56px);
+  height: calc(100% + 36px);
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* ── Inward fire-sparkle progress bars (left & right) ── */
+.ny-fuse-track {
+  position: relative;
+  width: 68px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: visible;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.ny-fuse-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: calc(var(--ny-progress, 0) * 100%);
+  min-width: 4px;
+  border-radius: 999px;
+  transition: width 0.6s linear;
+}
+
+.ny-fuse-track--left .ny-fuse-fill {
+  left: 0;
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.18) 0%, rgba(245, 158, 11, 0.65) 60%, rgba(253, 224, 71, 0.8) 100%);
+  box-shadow: 0 0 5px rgba(250, 204, 21, 0.35);
+}
+
+.ny-fuse-track--right .ny-fuse-fill {
+  right: 0;
+  background: linear-gradient(270deg, rgba(245, 158, 11, 0.18) 0%, rgba(245, 158, 11, 0.65) 60%, rgba(253, 224, 71, 0.8) 100%);
+  box-shadow: 0 0 5px rgba(250, 204, 21, 0.35);
+}
+
+/* ── Flip-clock tiles ── */
+.ny-flip-group {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.ny-flip-unit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.ny-flip-label {
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(254, 240, 138, 0.9);
+  line-height: 1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+.ny-flip-card {
+  position: relative;
+  min-width: 34px;
+  height: 36px;
+  padding: 0 5px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(180deg, #0d1526 0%, #090f1c 49%, #111b2e 51%, #0a101d 100%);
+  border: 1px solid rgba(250, 204, 21, 0.28);
+  box-shadow:
+    0 3px 8px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+/* Center horizontal flip split line */
+.ny-flip-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: rgba(0, 0, 0, 0.72);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08);
+  z-index: 2;
+}
+
+.ny-flip-digits {
+  position: relative;
+  z-index: 1;
+  font-family: 'Arial Narrow', 'Roboto Condensed', 'DM Sans', sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 23px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 48%, #cbd5e1 52%, #ffffff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7));
+}
+
+@media (max-width: 1360px) {
+  .ny-fuse-track {
+    width: 38px;
+  }
+}
+
+@media (max-width: 1220px) {
+  .ny-countdown-wrap {
+    display: none;
+  }
+}
+
+/* ── Jan 1: Happy New Year 2027 celebration banner & big firework blasts ── */
+.ny-celebrate-wrap {
+  position: absolute;
+  left: 44%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 24px;
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.ny-celebrate-canvas {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  width: 100vw;
+  height: 150px;
+  pointer-events: none;
+  z-index: 9992;
+  display: block;
+}
+
+.ny-celebrate-text {
+  position: relative;
+  z-index: 2;
+  font-family: 'Great Vibes', 'Georgia', cursive;
+  font-size: 2rem;
+  font-weight: 400;
+  line-height: 1;
+  color: #fef9c3;
+  text-shadow:
+    0 0 12px rgba(250, 204, 21, 0.72),
+    0 2px 6px rgba(0, 0, 0, 0.55);
+  animation: ny-celebrate-pop 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ny-celebrate-year {
+  position: relative;
+  z-index: 2;
+  font-family: 'DM Sans', 'Arial Narrow', sans-serif;
+  font-size: 1.55rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  background: linear-gradient(180deg, #fffbeb 0%, #fde047 45%, #f59e0b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 10px rgba(250, 204, 21, 0.65)) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.55));
+  animation: ny-celebrate-pop 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+
+@keyframes ny-celebrate-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (max-width: 1180px) {
+  .ny-celebrate-wrap {
+    display: none;
+  }
+}
+
+/* ── Jan 1: "Sent for verification" firecracker celebration popup ── */
+.ny-verify-popup {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  animation: ny-verify-fade-in 0.3s ease-out both;
+}
+
+.ny-verify-popup.is-out {
+  animation: ny-verify-fade-out 0.42s ease-in both;
+}
+
+.ny-verify-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+}
+
+.ny-verify-card {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 46px 76px 50px;
+  text-align: center;
+  border-radius: 30px;
+  max-width: min(90vw, 720px);
+  background:
+    radial-gradient(120% 120% at 50% 0%, rgba(18, 30, 58, 0.98) 0%, rgba(8, 14, 26, 0.98) 100%);
+  border: 2px solid rgba(250, 204, 21, 0.55);
+  box-shadow:
+    0 26px 70px rgba(0, 0, 0, 0.62),
+    0 0 48px rgba(250, 204, 21, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  animation: ny-verify-pop 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ny-verify-badge {
+  width: 84px;
+  height: 84px;
+  margin-bottom: 10px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 46px;
+  font-weight: 900;
+  color: #052e16;
+  background: radial-gradient(circle at 35% 28%, #d1fae5 0%, #34d399 55%, #16a34a 100%);
+  box-shadow: 0 0 30px rgba(52, 211, 153, 0.7), inset 0 -3px 8px rgba(0, 0, 0, 0.18);
+  animation: ny-verify-badge-pop 0.6s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+
+.ny-verify-title {
+  margin: 0;
+  font-family: 'DM Sans', 'Arial Narrow', sans-serif;
+  font-size: 2.6rem;
+  font-weight: 900;
+  letter-spacing: 0.01em;
+  background: linear-gradient(180deg, #fffbeb 0%, #fde047 48%, #f59e0b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 14px rgba(250, 204, 21, 0.6)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.5));
+}
+
+.ny-verify-sub {
+  margin: 4px 0 0;
+  font-size: 1.4rem;
+  font-weight: 700;
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+.ny-verify-wish {
+  margin: 16px 0 0;
+  font-size: 1.3rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #fde68a;
+  text-shadow: 0 0 14px rgba(250, 204, 21, 0.5);
+}
+
+.ny-verify-note {
+  margin: 3px 0 0;
+  font-size: 1.02rem;
+  font-weight: 600;
+  color: rgba(226, 232, 240, 0.85);
+}
+
+.ny-verify-spark {
+  position: absolute;
+  z-index: 3;
+  font-size: 26px;
+  color: #fde047;
+  text-shadow: 0 0 10px rgba(250, 204, 21, 0.9);
+  animation: ny-verify-sparkle 1.4s ease-in-out infinite;
+}
+
+.ny-verify-spark--one { top: -18px; left: 30px; animation-delay: 0s; }
+.ny-verify-spark--two { top: -24px; right: 40px; animation-delay: 0.35s; }
+.ny-verify-spark--three { bottom: -16px; right: 60px; animation-delay: 0.7s; }
+
+@keyframes ny-verify-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes ny-verify-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes ny-verify-pop {
+  0% { opacity: 0; transform: scale(0.7) translateY(14px); }
+  65% { opacity: 1; transform: scale(1.05) translateY(0); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes ny-verify-badge-pop {
+  0% { opacity: 0; transform: scale(0.4) rotate(-25deg); }
+  70% { opacity: 1; transform: scale(1.14) rotate(6deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+
+@keyframes ny-verify-sparkle {
+  0%, 100% { opacity: 0.3; transform: scale(0.7); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ny-verify-card,
+  .ny-verify-badge,
+  .ny-verify-spark {
+    animation: none !important;
+  }
+}
+
+/* Orange action buttons become dark blue from Dec 28 through Dec 31. */
+html.ny-period :is(
+  .primary-btn,
+  .btn-primary,
+  .btn-orange,
+  .lp-btn-primary,
+  .mr-add-btn,
+  .mr-btn-go:not(:disabled),
+  .qr-btn-primary,
+  .wpr-fab,
+  .wpr-mark-save,
+  .wpr-mark-text button,
+  .wpr-xl-tab.active,
+  .wpr-xl-sheet-tab.active,
+  .wpr-touch-toggle.on,
+  .wpr-rc-btn.hide-active,
+  .wpr-acc.open .wpr-acc-ico,
+  .logout-btn-confirm,
+  .freq-btn.selected,
+  .day-check:has(input:checked),
+  .drpt-mode-btn.active,
+  .tf-dash-send,
+  .tf-dash-cta-btn,
+  .rtype-btn.morning.act,
+  .rtype-btn.evening.act,
+  .smt-day.act,
+  .smt-tab.act,
+  #view-verifications .action-start
+) {
+  background: linear-gradient(135deg, #061329 0%, #0b2249 55%, #12356e 100%) !important;
+  border-color: #0b2249 !important;
+  color: #fff !important;
+  box-shadow: 0 3px 12px rgba(6, 19, 41, 0.32);
+}
+
+html.ny-period :is(
+  .wpr-xl-tab:not(.active),
+  .wpr-xl-sheet-tab:not(.active),
+  .wpr-touch-toggle:not(.on),
+  .dpr-mode-tab,
+  .logout-btn-cancel
+) {
+  border-color: #0b2249 !important;
+  color: #0b2249 !important;
+}
+
+html.ny-period .freq-btn.selected strong,
+html.ny-period .freq-btn.selected small,
+html.ny-period .smt-day.act .smt-day-name,
+html.ny-period .smt-day.act .smt-day-count {
+  color: #fff !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ny-fuse-spark,
+  .ny-fuse-spark::before,
+  .ny-fuse-spark::after {
+    animation: none !important;
+  }
+}

@@ -6,7 +6,7 @@ export function isChristmasSeason(date = new Date()) {
     && date.getFullYear() === 2026
     && date.getMonth() === 11
     && date.getDate() >= 19
-    && date.getDate() <= 27;
+    && date.getDate() <= 25;
 }
 
 export function showChristmasVerifiedCelebration() {

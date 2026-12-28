@@ -1,10 +1,9 @@
 const express = require('express');
 const supabase = require('../lib/supabaseClient');
 const { requireAuth, requireAdmin, requireAdminOrMis } = require('../middleware/auth');
-const { getBudgetPreparationCompletionDate } = require('../lib/budgetPreparationSchedule');
 const {
-  getAfterCompletionMonthInterval,
-  getAfterCompletionOccurrences,
+  getAfterNMonthsInterval,
+  getAfterNMonthsOccurrences,
   getMonthlyOccurrencesInRange,
   getProjectStartWindowOccurrence,
   getDayInterval,
@@ -198,18 +197,12 @@ function shouldFireOn(task, date) {
   return false;
 }
 
-async function fireDatesInRange(task, fromYmd, toYmd, scheduleCache = new Map()) {
+function fireDatesInRange(task, fromYmd, toYmd) {
   if (task.frequency === 'After every N months') {
-    if (!getAfterCompletionMonthInterval(task.frequency_days)) {
+    if (!getAfterNMonthsInterval(task.frequency_days)) {
       throw new Error(`Recurring task ${task.id} needs a valid month interval`);
     }
-    const completionDate = await getBudgetPreparationCompletionDate(
-      task.project_id,
-      task.assigned_to,
-      scheduleCache
-    );
-    if (!completionDate) return [];
-    return getAfterCompletionOccurrences(task, completionDate, fromYmd, toYmd);
+    return getAfterNMonthsOccurrences(task, fromYmd, toYmd);
   }
 
   if (task.frequency === 'Weekly' && parseWeeklyDayFrequency(task.frequency_days)) {
@@ -370,10 +363,9 @@ router.get('/', async (req, res) => {
         .eq('is_active', true);
       if (rtErr) throw rtErr;
 
-      const scheduleCache = new Map();
       for (const rt of recurring || []) {
         if (!empIds.has(rt.assigned_to)) continue;
-        const dates = await fireDatesInRange(rt, rangeFrom, rangeTo, scheduleCache);
+        const dates = fireDatesInRange(rt, rangeFrom, rangeTo);
         const insts = await ensureInstances(rt.id, dates);
         insts.forEach((inst) => {
           recurringInstances.push({ ...inst, assigned_to: rt.assigned_to });

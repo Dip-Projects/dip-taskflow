@@ -1,0 +1,173 @@
+/* ── Dec 28 / New Year Theme: Dark blue topbar & table headers with realistic slow-bursting yellow/golden fireworks ── */
+
+.dec28-theme .topbar,
+.dec28-theme .app-navbar {
+  background: linear-gradient(135deg, #061329 0%, #0b2249 52%, #071734 100%) !important;
+  border-bottom: 1px solid rgba(250, 204, 21, 0.35) !important;
+  box-shadow: 0 4px 18px rgba(6, 19, 41, 0.45) !important;
+  overflow: hidden;
+}
+
+.dec28-theme .topbar-ny-banner {
+  display: none !important;
+}
+
+.dec28-theme .topbar > #menuToggle,
+.dec28-theme .topbar > .topbar-brand,
+.dec28-theme .topbar > .topbar-user,
+.dec28-theme .app-navbar > .navbar-left,
+.dec28-theme .app-navbar > .navbar-center,
+.dec28-theme .app-navbar > .navbar-right {
+  position: relative;
+  z-index: 2;
+}
+
+.dec28-theme .topbar .topbar-name,
+.dec28-theme .topbar .topbar-user-namerow strong,
+.dec28-theme .topbar .topbar-tagline,
+.dec28-theme .topbar .topbar-chip-label,
+.dec28-theme .app-navbar .navbar-title,
+.dec28-theme .app-navbar .navbar-user-name {
+  color: #ffffff !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.dec28-theme .app-navbar .navbar-tagline {
+  color: #fde047 !important;
+}
+
+.dec28-theme .topbar .topbar-chip,
+.dec28-theme .topbar .logout-btn,
+.dec28-theme .app-navbar .navbar-logout,
+.dec28-theme .app-navbar .navbar-portal-btn {
+  background: rgba(10, 28, 62, 0.65) !important;
+  border-color: rgba(250, 204, 21, 0.42) !important;
+  color: #fef9c3 !important;
+  backdrop-filter: blur(4px);
+}
+
+.dec28-theme .topbar .topbar-chip:hover,
+.dec28-theme .topbar .logout-btn:hover,
+.dec28-theme .app-navbar .navbar-logout:hover,
+.dec28-theme .app-navbar .navbar-portal-btn:hover {
+  background: rgba(17, 45, 96, 0.85) !important;
+  border-color: rgba(253, 224, 71, 0.72) !important;
+}
+
+.dec28-theme .topbar .topbar-chip .topbar-chip-icon {
+  color: #fde047 !important;
+  stroke: #fde047 !important;
+}
+
+/* ── Topbar realistic canvas fireworks layer ── */
+.dec28-topbar-fireworks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  display: block;
+}
+
+/* ── All table headers: dark blue bg + realistic slow-bursting yellow/golden fireworks (excludes FMS) ── */
+.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table) thead th {
+  position: relative;
+  overflow: hidden;
+  color: #ffffff !important;
+  background: linear-gradient(180deg, #061329 0%, #0c234a 100%) !important;
+  border-bottom: 1px solid rgba(250, 204, 21, 0.38) !important;
+}
+
+.dec28-theme #thTable thead th,
+.dec28-theme #appScreen .tf-hist-table:not(.fms-table):not(#view-fms table) thead th,
+.dec28-theme #appScreen .data-table:not(.fms-table):not(#view-fms table) thead th,
+.dec28-theme .data-table:not(.fms-table):not(#view-fms table) thead th {
+  position: sticky;
+  top: 0;
+}
+
+.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table) thead th::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  width: 38px;
+  height: 38px;
+  transform: translateY(-50%) scale(0.2);
+  pointer-events: none;
+  opacity: 0;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: contain;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Cdefs%3E%3CradialGradient id='g' cx='50%25' cy='50%25' r='50%25'%3E%3Cstop offset='0%25' stop-color='%23fffbeb' stop-opacity='0.95'/%3E%3Cstop offset='35%25' stop-color='%23fde047' stop-opacity='0.55'/%3E%3Cstop offset='100%25' stop-color='%23f59e0b' stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='40' cy='40' r='16' fill='url(%23g)'/%3E%3Cg stroke='%23fef08a' stroke-width='1.1' stroke-linecap='round' opacity='0.9'%3E%3Cline x1='40' y1='40' x2='40' y2='10'/%3E%3Cline x1='40' y1='40' x2='40' y2='70'/%3E%3Cline x1='40' y1='40' x2='10' y2='40'/%3E%3Cline x1='40' y1='40' x2='70' y2='40'/%3E%3Cline x1='40' y1='40' x2='19' y2='19'/%3E%3Cline x1='40' y1='40' x2='61' y2='61'/%3E%3Cline x1='40' y1='40' x2='61' y2='19'/%3E%3Cline x1='40' y1='40' x2='19' y2='61'/%3E%3C/g%3E%3Cg stroke='%23f59e0b' stroke-width='0.9' stroke-linecap='round' opacity='0.85'%3E%3Cline x1='40' y1='40' x2='28' y2='13'/%3E%3Cline x1='40' y1='40' x2='52' y2='13'/%3E%3Cline x1='40' y1='40' x2='67' y2='28'/%3E%3Cline x1='40' y1='40' x2='67' y2='52'/%3E%3Cline x1='40' y1='40' x2='52' y2='67'/%3E%3Cline x1='40' y1='40' x2='28' y2='67'/%3E%3Cline x1='40' y1='40' x2='13' y2='52'/%3E%3Cline x1='40' y1='40' x2='13' y2='28'/%3E%3C/g%3E%3Cg fill='%23fde047'%3E%3Ccircle cx='40' cy='8' r='1.3'/%3E%3Ccircle cx='40' cy='72' r='1.3'/%3E%3Ccircle cx='8' cy='40' r='1.3'/%3E%3Ccircle cx='72' cy='40' r='1.3'/%3E%3Ccircle cx='17' cy='17' r='1.1'/%3E%3Ccircle cx='63' cy='17' r='1.1'/%3E%3Ccircle cx='17' cy='63' r='1.1'/%3E%3Ccircle cx='63' cy='63' r='1.1'/%3E%3Ccircle cx='28' cy='11' r='1'/%3E%3Ccircle cx='52' cy='11' r='1'/%3E%3Ccircle cx='69' cy='28' r='1'/%3E%3Ccircle cx='69' cy='52' r='1'/%3E%3Ccircle cx='52' cy='69' r='1'/%3E%3Ccircle cx='28' cy='69' r='1'/%3E%3Ccircle cx='11' cy='52' r='1'/%3E%3Ccircle cx='11' cy='28' r='1'/%3E%3C/g%3E%3C/svg%3E");
+  animation: dec28-th-burst 6.4s cubic-bezier(0.16, 0.84, 0.36, 1) infinite;
+}
+
+.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table) thead th:nth-child(2n)::after {
+  animation-delay: -2.2s;
+  animation-duration: 7.0s;
+}
+
+.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table) thead th:nth-child(3n)::after {
+  animation-delay: -4.4s;
+  animation-duration: 7.6s;
+}
+
+@keyframes dec28-th-burst {
+  0% {
+    opacity: 0;
+    transform: translateY(-50%) scale(0.15) rotate(0deg);
+  }
+  18% {
+    opacity: 0.42;
+    transform: translateY(-50%) scale(0.85) rotate(6deg);
+  }
+  58% {
+    opacity: 0.34;
+    transform: translateY(-50%) scale(1.08) rotate(14deg);
+  }
+  88% {
+    opacity: 0.08;
+    transform: translateY(-50%) scale(1.16) rotate(20deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-50%) scale(1.2) rotate(24deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table) thead th::after {
+    animation: none !important;
+    opacity: 0.65 !important;
+    transform: translateY(-50%) scale(0.9) !important;
+  }
+}
+
+/* ══ New Year corner decorations ══
+   Calendar fireworks & Task Activity bottom-right vine are handled strictly on
+   Jan 1 by NewYearRibbonFall.jsx / NewYearRibbonFall.css. */
+
+/* Leaf garland draped across the top-right of the Rating Report section (Jan 1 only) */
+html.ny-jan1-day .dec28-theme #view-rating-report {
+  position: relative;
+  overflow: visible;
+}
+
+html.ny-jan1-day .dec28-theme #view-rating-report::before {
+  content: "";
+  position: absolute;
+  top: -8px;
+  right: 10px;
+  width: min(640px, 62%);
+  height: 104px;
+  background-image: var(--ny-vine-url);
+  background-repeat: no-repeat;
+  background-position: right center;
+  background-size: 100% auto;
+  mix-blend-mode: multiply;
+  opacity: 0.95;
+  pointer-events: none;
+  z-index: 3;
+}

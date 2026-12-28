@@ -9,6 +9,7 @@ import {
   loadActiveDeliverableSiteGroups,
   matchesDeliverableSite,
 } from './siteDeliverableSiteGroups';
+import { dedupeDrawings } from './drawingDedupe';
 import './AdminSiteDeliverables.css';
 
 const REPORTS = {
@@ -1399,14 +1400,14 @@ export function AdminSiteDrawings() {
     api('/drawings')
       .then((rows) => {
         if (cancelled) return;
-        const siteDrawings = (Array.isArray(rows) ? rows : [])
+        const siteDrawings = dedupeDrawings((Array.isArray(rows) ? rows : [])
           .filter((drawing) => matchesDeliverableSite(drawing.project?.name, selectedSite))
           .sort((a, b) => {
             const dateA = reportDateToISO(a.drawing_date || a.created_at) || '';
             const dateB = reportDateToISO(b.drawing_date || b.created_at) || '';
             return dateB.localeCompare(dateA) ||
               (new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
-          });
+          }), drawingAttachments);
         setDrawings(siteDrawings);
       })
       .catch((queryError) => {
@@ -1437,15 +1438,27 @@ export function AdminSiteDrawings() {
 
   const bounds = dateBounds(appliedFilters);
   const filteredDrawings = drawings.filter((drawing) => {
-    if (appliedFilters.category && drawing.category !== appliedFilters.category) return false;
+    if (
+      appliedFilters.category
+      && String(drawing.category || '').trim() !== appliedFilters.category
+    ) return false;
     const drawingDate = reportDateToISO(drawing.drawing_date || drawing.created_at);
     if (bounds.from && (!drawingDate || drawingDate < bounds.from)) return false;
     if (bounds.to && (!drawingDate || drawingDate > bounds.to)) return false;
     return true;
   });
   const visibleDrawings = filteredDrawings.slice(0, visibleCount);
-  const categories = [...new Set(drawings.map((drawing) => String(drawing.category || '').trim()).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b));
+  const categoryCounts = drawings.reduce((counts, drawing) => {
+    const category = String(drawing.category || '').trim();
+    if (category) counts.set(category, (counts.get(category) || 0) + 1);
+    return counts;
+  }, new Map());
+  const categories = [...categoryCounts.keys()].sort((a, b) => a.localeCompare(b));
+  const selectCategory = (category) => {
+    setFilters((current) => ({ ...current, category }));
+    setFilterError('');
+    setVisibleCount(10);
+  };
   const monthChoices = monthOptions();
   const getDetails = (drawing) => [
     drawing.sub_cat_1,
@@ -1523,7 +1536,32 @@ export function AdminSiteDrawings() {
           </div>
         </div>
 
-        <div className="asd-table-wrap">
+        <div className="asd-drawing-category-tabs" role="tablist" aria-label="Filter drawings by category">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!filters.category}
+            className={!filters.category ? 'active' : ''}
+            onClick={() => selectCategory('')}
+          >
+            All drawings <span className="asd-drawing-category-count">{drawings.length}</span>
+          </button>
+          {categories.map((category) => (
+            <button
+              key={category}
+              type="button"
+              role="tab"
+              aria-selected={filters.category === category}
+              className={filters.category === category ? 'active' : ''}
+              onClick={() => selectCategory(category)}
+            >
+              {category}
+              <span className="asd-drawing-category-count">{categoryCounts.get(category)}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="asd-table-wrap asd-drawings-table-wrap">
           <table className="asd-table">
             <thead>
               <tr>

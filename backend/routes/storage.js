@@ -374,7 +374,7 @@ router.post('/signed-upload', requireAuth, requireProtectedStoragePath, async (r
 
     const { data, error } = await supabase.storage
       .from(bucket)
-      .createSignedUploadUrl(path, { upsert: true });
+      .createSignedUploadUrl(path, { upsert: true, expiresIn: 3600 });
 
     if (error) {
       console.error('signed-upload error:', error.message);

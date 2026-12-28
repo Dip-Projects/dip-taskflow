@@ -1,8 +1,15 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { postLoginPath } from './lib/api';
+import { startNewYearButtonTheme } from './lib/newYearButtons';
 import Login from './pages/Login';
+import './components/NewYearCountdown.css';
+
+function NewYearButtonTheme() {
+  useEffect(() => startNewYearButtonTheme(), []);
+  return null;
+}
 
 // After a deploy the old index.html still points at chunk names that no longer
 // exist, so the first navigation 404s and the screen stays blank. Reload once
@@ -76,6 +83,7 @@ function RouteFallback() {
 export default function App() {
   return (
     <AuthProvider>
+      <NewYearButtonTheme />
       <BrowserRouter>
         <Suspense fallback={<RouteFallback />}>
           <Routes>

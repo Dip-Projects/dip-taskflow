@@ -106,6 +106,32 @@ export default function TaskflowDom() {
       {/* APP SHELL */}
       <section id="appScreen" className="screen app-screen">
         <header className="topbar">
+          {/* ── Happy New Year 2027 banner with firecracker sparks ── */}
+          <div className="topbar-ny-banner" aria-hidden="true">
+            {/* Far-left burst cluster */}
+            <span className="topbar-ny-fw topbar-ny-fw--a1">✸</span>
+            <span className="topbar-ny-fw topbar-ny-fw--a2">✦</span>
+            <span className="topbar-ny-fw topbar-ny-fw--a3">★</span>
+            {/* Mid-left cluster */}
+            <span className="topbar-ny-fw topbar-ny-fw--b1">✦</span>
+            <span className="topbar-ny-fw topbar-ny-fw--b2">✸</span>
+            {/* Text */}
+            <span className="topbar-ny-text">
+              <span className="topbar-ny-spark topbar-ny-spark--l1">✦</span>
+              <span className="topbar-ny-spark topbar-ny-spark--l2">✸</span>
+              <span className="topbar-ny-happy">Happy New</span>
+              <span className="topbar-ny-year">&nbsp;2027</span>
+              <span className="topbar-ny-spark topbar-ny-spark--r1">✸</span>
+              <span className="topbar-ny-spark topbar-ny-spark--r2">✦</span>
+            </span>
+            {/* Mid-right cluster */}
+            <span className="topbar-ny-fw topbar-ny-fw--c1">✦</span>
+            <span className="topbar-ny-fw topbar-ny-fw--c2">★</span>
+            {/* Far-right burst cluster */}
+            <span className="topbar-ny-fw topbar-ny-fw--d1">✸</span>
+            <span className="topbar-ny-fw topbar-ny-fw--d2">✦</span>
+            <span className="topbar-ny-fw topbar-ny-fw--d3">★</span>
+          </div>
           <button id="menuToggle" className="icon-btn" aria-label="Toggle menu">☰</button>
           <div className="topbar-brand">
             <img src="https://drive.google.com/thumbnail?id=10FeV3emPMe-VCvGni66b2DOzNIPM3mGp&sz=w40"
@@ -967,7 +993,7 @@ export default function TaskflowDom() {
 
               <div id="myRecurringTabPanel" hidden={true}>
                 <p className="view-sub" style={{ marginTop: 0, marginBottom: 12 }}>
-                  Your assigned recurring tasks — mark <strong>Done</strong> or <strong>Not Applicable</strong> for each due date.
+                  Your assigned recurring tasks — start Deliverable tasks with an Hours or Minutes timer. Other task types may have an admin-assigned expected time; completed tasks show overdue status against their scheduled due date. Mark each due date <strong>Done</strong> or <strong>Not Applicable</strong>.
                 </p>
                 <div className="filter-panel" id="myRecurringFilterPanel">
                   <div className="filter-row">
@@ -2061,11 +2087,22 @@ export default function TaskflowDom() {
                 </div>
               </div>
               <div id="adminRecurringWrap" hidden={true}>
+                <div className="recurring-bulk-actions">
+                  <label className="recurring-bulk-select" htmlFor="selectVisibleRecurringTasks">
+                    <input type="checkbox" id="selectVisibleRecurringTasks" />
+                    Select visible tasks
+                  </label>
+                  <span id="recurringSelectedTaskCount" aria-live="polite">0 selected</span>
+                  <button type="button" className="action-btn action-reject" id="deleteSelectedRecurringTasks" disabled={true}>
+                    Delete selected
+                  </button>
+                </div>
                 <div className="table-card view-desktop-only" style={{ marginTop: 20 }}>
                   <div className="table-scroll">
                     <table className="data-table tf-hist-table">
                       <thead>
                         <tr>
+                          <th>Select</th>
                           <th>Employee</th>
                           <th>Project</th>
                           <th>Description</th>
@@ -2385,7 +2422,11 @@ export default function TaskflowDom() {
                   </select>
                 </div>
               </div>
-              <div className="all-files-table-wrap">
+              <div id="allFilesCategoryTabs" className="all-files-category-tabs" role="tablist" aria-label="Filter files by category"></div>
+              <div id="allFilesExplorer" className="all-files-explorer" aria-live="polite">
+                <div className="af-empty">Loading files…</div>
+              </div>
+              <div className="all-files-table-wrap" id="allFilesTableWrap" hidden={true}>
                 <table className="all-files-table">
                   <thead>
                     <tr>
@@ -2630,6 +2671,60 @@ export default function TaskflowDom() {
                 </div>
               </div>
               <div id="rrBody"></div>
+            </section>
+
+            {/* TASK DELIVERABLES — site-wise and all-sites reports */}
+            <section id="view-task-deliverables" className="view" hidden={true}>
+              <div className="view-header-row" style={{ flexWrap: 'wrap', gap: 12 }}>
+                <div className="view-heading" style={{ marginBottom: 0 }}>
+                  <h2 className="view-title">Task Deliverables</h2>
+                  <p className="view-sub">Site-wise assigned deliverables, frequencies, and recurring completion status.</p>
+                </div>
+                <div className="task-deliverables-header-actions">
+                  <button type="button" id="taskDeliverablesRefresh" className="ghost-btn">↻ Refresh</button>
+                </div>
+              </div>
+              <div className="task-deliverables-tabs" role="tablist" aria-label="Task Deliverables reports">
+                <button
+                  type="button"
+                  id="taskDeliverablesSiteTab"
+                  className="task-deliverables-tab is-active"
+                  role="tab"
+                  aria-selected="true"
+                  aria-controls="taskDeliverablesSitePanel"
+                >Site-wise Deliverable Report</button>
+                <button
+                  type="button"
+                  id="taskDeliverablesAllTab"
+                  className="task-deliverables-tab"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="taskDeliverablesAllPanel"
+                  tabIndex={-1}
+                >All Site Deliverable Report</button>
+              </div>
+              <div id="taskDeliverablesSitePanel" className="task-deliverables-tab-panel" role="tabpanel" aria-labelledby="taskDeliverablesSiteTab">
+                <div id="taskDeliverablesBody" className="task-deliverables-body">
+                  <div className="empty-state">Loading task deliverables…</div>
+                </div>
+              </div>
+              <div id="taskDeliverablesAllPanel" className="task-deliverables-tab-panel" role="tabpanel" aria-labelledby="taskDeliverablesAllTab" hidden={true}>
+                <div className="task-deliverables-report-toolbar">
+                  <label className="task-deliverables-filter">
+                    <span>Month</span>
+                    <select id="taskDeliverablesMonth" aria-label="Report month" />
+                  </label>
+                  <label className="task-deliverables-filter">
+                    <span>Year</span>
+                    <select id="taskDeliverablesYear" aria-label="Report year" />
+                  </label>
+                  <button type="button" id="taskDeliverablesApplyFilter" className="ghost-btn">Apply</button>
+                  <button type="button" id="taskDeliverablesExcel" className="primary-btn primary-btn-inline" disabled={true}>Download Excel</button>
+                </div>
+                <div id="taskDeliverablesAllPreview" className="task-deliverables-body">
+                  <div className="empty-state">Choose a month and year to preview the all-sites report.</div>
+                </div>
+              </div>
             </section>
 
             {/* MDO TASK DELAY REPORT — Chirag Shah only */}
@@ -2967,14 +3062,23 @@ export default function TaskflowDom() {
             </div>
             <div className="field-grid">
               <div className="field">
-                <label htmlFor="site-incharge">Site engineer <span className="req">*</span></label>
-                <select id="site-incharge" required><option value="">Select site engineer</option></select>
+                <label id="site-incharge-label" htmlFor="site-incharge-picker-toggle">
+                  Site engineer(s) <span className="req">*</span>
+                </label>
+                <div
+                  id="site-incharge-picker"
+                  className="multi-select site-personnel-picker"
+                  data-placeholder="Select site engineers"
+                  aria-labelledby="site-incharge-label"
+                />
+                <select id="site-incharge" multiple={true} hidden={true} aria-hidden="true" tabIndex={-1} />
               </div>
               <div className="field">
-                <label htmlFor="site-engineer">Head name <span className="req">*</span></label>
-                <select id="site-engineer" required><option value="">Select head name</option></select>
+                <label htmlFor="site-engineer">Team Leader / Project Head <span className="req">*</span></label>
+                <select id="site-engineer" required><option value="">Select team leader / project head</option></select>
               </div>
             </div>
+            <p className="form-note">Select one or more site engineers and one team leader / project head.</p>
             <div className="field-grid">
               <div className="field">
                 <label htmlFor="site-coordinator">Co-ordinator</label>
@@ -3021,7 +3125,7 @@ export default function TaskflowDom() {
               <button type="button" className="modal-close" id="closeSiteAssignmentPopup" aria-label="Close deliverable assignments">&times;</button>
             </header>
             <div className="site-assignment-popup-content">
-              <p className="site-assignment-frequency-note">After every N months is anchored to the completion of the Budget Preparation deliverable.</p>
+              <p className="site-assignment-frequency-note">After every N months starts from the deliverable start date.</p>
               <p id="site-assignment-popup-message" className="form-error" hidden={true}></p>
               <div id="site-deliverable-assignment-table" data-state="loading">
                 <p className="site-assignment-message">Loading deliverables and employees…</p>
@@ -3077,7 +3181,7 @@ export default function TaskflowDom() {
               <div className="field" id="site-frequency-after-months-field" hidden={true}>
                 <label htmlFor="site-frequency-after-months">N (months) <span className="req">*</span></label>
                 <input id="site-frequency-after-months" type="number" min="1" max="120" step="1" placeholder="e.g. 2" />
-                <p className="form-note">The first task appears N months after Budget Preparation is completed, then repeats every N months.</p>
+                <p className="form-note">The first task appears N months after the deliverable start date, then repeats every N months.</p>
               </div>
               <div className="field" id="site-frequency-weekly-days" hidden={true}>
                 <label>Select Days <span className="req">*</span></label>
@@ -3927,6 +4031,23 @@ export default function TaskflowDom() {
             <div className="field">
               <label htmlFor="rec-description">Task Description <span className="req">*</span></label>
               <textarea id="rec-description" rows={3} placeholder="Describe the recurring task" required></textarea>
+            </div>
+            <div className="field" id="rec-completion-timing-field">
+              <label>Expected completion time <span className="optional">(optional)</span></label>
+              <div className="field-grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div className="field" style={{ margin: 0 }}>
+                  <label htmlFor="rec-completion-duration">Duration</label>
+                  <input id="rec-completion-duration" type="number" min="1" step="1" placeholder="e.g. 2" />
+                </div>
+                <div className="field" style={{ margin: 0 }}>
+                  <label htmlFor="rec-completion-unit">Unit</label>
+                  <select id="rec-completion-unit">
+                    <option value="hours">Hours</option>
+                    <option value="minutes">Minutes</option>
+                  </select>
+                </div>
+              </div>
+              <p className="form-note">The occurrence’s scheduled due date determines overdue status. Deliverable tasks use their employee-start timer.</p>
             </div>
             <div className="field" hidden={true}>
               <label htmlFor="rec-priority">Priority</label>

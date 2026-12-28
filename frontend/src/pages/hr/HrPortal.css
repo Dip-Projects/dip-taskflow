@@ -45,6 +45,11 @@
   font-family: var(--font);
 }
 
+.christmas-hr .hr-shell > .app-navbar {
+  position: sticky !important;
+  top: 0;
+}
+
 html:has(.hr-shell) body {
   background: #c9d0d4d0;
   font-family: 'Sora', sans-serif;
@@ -2385,6 +2390,26 @@ html:has(.hr-shell) body {
   overflow-wrap: anywhere;
 }
 
+.hr-cal-holiday-image {
+  display: block;
+  width: 100%;
+  height: 58px;
+  padding: 3px;
+  box-sizing: border-box;
+  object-fit: contain;
+  object-position: center;
+  border-radius: 8px;
+  background: rgba(248, 250, 252, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hr-cal-holiday-image:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+}
+
 .hr-cal-label {
   max-width: 100%;
   padding: 2px 8px;
@@ -2497,6 +2522,17 @@ html:has(.hr-shell) body {
   font-weight: 600;
 }
 
+.hr-cal-bar-row button.hr-cal-chip {
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.hr-cal-bar-row button.hr-cal-chip:hover {
+  filter: brightness(0.94);
+}
+
 .hr-cal-chip.is-holiday {
   background: #dcfce7;
   color: #15803d;
@@ -2527,7 +2563,8 @@ html:has(.hr-shell) body {
   padding: 0 2px;
 }
 
-.hr-cal-bar-form input {
+.hr-cal-bar-form input,
+.hr-cal-bar-form select {
   height: 38px;
   border: 1px solid var(--line2);
   border-radius: 10px;
@@ -2536,6 +2573,10 @@ html:has(.hr-shell) body {
   font-size: 13px;
   background: var(--surface);
   color: var(--ink);
+}
+
+.hr-cal-bar-form select {
+  padding: 0 8px;
 }
 
 .hr-cal-bar-form input[type='date'] {
@@ -2554,6 +2595,39 @@ html:has(.hr-shell) body {
 .hr-cal-bar-form input[type='text'] {
   flex: 1 1 220px;
   min-width: 0;
+}
+
+.hr-cal-image-field {
+  display: flex;
+  flex: 1 1 210px;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 190px;
+  color: var(--ink2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.hr-cal-bar-form input[type='file'] {
+  width: 100%;
+  height: auto;
+  padding: 5px;
+  font-size: 11px;
+}
+
+.hr-cal-image-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink2);
+  font-size: 12px;
+}
+
+.hr-cal-image-preview img {
+  width: 48px;
+  height: 36px;
+  object-fit: cover;
+  border-radius: 5px;
 }
 
 .hr-cal-mark {
@@ -2583,6 +2657,12 @@ html:has(.hr-shell) body {
     font-size: 12px;
   }
 
+  .hr-cal-holiday-image {
+    height: 42px;
+    padding: 2px;
+    border-radius: 6px;
+  }
+
   .hr-cal-label {
     font-size: 10px;
     padding: 1px 5px;
@@ -2610,6 +2690,11 @@ html:has(.hr-shell) body {
 [data-theme='dark'] .hr-cal-day.is-selected {
   border-color: #60a5fa;
   box-shadow: inset 0 0 0 1px #60a5fa;
+}
+
+[data-theme='dark'] .hr-cal-holiday-image {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
 }
 
 [data-theme='dark'] .hr-cal-num,
@@ -2643,7 +2728,8 @@ html:has(.hr-shell) body {
   color: #d6d0c8;
 }
 
-[data-theme='dark'] .hr-cal-bar-form input {
+[data-theme='dark'] .hr-cal-bar-form input,
+[data-theme='dark'] .hr-cal-bar-form select {
   background: #2a2520;
   border-color: #4a4540;
   color: #f0ede8;
