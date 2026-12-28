@@ -1321,7 +1321,6 @@ function AttendanceView() {
   }, [load]);
 
   const [groups, setGroups] = useState({});
-  const [emp, setEmp] = useState('');
   const SHIFTS = { girl: ['09:30', '18:30'], boy: ['09:00', '19:00'] };
 
   useEffect(() => {
@@ -1359,7 +1358,6 @@ function AttendanceView() {
 
   const filtered = rows.filter((r) => {
     if (r.source !== section) return false;
-    if (emp && r.user_name !== emp) return false;
     const t = istTime(r.clock_in);
     if ((timeFrom && (!t || t < timeFrom)) || (timeTo && (!t || t > timeTo))) return false;
     const s = q.trim().toLowerCase();
@@ -1385,6 +1383,47 @@ function AttendanceView() {
       if (c[k]) t[`${k}Days`] += 1;
     });
   });
+
+  const clock = (v) => (v ? new Date(v).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : '—');
+  const detail = () => [
+    ['Date', 'Employee', 'Clock in', 'Clock out', 'Worked', 'Late by', 'Early by', 'Overtime'],
+    ...filtered.map((r) => {
+      const c = calc(r);
+      return [r.date, r.name || r.user_name, clock(r.clock_in), clock(r.clock_out), hm(c.worked), hm(c.late), hm(c.early), hm(c.ot)];
+    }),
+  ];
+  const summary = () => [
+    ['Employee', 'Days', 'Worked', 'Late days', 'Late time', 'Early days', 'Early time', 'Overtime days', 'Overtime'],
+    ...Object.values(totals).map((t) => [t.name, t.days, hm(t.worked), t.lateDays, hm(t.late), t.earlyDays, hm(t.early), t.otDays, hm(t.ot)]),
+  ];
+
+  const downloadExcel = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summary()), 'Summary');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(detail()), 'Daily');
+      XLSX.writeFile(wb, `office-attendance_${from}_to_${to}.xlsx`);
+    } catch (e) {
+      setError(e.message || 'Excel download failed');
+    }
+  };
+
+  const downloadPdf = async () => {
+    try {
+      const { jsPDF } = await import('jspdf');
+      const { default: autoTable } = await import('jspdf-autotable');
+      const doc = new jsPDF({ orientation: 'landscape' });
+      doc.text(`Dip Projects - Office Attendance (${from} to ${to})`, 14, 14);
+      const [sumHead, ...sumBody] = summary();
+      autoTable(doc, { startY: 20, head: [sumHead], body: sumBody.map((row) => row.map((c) => (c === '—' ? '-' : c))), styles: { fontSize: 8 } });
+      const [head, ...body] = detail().map((row) => row.map((c) => (c === '—' ? '-' : c)));
+      autoTable(doc, { startY: doc.lastAutoTable.finalY + 8, head: [head], body, styles: { fontSize: 8 } });
+      doc.save(`office-attendance_${from}_to_${to}.pdf`);
+    } catch (e) {
+      setError(e.message || 'PDF download failed');
+    }
+  };
 
   return (
     <div className="hr-panel">
@@ -1412,22 +1451,19 @@ function AttendanceView() {
           <span className="hr-field-label">In time to</span>
           <input type="time" value={timeTo} onChange={(e) => setTimeTo(e.target.value)} />
         </label>
-        <label className="hr-field">
-          <span className="hr-field-label">Employee</span>
-          <select value={emp} onChange={(e) => setEmp(e.target.value)}>
-            <option value="">All employees</option>
-            {people.map(([user, name]) => <option key={user} value={user}>{name}</option>)}
-          </select>
-        </label>
         <label className="hr-field hr-field--grow">
-          <span className="hr-field-label">Search</span>
+          <span className="hr-field-label">Employee name</span>
           <input
             type="search"
+            list="att-names"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search name / site…"
+            placeholder="Type or choose a name…"
             autoComplete="off"
           />
+          <datalist id="att-names">
+            {people.map(([user, name]) => <option key={user} value={name} />)}
+          </datalist>
         </label>
         <button type="button" className="hr-btn ghost" onClick={load}>Refresh</button>
       </div>
@@ -1460,6 +1496,12 @@ function AttendanceView() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {office && (
+        <div className="hr-toolbar">
+          <button type="button" className="hr-btn" onClick={downloadExcel} disabled={loading || !filtered.length}>Download Excel</button>
+          <button type="button" className="hr-btn ghost" onClick={downloadPdf} disabled={loading || !filtered.length}>Download PDF</button>
         </div>
       )}
       {error && <div className="hr-error">{error}</div>}
