@@ -1345,7 +1345,7 @@ function AttendanceView() {
     const o = istTime(r.clock_out);
     // Today's last punch may not be the final one, so early going waits until tomorrow
     const done = r.date < todayISO();
-    let [shiftStart, shiftEnd] = SHIFTS[groups[r.user_name]] || ['', ''];
+    let [shiftStart, shiftEnd] = SHIFTS[groups[r.user_name]] || SHIFTS.boy;
     // Saturday: everyone leaves at 6:30 pm
     if (shiftEnd && new Date(`${r.date}T00:00:00Z`).getUTCDay() === 6) shiftEnd = '18:30';
     return {
@@ -1467,8 +1467,15 @@ function AttendanceView() {
         </label>
         <button type="button" className="hr-btn ghost" onClick={load}>Refresh</button>
       </div>
-      {office && (
-        <p>Girls 9:30 – 6:30, Boys 9:00 – 7:00, Saturday out 6:30 for all. Choose Girl or Boy once for each employee.</p>
+      {office && people.length > 0 && (
+        <details style={{ marginBottom: 12 }}>
+          <summary>Girls list (tick once)</summary>
+          {people.map(([user, name]) => (
+            <label key={user} style={{ display: 'inline-block', margin: '6px 16px 0 0' }}>
+              <input type="checkbox" checked={groups[user] === 'girl'} onChange={(e) => saveGroup(user, e.target.checked ? 'girl' : 'boy')} /> {name}
+            </label>
+          ))}
+        </details>
       )}
       {office && !loading && filtered.length > 0 && (
         <div className="hr-table-wrap" style={{ marginBottom: 16 }}>
@@ -1480,13 +1487,7 @@ function AttendanceView() {
               {Object.entries(totals).map(([user, t]) => (
                 <tr key={user}>
                   <td>{t.name}</td>
-                  <td>
-                    <select value={groups[user] || ''} onChange={(e) => saveGroup(user, e.target.value)}>
-                      <option value="">Choose…</option>
-                      <option value="girl">Girl</option>
-                      <option value="boy">Boy</option>
-                    </select>
-                  </td>
+                  <td>{groups[user] === 'girl' ? '9:30 – 6:30' : '9:00 – 7:00'}</td>
                   <td>{t.days}</td>
                   <td>{hm(t.worked)}</td>
                   <td>{t.lateDays ? `${t.lateDays} days · ${hm(t.late)}` : '—'}</td>
