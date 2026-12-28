@@ -1101,6 +1101,29 @@ async function fetchAttendanceRows({ from, to, dateEq } = {}) {
 }
 
 /** HR/admin: list attendance from existing public.attendance (Site clock-in data). */
+router.get('/attendance-groups', requireAdminOrHr, async (req, res) => {
+  try {
+    res.json({ groups: await readJson('hr/_meta/office_groups.json', {}) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Saves one employee's timing group: girl, boy or blank
+router.put('/attendance-groups', requireAdminOrHr, async (req, res) => {
+  try {
+    const user = String(req.body.user_name || '').trim();
+    const group = ['girl', 'boy'].includes(req.body.group) ? req.body.group : '';
+    if (!user) return res.status(400).json({ error: 'user_name required' });
+    const groups = await readJson('hr/_meta/office_groups.json', {}, { strict: true });
+    groups[user] = group;
+    await writeJson('hr/_meta/office_groups.json', groups);
+    res.json({ groups });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/attendance', requireAdminOrHr, async (req, res) => {
   try {
     const from = String(req.query.from || '').trim() || null;

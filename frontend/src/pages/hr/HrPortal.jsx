@@ -1320,8 +1320,22 @@ function AttendanceView() {
     load();
   }, [load]);
 
-  const [shiftStart, setShiftStart] = useState('09:00');
-  const [shiftEnd, setShiftEnd] = useState('19:00');
+  const [groups, setGroups] = useState({});
+  const [emp, setEmp] = useState('');
+  const SHIFTS = { girl: ['09:30', '18:30'], boy: ['09:00', '19:00'] };
+
+  useEffect(() => {
+    api('/hr/attendance-groups').then((d) => setGroups(d.groups || {})).catch((e) => setError(e.message));
+  }, []);
+
+  const saveGroup = async (user_name, group) => {
+    try {
+      const d = await api('/hr/attendance-groups', { method: 'PUT', body: JSON.stringify({ user_name, group }) });
+      setGroups(d.groups);
+    } catch (e) {
+      setError(e.message || 'Could not save timing');
+    }
+  };
   const office = section === 'office';
   const mins = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   const hm = (m) => (m ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : '—');
@@ -1332,6 +1346,9 @@ function AttendanceView() {
     const o = istTime(r.clock_out);
     // Today's last punch may not be the final one, so early going waits until tomorrow
     const done = r.date < todayISO();
+    let [shiftStart, shiftEnd] = SHIFTS[groups[r.user_name]] || ['', ''];
+    // Saturday: everyone leaves at 6:30 pm
+    if (shiftEnd && new Date(`${r.date}T00:00:00Z`).getUTCDay() === 6) shiftEnd = '18:30';
     return {
       worked: i && o ? Math.max(0, mins(o) - mins(i)) : 0,
       late: i && shiftStart ? over10(mins(i) - mins(shiftStart)) : 0,
@@ -1342,6 +1359,7 @@ function AttendanceView() {
 
   const filtered = rows.filter((r) => {
     if (r.source !== section) return false;
+    if (emp && r.user_name !== emp) return false;
     const t = istTime(r.clock_in);
     if ((timeFrom && (!t || t < timeFrom)) || (timeTo && (!t || t > timeTo))) return false;
     const s = q.trim().toLowerCase();
@@ -1352,6 +1370,9 @@ function AttendanceView() {
       (r.status || '').toLowerCase().includes(s)
     );
   });
+
+  const people = [...new Map(rows.filter((r) => r.source === section).map((r) => [r.user_name, r.name || r.user_name]))]
+    .sort((a, b) => String(a[1]).localeCompare(String(b[1])));
 
   const totals = {};
   filtered.forEach((r) => {
@@ -1391,6 +1412,13 @@ function AttendanceView() {
           <span className="hr-field-label">In time to</span>
           <input type="time" value={timeTo} onChange={(e) => setTimeTo(e.target.value)} />
         </label>
+        <label className="hr-field">
+          <span className="hr-field-label">Employee</span>
+          <select value={emp} onChange={(e) => setEmp(e.target.value)}>
+            <option value="">All employees</option>
+            {people.map(([user, name]) => <option key={user} value={user}>{name}</option>)}
+          </select>
+        </label>
         <label className="hr-field hr-field--grow">
           <span className="hr-field-label">Search</span>
           <input
@@ -1404,27 +1432,25 @@ function AttendanceView() {
         <button type="button" className="hr-btn ghost" onClick={load}>Refresh</button>
       </div>
       {office && (
-        <div className="hr-toolbar hr-date-row">
-          <label className="hr-field">
-            <span className="hr-field-label">Office start</span>
-            <input type="time" value={shiftStart} onChange={(e) => setShiftStart(e.target.value)} />
-          </label>
-          <label className="hr-field">
-            <span className="hr-field-label">Office end</span>
-            <input type="time" value={shiftEnd} onChange={(e) => setShiftEnd(e.target.value)} />
-          </label>
-        </div>
+        <p>Girls 9:30 – 6:30, Boys 9:00 – 7:00, Saturday out 6:30 for all. Choose Girl or Boy once for each employee.</p>
       )}
       {office && !loading && filtered.length > 0 && (
         <div className="hr-table-wrap" style={{ marginBottom: 16 }}>
           <table className="hr-table">
             <thead>
-              <tr><th>Employee</th><th>Days</th><th>Worked</th><th>Late</th><th>Early going</th><th>Overtime</th></tr>
+              <tr><th>Employee</th><th>Timing</th><th>Days</th><th>Worked</th><th>Late</th><th>Early going</th><th>Overtime</th></tr>
             </thead>
             <tbody>
               {Object.entries(totals).map(([user, t]) => (
                 <tr key={user}>
                   <td>{t.name}</td>
+                  <td>
+                    <select value={groups[user] || ''} onChange={(e) => saveGroup(user, e.target.value)}>
+                      <option value="">Choose…</option>
+                      <option value="girl">Girl</option>
+                      <option value="boy">Boy</option>
+                    </select>
+                  </td>
                   <td>{t.days}</td>
                   <td>{hm(t.worked)}</td>
                   <td>{t.lateDays ? `${t.lateDays} days · ${hm(t.late)}` : '—'}</td>
