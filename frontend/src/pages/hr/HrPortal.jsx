@@ -1352,7 +1352,7 @@ function AttendanceView() {
       worked: i && o ? Math.max(0, mins(o) - mins(i)) : 0,
       late: i && shiftStart ? over10(mins(i) - mins(shiftStart)) : 0,
       early: o && shiftEnd && done ? over10(mins(shiftEnd) - mins(o)) : 0,
-      ot: o && shiftEnd ? over10(mins(o) - mins(shiftEnd)) : 0,
+      ot: i && o && shiftStart && shiftEnd ? over10(mins(o) - mins(i) - (mins(shiftEnd) - mins(shiftStart))) : 0,
     };
   };
 
