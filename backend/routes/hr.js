@@ -1130,8 +1130,23 @@ router.get('/attendance', requireAdminOrHr, async (req, res) => {
       });
     }
 
+    // App clock-ins carry a photo or location; rows without either came from the eSSL machine
+    const appIds = new Set();
+    for (let page = 0; page < 30; page++) {
+      let aq = supabase.from('attendance').select('id')
+        .or('clock_in_image.not.is.null,clock_in_location.not.is.null');
+      if (date) aq = aq.eq('date', date);
+      if (from) aq = aq.gte('date', from);
+      if (to) aq = aq.lte('date', to);
+      const { data, error } = await aq.order('id').range(page * 1000, page * 1000 + 999);
+      if (error) throw error;
+      (data || []).forEach((a) => appIds.add(a.id));
+      if (!data || data.length < 1000) break;
+    }
+
     const attendance = rows.map((r) => ({
       id: r.id,
+      source: appIds.has(r.id) ? 'site' : 'office',
       date: r.date,
       user_name: r.user_name,
       name: nameByUser[r.user_name] || r.user_name || null,

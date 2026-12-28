@@ -12,7 +12,6 @@ import { generateSalarySlipPdf, amountInWords } from './payroll/generateSalarySl
 import { generateJoiningFormPdf } from './generateJoiningFormPdf';
 import { PUBLIC_HOLIDAYS } from './publicHolidays';
 import './HrPortal.css';
-import EsslUpload from './EsslUpload';
 
 const svgProps = {
   width: 15,
@@ -1297,6 +1296,10 @@ function AttendanceView() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
+  const [section, setSection] = useState('office');
+  const [timeFrom, setTimeFrom] = useState('');
+  const [timeTo, setTimeTo] = useState('');
+  const istTime = (v) => (v ? new Date(v).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata' }).slice(0, 5) : '');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1318,6 +1321,9 @@ function AttendanceView() {
   }, [load]);
 
   const filtered = rows.filter((r) => {
+    if (r.source !== section) return false;
+    const t = istTime(r.clock_in);
+    if ((timeFrom && (!t || t < timeFrom)) || (timeTo && (!t || t > timeTo))) return false;
     const s = q.trim().toLowerCase();
     if (!s) return true;
     return (
@@ -1329,7 +1335,13 @@ function AttendanceView() {
 
   return (
     <div className="hr-panel">
-      <EsslUpload onDone={load} />
+      <div className="hr-toolbar">
+        {[['office', 'Office (eSSL)'], ['site', 'Site (App)']].map(([id, label]) => (
+          <button key={id} type="button" className={section === id ? 'hr-btn' : 'hr-btn ghost'} onClick={() => setSection(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="hr-toolbar hr-date-row">
         <label className="hr-field">
           <span className="hr-field-label">From</span>
@@ -1338,6 +1350,14 @@ function AttendanceView() {
         <label className="hr-field">
           <span className="hr-field-label">To</span>
           <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+        </label>
+        <label className="hr-field">
+          <span className="hr-field-label">In time from</span>
+          <input type="time" value={timeFrom} onChange={(e) => setTimeFrom(e.target.value)} />
+        </label>
+        <label className="hr-field">
+          <span className="hr-field-label">In time to</span>
+          <input type="time" value={timeTo} onChange={(e) => setTimeTo(e.target.value)} />
         </label>
         <label className="hr-field hr-field--grow">
           <span className="hr-field-label">Search</span>
