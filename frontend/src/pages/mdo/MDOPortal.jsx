@@ -13,6 +13,7 @@ import SiteReport from "../site/Sitereport";
 import MyReports from "../site/MyReports";
 import WprReport from "./WprReport";
 import { reportDateToISO } from "../../lib/wprDates";
+import { buildSiteDprRows } from "./dprSiteStatus";
 import SvrReport from "../site/SvrReport";
 import {
   resolveApprovalChain,
@@ -2869,9 +2870,9 @@ async function resolveDprManagerKeys() {
   return managerKeys;
 }
 
-// DPR sheet: submitted reports plus pending rows for sites with no submissions.
+// Site heads get engineer rows; the PC portal can aggregate status by site.
 // Each day carries { morning, evening } status: "DONE" | "PEND".
-async function fetchDprSheet(sites, from, to) {
+async function fetchDprSheet(sites, from, to, siteWise = false) {
   if (!from || !to) return { rows: [], dates: [] };
 
   const activeSites = await collectAllSiteNames();
@@ -2886,10 +2887,18 @@ async function fetchDprSheet(sites, from, to) {
   const knownKeys = new Set(uniqueSites.map(normKey));
   const dates = dateRange(from, to);
   const periodDates = new Set(dates);
-  const [{ rosterBySite: fallbackRoster, clientKeys }, leaveDays] = await Promise.all([
-    resolveDprFallbackRoster(uniqueSites),
-    fetchApprovedLeaveDays(from, to),
-  ]);
+  let fallbackRoster = new Map();
+  let clientKeys = new Set();
+  let leaveDays = new Set();
+  if (!siteWise) {
+    const [roster, approvedLeaveDays] = await Promise.all([
+      resolveDprFallbackRoster(uniqueSites),
+      fetchApprovedLeaveDays(from, to),
+    ]);
+    fallbackRoster = roster.rosterBySite;
+    clientKeys = roster.clientKeys;
+    leaveDays = approvedLeaveDays;
+  }
 
   // Fetch the date range (not only exact site strings) so "Proposed Cafe" and
   // "PROPOSED CAFE" submissions fold into the same site.
@@ -2898,13 +2907,17 @@ async function fetchDprSheet(sites, from, to) {
   for (let page = 0; page < 20; page++) {
     const { data: chunk, error } = await supabase
       .from("dpr_reports")
-      .select("site, engineer, report_type, date")
+      .select(siteWise ? "site, report_type, date" : "site, engineer, report_type, date")
       .gte("date", from)
       .lte("date", to)
       .range(page * pageSize, page * pageSize + pageSize - 1);
     if (error) throw error;
     data.push(...(chunk || []));
     if (!chunk || chunk.length < pageSize) break;
+  }
+
+  if (siteWise) {
+    return { rows: buildSiteDprRows(uniqueSites, dates, data, dprDateKey), dates };
   }
 
   // siteKey -> engineerKey -> { display, days: Map<ymd, { morning, evening }> }
@@ -3104,7 +3117,7 @@ function drawCross(doc, x, y, size, color) {
   doc.line(x + size, y, x, y + size);
 }
 
-function downloadDprPdf(rows, dates, from, to) {
+function downloadDprPdf(rows, dates, from, to, siteWise = false) {
   // Two status cols per day \u2192 landscape sooner.
   const doc = new jsPDF({ orientation: dates.length > 3 ? "landscape" : "portrait" });
   const startY = drawReportHeader(
@@ -3130,13 +3143,14 @@ function downloadDprPdf(rows, dates, from, to) {
 
   const body = rows.map((r) => [
     r.srNo,
-    r.engineer,
+    ...(siteWise ? [] : [r.engineer]),
     r.site.toUpperCase(),
     ...r.days.flatMap((day) => [
       day?.morning === "ON LEAVE" ? "ON LEAVE" : day?.morning === "DONE" ? "DONE" : "PEND",
       day?.evening === "ON LEAVE" ? "ON LEAVE" : day?.evening === "DONE" ? "DONE" : "PEND",
     ]),
   ]);
+  const statusColumnStart = siteWise ? 2 : 3;
 
   autoTable(doc, {
     startY,
@@ -3144,7 +3158,7 @@ function downloadDprPdf(rows, dates, from, to) {
     head: [
       [
         { content: "SR NO", rowSpan: 2 },
-        { content: "ENGINEER NAME", rowSpan: 2 },
+        ...(!siteWise ? [{ content: "ENGINEER NAME", rowSpan: 2 }] : []),
         { content: "SITE NAME", rowSpan: 2 },
         ...dateHeadRow,
       ],
@@ -3167,20 +3181,25 @@ function downloadDprPdf(rows, dates, from, to) {
       fontSize: useIcons ? 6 : 7,
     },
     bodyStyles: { fillColor: [255, 255, 255] },
-    columnStyles: {
-      0: { cellWidth: useIcons ? 8 : "auto" },
-      1: { halign: "center", cellWidth: useIcons ? 28 : "auto" },
-      2: { halign: "center", fontStyle: "bold", cellWidth: useIcons ? 30 : "auto" },
-    },
+    columnStyles: siteWise
+      ? {
+          0: { cellWidth: useIcons ? 8 : "auto" },
+          1: { halign: "center", fontStyle: "bold", cellWidth: useIcons ? 30 : "auto" },
+        }
+      : {
+          0: { cellWidth: useIcons ? 8 : "auto" },
+          1: { halign: "center", cellWidth: useIcons ? 28 : "auto" },
+          2: { halign: "center", fontStyle: "bold", cellWidth: useIcons ? 30 : "auto" },
+        },
 
     willDrawCell: (data) => {
-      if (useIcons && data.section === "body" && data.column.index >= 3) {
+      if (useIcons && data.section === "body" && data.column.index >= statusColumnStart) {
         data.cell.text = [];
       }
     },
 
     didDrawCell: (data) => {
-      if (useIcons && data.section === "body" && data.column.index >= 3) {
+      if (useIcons && data.section === "body" && data.column.index >= statusColumnStart) {
         const isDone = data.cell.raw === "DONE";
         const size = 2.4;
         const cx = data.cell.x + data.cell.width / 2 - size / 2;
@@ -3191,7 +3210,7 @@ function downloadDprPdf(rows, dates, from, to) {
     },
 
     didParseCell: (data) => {
-      if (!useIcons && data.section === "body" && data.column.index >= 3) {
+      if (!useIcons && data.section === "body" && data.column.index >= statusColumnStart) {
         if (data.cell.raw === "DONE") {
           data.cell.styles.textColor = [22, 163, 74];
           data.cell.styles.fontStyle = "bold";
@@ -4470,7 +4489,7 @@ function AllDrawings({ drawings, loading, onAddClick }) {
 // DPR SHEET SCREEN
 // \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
 
-export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
+export function DprSheetReport({ sites, scopeKeys = null, autoToday = false, siteWise = false }) {
   const istToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const normK = (v) => String(v || "").trim().toLowerCase();
   const [from, setFrom] = useState(() => (autoToday ? istToday() : ""));
@@ -4484,8 +4503,8 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
     setBusy(true);
     setErr("");
     try {
-      const data = await fetchDprSheet(sites, from, to);
-      if (scopeKeys && scopeKeys.size && Array.isArray(data?.rows)) {
+      const data = await fetchDprSheet(sites, from, to, siteWise);
+      if (!siteWise && scopeKeys && scopeKeys.size && Array.isArray(data?.rows)) {
         data.rows = data.rows.filter((r) => {
           if (r.noSubmission) {
             return (sites || []).some((site) => normK(site) === normK(r.site));
@@ -4523,7 +4542,7 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
             </div>
             <button
               className="btn btn-out"
-              onClick={() => downloadDprPdf(result.rows, result.dates, from, to)}
+              onClick={() => downloadDprPdf(result.rows, result.dates, from, to, siteWise)}
               disabled={!result.rows.length}
             >
               {Ico.dl} Download PDF
@@ -4543,12 +4562,14 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
                     <th rowSpan={2} style={{ padding: "8px 6px", verticalAlign: "bottom" }}>
                       SR NO
                     </th>
-                    <th
-                      rowSpan={2}
-                      style={{ textAlign: "left", padding: "8px 10px", verticalAlign: "bottom" }}
-                    >
-                      ENGINEER NAME
-                    </th>
+                    {!siteWise && (
+                      <th
+                        rowSpan={2}
+                        style={{ textAlign: "left", padding: "8px 10px", verticalAlign: "bottom" }}
+                      >
+                        ENGINEER NAME
+                      </th>
+                    )}
                     <th
                       rowSpan={2}
                       style={{ textAlign: "left", padding: "8px 10px", verticalAlign: "bottom" }}
@@ -4607,11 +4628,11 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false }) {
                 <tbody>
                   {result.rows.map((r) => (
                     <tr
-                      key={`${r.srNo}-${r.site}-${r.engineer}`}
+                      key={`${r.srNo}-${r.site}${siteWise ? "" : `-${r.engineer}`}`}
                       style={{ borderBottom: "1px solid var(--line)" }}
                     >
                       <td style={{ padding: "8px 6px", textAlign: "center" }}>{r.srNo}</td>
-                      <td style={{ padding: "8px 10px" }}>{r.engineer}</td>
+                      {!siteWise && <td style={{ padding: "8px 10px" }}>{r.engineer}</td>}
                       <td style={{ padding: "8px 10px", fontWeight: 600 }}>{r.site}</td>
                       {r.days.map((day, i) => {
                         const morning = day?.morning === "ON LEAVE" ? "ON LEAVE" : day?.morning === "DONE" ? "DONE" : "PEND";
@@ -6430,7 +6451,7 @@ useEffect(() => {
             ) : activeTab === "employee-overall" ? (
               <EmployeeOverallReport />
             ) : activeTab === "dpr" ? (
-              <DprSheetReport sites={sites} />
+              <DprSheetReport sites={sites} siteWise />
             ) : activeTab === "site-report" ? (
               <SiteReport user={user} />
             ) : activeTab === "my-reports" ? (
