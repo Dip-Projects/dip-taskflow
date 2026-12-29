@@ -87,6 +87,10 @@
   top: 0;
 }
 
+.dec28-theme #appScreen #view-site-deliverable-drawings .asd-drawings-table-wrap thead th {
+  position: sticky !important;
+}
+
 /* ── Who sees what: search bar + sticky scrollable header ── */
 .visibility-search-bar {
   padding: 12px 16px 10px;
