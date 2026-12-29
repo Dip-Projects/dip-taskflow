@@ -2231,6 +2231,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
         || visOk('delay-report') && (isAdmin || isMis)
         || visOk('fms') && (isAdmin || isMis)
         || visOk('rating-report')
+        || visOk('task-deliverables')
         || isChirag;
 
       if (showAdminBlock) {
@@ -2251,7 +2252,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
         if (visOk('delay-report') && (isAdmin || isMis)) adminBtns.push(makeNavButton('delay-report', 'Task Delay Report'));
         if (visOk('delay-report') && (isAdmin || isMis)) adminBtns.push(makeNavButton('emp-report', 'Emp Report'));
         if (visOk('rating-report')) adminBtns.push(makeNavButton('rating-report', 'Rating Report'));
-        //if (isAdmin) adminBtns.push(makeNavButton('task-deliverables', 'Task Deliverables'));
+        if (visOk('task-deliverables')) adminBtns.push(makeNavButton('task-deliverables', 'Task Deliverables'));
         //if (isChirag) adminBtns.push(makeNavButton('mdo-delay-report', 'MDO Task Delay Report'));
         if (visOk('fms') && (isAdmin || isMis)) adminBtns.push(makeNavButton('fms', 'FMS tracker'));
         appendCollapsibleNav(
@@ -2332,7 +2333,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
       sites: 'administration', clients: 'administration', masterdata: 'administration', permissions: 'administration',
       'task-checklist': 'administration',
       'daily-report': 'administration', 'mis-report': 'administration',
-      'time-dashboard': 'administration', 'delay-report': 'administration', 'emp-report': 'administration', 'emp-report-2': 'administration', 'rating-report': 'administration', 'mdo-delay-report': 'administration', fms: 'administration',
+      'time-dashboard': 'administration', 'delay-report': 'administration', 'emp-report': 'administration', 'emp-report-2': 'administration', 'rating-report': 'administration', 'task-deliverables': 'administration', 'mdo-delay-report': 'administration', fms: 'administration',
       'site-report': 'reports', 'my-reports': 'reports', 'monthly-report': 'reports',
       visibility: 'mis-support',
       applyleave: 'leave', buddyrequests: 'leave', leaveapprovals: 'leave',
@@ -2877,6 +2878,10 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
       }
       if (viewKey === 'dashboard' && state.user?.role !== 'admin') {
         switchView('my');
+        return;
+      }
+      if (viewKey === 'task-deliverables' && !visOk('task-deliverables')) {
+        showToast('Task Deliverables is hidden for your role. Ask MIS to enable it in "Who sees what".', 'error');
         return;
       }
       if (viewKey === 'taskbank' && state.user?.role !== 'admin') {
@@ -10163,6 +10168,19 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
       } catch (err) { showToast(err.message, 'error'); }
     }
 
+    function filterVisibilityRows() {
+      const input = document.getElementById('visibilitySearchInput');
+      const body = document.getElementById('visibilityTableBody');
+      if (!body) return;
+      const q = String(input?.value || '').trim().toLowerCase();
+      body.querySelectorAll('tr[data-search]').forEach((tr) => {
+        const hay = tr.getAttribute('data-search') || '';
+        tr.hidden = Boolean(q) && !hay.includes(q);
+      });
+    }
+
+    document.getElementById('visibilitySearchInput')?.addEventListener('input', filterVisibilityRows);
+
     async function loadVisibility() {
       const body = document.getElementById('visibilityTableBody');
       if (!body) return;
@@ -10177,6 +10195,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
         body.innerHTML = '';
         modules.forEach((mod) => {
           const tr = document.createElement('tr');
+          tr.setAttribute('data-search', `${mod.label || ''} ${mod.key || ''} ${mod.area || ''}`.toLowerCase());
           const name = document.createElement('td');
           const adminLocked = mod.key === 'add' || mod.key === 'all' || mod.key === 'overdue' || mod.key === 'rating-report';
           name.innerHTML = `<strong>${escapeHtml(mod.label)}</strong><div class="td-muted">${escapeHtml(mod.area)}${adminLocked ? ' · Admin always on; other roles editable' : ''
@@ -10201,6 +10220,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
           });
           body.appendChild(tr);
         });
+        filterVisibilityRows();
       } catch (err) {
         body.innerHTML = `<tr><td colspan="6" class="empty-state">${escapeHtml(err.message)}</td></tr>`;
       }
@@ -12273,7 +12293,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
     let tbLastType = '';
     let tbXlItems = [];
     const tbEl = (id) => document.getElementById(id);
-    const TB_COLS = ['Task Name', 'Project', 'Department', 'Task Type', 'Assign To', 'Priority', 'Rescheduling Possible', 'Description'];
+    const TB_COLS = ['Project', 'Department', 'Task Type', 'Assign To', 'Priority', 'Rescheduling Possible', 'Description'];
 
     function tbFillEmployees(selId, deptId, keep, placeholder) {
       const sel = tbEl(selId);
@@ -12299,7 +12319,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
     async function refreshTaskBank() {
       const box = tbEl('tbList');
       if (!box) return;
-      box.innerHTML = '<tr><td colspan="7" class="empty-state">Loading…</td></tr>';
+      box.innerHTML = '<tr><td colspan="6" class="empty-state">Loading…</td></tr>';
       try {
         tbItems = await api('/task-bank');
         renderTaskBank();
@@ -12309,7 +12329,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
     function renderTaskBank() {
       const box = tbEl('tbList');
       if (!tbItems.length) {
-        box.innerHTML = '<tr><td colspan="7" class="empty-state">The list is empty. Add a task from the side panel or upload an Excel file.</td></tr>';
+        box.innerHTML = '<tr><td colspan="6" class="empty-state">The list is empty. Add a task from the side panel or upload an Excel file.</td></tr>';
         return;
       }
       const nameOf = (list, id, key = 'name') => list.find((x) => x.id === id)?.[key] || '';
@@ -12322,12 +12342,11 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
           : 'Not assigned yet';
         return `
         <tr>
-          <td><strong>${escapeHtml(t.title)}</strong><div style="font-size:.72rem;color:#64748B;margin-top:3px">${used}</div></td>
           <td>${escapeHtml(t.project?.name || '—')}</td>
           <td>${escapeHtml(dept || '—')}${type ? `<div style="font-size:.74rem;color:#64748B">${escapeHtml(type)}</div>` : ''}</td>
           <td>${escapeHtml(emp || '—')}</td>
           <td>${escapeHtml(t.priority || 'Medium')}</td>
-          <td style="white-space:pre-wrap">${escapeHtml(t.details || '—')}</td>
+          <td style="white-space:pre-wrap">${escapeHtml(t.details || '—')}<div style="font-size:.72rem;color:#64748B;margin-top:3px">${used}</div></td>
           <td>
             <button class="action-btn action-accept" style="display:block;width:100%;margin-bottom:6px" data-tb-delegate="${t.id}">➡️ Assign</button>
             <button class="action-btn action-reject" style="display:block;width:100%" data-tb-delete="${t.id}">🗑️ Delete</button>
@@ -12341,7 +12360,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
       const t = tbItems.find((x) => x.id === id);
       if (!t) return;
       tbDelegateId = id;
-      tbEl('tbdTitle').textContent = t.title;
+      tbEl('tbdTitle').textContent = t.details || '';
       fillSelect(tbEl('tbd-department'), state.master.departments, { placeholder: 'Select department' });
       fillSelect(tbEl('tbd-project'), state.master.taskProjects, { placeholder: 'Select project' });
       fillSelect(tbEl('tbd-tasktype'), state.master.taskTypes, { placeholder: 'Select task type' });
@@ -12387,7 +12406,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
         fd.append('assigned_to', employee);
         fd.append('project_id', tbEl('tbd-project').value);
         fd.append('task_type_id', taskType);
-        fd.append('description', t.details ? `${t.title}\n${t.details}` : t.title);
+        fd.append('description', t.details || '');
         fd.append('hours_to_complete', hours);
         fd.append('target_date', date);
         fd.append('priority', tbEl('tbd-priority').value);
@@ -12417,7 +12436,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
       const wb = XLSX.utils.book_new();
       const tasks = XLSX.utils.aoa_to_sheet([
         TB_COLS,
-        ['Example: Weekly site visit report', 'Project name', 'Department name', 'Task type', 'Employee name (optional)', 'Medium', 'No', 'Task details (delete this example row)'],
+        ['Project name', 'Department name', 'Task type', 'Employee name (optional)', 'Medium', 'No', 'Example: Weekly site visit report details (delete this example row)'],
       ]);
       tasks['!cols'] = TB_COLS.map(() => ({ wch: 26 }));
       XLSX.utils.book_append_sheet(wb, tasks, 'Tasks');
@@ -12451,8 +12470,8 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
       const items = [];
       const warns = [];
       rows.forEach((r, i) => {
-        const title = get(r, 'Task Name');
-        if (!title || /^example:/i.test(title)) return;
+        const details = get(r, 'Description');
+        if (!details || /^example:/i.test(details)) return;
         const line = i + 2;
         const lookup = (col, list, key) => {
           const v = get(r, col);
@@ -12463,8 +12482,7 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
         };
         const pr = norm(get(r, 'Priority'));
         items.push({
-          title,
-          details: get(r, 'Description'),
+          details,
           project_id: lookup('Project', m.taskProjects),
           department_id: lookup('Department', m.departments),
           task_type_id: lookup('Task Type', m.taskTypes),
@@ -12500,7 +12518,6 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
           await api('/task-bank', {
             method: 'POST',
             body: {
-              title: tbEl('tb-title').value,
               details: tbEl('tb-details').value,
               department_id: tbEl('tb-department').value || null,
               assigned_to: tbEl('tb-employee').value || null,
@@ -12510,10 +12527,9 @@ import { isSitePortalOnlyStaff } from '../../lib/api';
               rescheduling_possible: tbEl('tb-reschedule').value,
             },
           });
-          // bulk entry: keep the common fields, clear only the per-task ones
-          tbEl('tb-title').value = '';
+          // bulk entry: keep the common fields, clear only the per-task one
           tbEl('tb-details').value = '';
-          tbEl('tb-title').focus();
+          tbEl('tb-details').focus();
           showToast('Saved to list ✅', 'success');
           await refreshTaskBank();
         } catch (err) { showFormMsg(msg, err.message); }

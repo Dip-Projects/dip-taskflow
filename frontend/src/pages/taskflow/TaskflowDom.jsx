@@ -1,4 +1,4 @@
-   /* Auto-converted from backend/legacy/index.html — keep element IDs for mountTaskflowApp bridge */
+/* Auto-converted from backend/legacy/index.html — keep element IDs for mountTaskflowApp bridge */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import MonthlyReport from '../site/MonthlyReport';
 import SiteReport from '../site/Sitereport';
@@ -100,38 +100,12 @@ export default function TaskflowDom() {
     const viewEl = document.getElementById(`view-${htmlKey}`);
     if (viewEl) viewEl.hidden = false;
   });
- 
+
   return (
     <>
       {/* APP SHELL */}
       <section id="appScreen" className="screen app-screen">
         <header className="topbar">
-          {/* ── Happy New Year 2027 banner with firecracker sparks ── */}
-          <div className="topbar-ny-banner" aria-hidden="true">
-            {/* Far-left burst cluster */}
-            <span className="topbar-ny-fw topbar-ny-fw--a1">✸</span>
-            <span className="topbar-ny-fw topbar-ny-fw--a2">✦</span>
-            <span className="topbar-ny-fw topbar-ny-fw--a3">★</span>
-            {/* Mid-left cluster */}
-            <span className="topbar-ny-fw topbar-ny-fw--b1">✦</span>
-            <span className="topbar-ny-fw topbar-ny-fw--b2">✸</span>
-            {/* Text */}
-            <span className="topbar-ny-text">
-              <span className="topbar-ny-spark topbar-ny-spark--l1">✦</span>
-              <span className="topbar-ny-spark topbar-ny-spark--l2">✸</span>
-              <span className="topbar-ny-happy">Happy New</span>
-              <span className="topbar-ny-year">&nbsp;2027</span>
-              <span className="topbar-ny-spark topbar-ny-spark--r1">✸</span>
-              <span className="topbar-ny-spark topbar-ny-spark--r2">✦</span>
-            </span>
-            {/* Mid-right cluster */}
-            <span className="topbar-ny-fw topbar-ny-fw--c1">✦</span>
-            <span className="topbar-ny-fw topbar-ny-fw--c2">★</span>
-            {/* Far-right burst cluster */}
-            <span className="topbar-ny-fw topbar-ny-fw--d1">✸</span>
-            <span className="topbar-ny-fw topbar-ny-fw--d2">✦</span>
-            <span className="topbar-ny-fw topbar-ny-fw--d3">★</span>
-          </div>
           <button id="menuToggle" className="icon-btn" aria-label="Toggle menu">☰</button>
           <div className="topbar-brand">
             <img src="https://drive.google.com/thumbnail?id=10FeV3emPMe-VCvGni66b2DOzNIPM3mGp&sz=w40"
@@ -270,9 +244,9 @@ export default function TaskflowDom() {
                       <button type="button" className="tf-dash-link" data-db-nav="sites">View all</button>
                     </div>
                     <div id="dbProjects" className="tf-dash-projects-list tf-dash-scroll">
-                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w60" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
-                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w75" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
-                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w40" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
+                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w60" style={{ margin: 0, flex: 1 }}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
+                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w75" style={{ margin: 0, flex: 1 }}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
+                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w40" style={{ margin: 0, flex: 1 }}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
                     </div>
                   </section>
 
@@ -284,9 +258,9 @@ export default function TaskflowDom() {
                     </div>
                     <div id="dbAvailTabs" className="tf-dash-avail-tabs"></div>
                     <div id="dbAvailGrid" className="tf-dash-avail-grid">
-                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w60" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
-                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w75" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
-                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w40" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
+                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w60" style={{ margin: 0, flex: 1 }}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
+                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w75" style={{ margin: 0, flex: 1 }}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
+                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w40" style={{ margin: 0, flex: 1 }}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
                     </div>
                   </section>
 
@@ -297,9 +271,9 @@ export default function TaskflowDom() {
                     </div>
                     <p className="tf-dash-hours-note">Lists tasks assigned in the selected range and counts accepted office time that overlaps it. Unaccepted tasks show 0 h; recorded holds are excluded.</p>
                     <div id="dbProjectHours" className="tf-dash-hours-list">
-                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w60" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
-                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w75" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
-                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w40" style={{margin:0,flex:1}}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
+                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w60" style={{ margin: 0, flex: 1 }}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
+                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w75" style={{ margin: 0, flex: 1 }}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
+                      <div className="tf-dash-skel-row"><div className="tf-dash-skel tf-dash-skel-line w40" style={{ margin: 0, flex: 1 }}></div><div className="tf-dash-skel tf-dash-skel-pill"></div></div>
                     </div>
                   </section>
 
@@ -317,7 +291,7 @@ export default function TaskflowDom() {
                       </div>
                     </div>
                     <div id="dbCalendar" className="tf-dash-cal-grid" aria-label="Calendar">
-                      <div className="tf-dash-skel-cal" style={{gridColumn:'1 / -1'}}>{Array.from({length:35}).map((_,i)=><div key={i} className="tf-dash-skel tf-dash-skel-day"></div>)}</div>
+                      <div className="tf-dash-skel-cal" style={{ gridColumn: '1 / -1' }}>{Array.from({ length: 35 }).map((_, i) => <div key={i} className="tf-dash-skel tf-dash-skel-day"></div>)}</div>
                     </div>
                     <div className="tf-dash-cal-detail" id="dbCalDetail">
                       <span className="tf-dash-chip" id="dbCalDetailDate">Select a date</span>
@@ -341,9 +315,9 @@ export default function TaskflowDom() {
                         <span className="tf-dash-chip" id="dbProgressMeta">Tasks</span>
                       </div>
                       <div id="dbProgress" className="tf-dash-progress-list">
-                        <div style={{marginBottom:12}}><div className="tf-dash-skel tf-dash-skel-line sm w40"></div><div className="tf-dash-skel tf-dash-skel-line" style={{height:8,width:'85%',margin:0}}></div></div>
-                        <div style={{marginBottom:12}}><div className="tf-dash-skel tf-dash-skel-line sm w60"></div><div className="tf-dash-skel tf-dash-skel-line" style={{height:8,width:'60%',margin:0}}></div></div>
-                        <div><div className="tf-dash-skel tf-dash-skel-line sm w40"></div><div className="tf-dash-skel tf-dash-skel-line" style={{height:8,width:'40%',margin:0}}></div></div>
+                        <div style={{ marginBottom: 12 }}><div className="tf-dash-skel tf-dash-skel-line sm w40"></div><div className="tf-dash-skel tf-dash-skel-line" style={{ height: 8, width: '85%', margin: 0 }}></div></div>
+                        <div style={{ marginBottom: 12 }}><div className="tf-dash-skel tf-dash-skel-line sm w60"></div><div className="tf-dash-skel tf-dash-skel-line" style={{ height: 8, width: '60%', margin: 0 }}></div></div>
+                        <div><div className="tf-dash-skel tf-dash-skel-line sm w40"></div><div className="tf-dash-skel tf-dash-skel-line" style={{ height: 8, width: '40%', margin: 0 }}></div></div>
                       </div>
                     </section>
 
@@ -388,7 +362,7 @@ export default function TaskflowDom() {
                       <span className="tf-dash-chip" id="dbHeatmapMeta">Last 28 days</span>
                     </div>
                     <div id="dbHeatmap" className="tf-dash-heatmap">
-                      <div className="tf-dash-skel-heat">{Array.from({length:28}).map((_,i)=><div key={i} className="tf-dash-skel tf-dash-skel-dot"></div>)}</div>
+                      <div className="tf-dash-skel-heat">{Array.from({ length: 28 }).map((_, i) => <div key={i} className="tf-dash-skel tf-dash-skel-dot"></div>)}</div>
                     </div>
                     <div className="tf-dash-legend" id="dbHeatmapLegend"></div>
                   </section>
@@ -565,17 +539,15 @@ export default function TaskflowDom() {
                     <div className="table-scroll">
                       <table className="data-table tb-table">
                         <colgroup>
-                          <col style={{ width: 190 }} />
-                          <col style={{ width: 150 }} />
-                          <col style={{ width: 150 }} />
-                          <col style={{ width: 130 }} />
-                          <col style={{ width: 80 }} />
-                          <col style={{ width: 210 }} />
-                          <col style={{ width: 110 }} />
+                          <col style={{ width: 160 }} />
+                          <col style={{ width: 160 }} />
+                          <col style={{ width: 140 }} />
+                          <col style={{ width: 85 }} />
+                          <col style={{ width: 260 }} />
+                          <col style={{ width: 115 }} />
                         </colgroup>
                         <thead>
                           <tr>
-                            <th>Task</th>
                             <th>Project</th>
                             <th>Department / Type</th>
                             <th>Assign to</th>
@@ -597,10 +569,6 @@ export default function TaskflowDom() {
 
                   <form id="tbForm" className="task-form">
                     <div className="field">
-                      <label htmlFor="tb-title">Task name <span className="req">*</span></label>
-                      <input id="tb-title" type="text" required />
-                    </div>
-                    <div className="field">
                       <label htmlFor="tb-project">Project</label>
                       <select id="tb-project"><option value="">Select project</option></select>
                     </div>
@@ -617,8 +585,8 @@ export default function TaskflowDom() {
                       <select id="tb-tasktype"><option value="">Select task type</option></select>
                     </div>
                     <div className="field">
-                      <label htmlFor="tb-details">Task description</label>
-                      <textarea id="tb-details" rows={3} placeholder="Describe the task in detail..."></textarea>
+                      <label htmlFor="tb-details">Task description <span className="req">*</span></label>
+                      <textarea id="tb-details" rows={3} placeholder="Describe the task in detail..." required></textarea>
                     </div>
                     <div className="field-grid">
                       <div className="field">
@@ -675,7 +643,7 @@ export default function TaskflowDom() {
                     aria-label="Open filters"
                   >
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="11" y1="18" x2="13" y2="18"/>
+                      <line x1="4" y1="6" x2="20" y2="6" /><line x1="8" y1="12" x2="16" y2="12" /><line x1="11" y1="18" x2="13" y2="18" />
                     </svg>
                     <span className="filter-active-dot"></span>
                   </button>
@@ -905,7 +873,7 @@ export default function TaskflowDom() {
                         aria-label="Open filters"
                       >
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="11" y1="18" x2="13" y2="18"/>
+                          <line x1="4" y1="6" x2="20" y2="6" /><line x1="8" y1="12" x2="16" y2="12" /><line x1="11" y1="18" x2="13" y2="18" />
                         </svg>
                         <span className="filter-active-dot"></span>
                       </button>
@@ -1011,7 +979,7 @@ export default function TaskflowDom() {
                         aria-label="Open filters"
                       >
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="11" y1="18" x2="13" y2="18"/>
+                          <line x1="4" y1="6" x2="20" y2="6" /><line x1="8" y1="12" x2="16" y2="12" /><line x1="11" y1="18" x2="13" y2="18" />
                         </svg>
                         <span className="filter-active-dot"></span>
                       </button>
@@ -1569,7 +1537,16 @@ export default function TaskflowDom() {
                 <p className="view-sub">MIS Support only. Uncheck a box to hide that screen. Team chat (office + site groups) for Site engineer / Site head is how site people see team group and project group — tick those if they cannot see chat.</p>
               </div>
               <div className="table-card table-card--stack">
-                <div className="table-scroll">
+                <div className="visibility-search-bar">
+                  <input
+                    type="search"
+                    id="visibilitySearchInput"
+                    className="visibility-search-input"
+                    placeholder="Search screens…"
+                    aria-label="Search screens"
+                  />
+                </div>
+                <div className="table-scroll visibility-table-scroll">
                   <table className="data-table" id="visibilityTable">
                     <thead>
                       <tr>
@@ -1995,7 +1972,7 @@ export default function TaskflowDom() {
                 <p className="view-sub">Tasks where admin/verifier has requested changes — review the note and make updates.</p>
               </div>x
               <div id="updationsList" className="task-list" style={{ marginTop: 20 }}></div>
-            </section>  
+            </section>
 
             {/* RECURRING TASKS */}
             <section id="view-recurring" className="view" hidden={true}>
@@ -2022,7 +1999,7 @@ export default function TaskflowDom() {
                       aria-label="Open filters"
                     >
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="11" y1="18" x2="13" y2="18"/>
+                        <line x1="4" y1="6" x2="20" y2="6" /><line x1="8" y1="12" x2="16" y2="12" /><line x1="11" y1="18" x2="13" y2="18" />
                       </svg>
                       <span className="filter-active-dot"></span>
                     </button>
@@ -2161,7 +2138,7 @@ export default function TaskflowDom() {
                       aria-label="Open filters"
                     >
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="11" y1="18" x2="13" y2="18"/>
+                        <line x1="4" y1="6" x2="20" y2="6" /><line x1="8" y1="12" x2="16" y2="12" /><line x1="11" y1="18" x2="13" y2="18" />
                       </svg>
                       <span className="filter-active-dot"></span>
                     </button>

@@ -1,6 +1,7 @@
 const express = require('express');
 const supabase = require('../lib/supabaseClient');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
+const { mergeMap, canSee } = require('../lib/navVisibility');
 const { createClientAccount } = require('../lib/createClientAccount');
 const { getDayInterval, parseWeeklyDayFrequency } = require('../lib/recurringSchedule');
 const { normalizeSitePersonIds } = require('../lib/sitePersonnel');
@@ -332,7 +333,23 @@ async function fetchSiteReportCounts(projects, peopleById, period) {
   return { dprCounts, wprCounts };
 }
 
-router.get('/task-deliverables', requireAdmin, async (req, res) => {
+async function requireTaskDeliverablesAccess(req, res, next) {
+  try {
+    const [settings, me] = await Promise.all([
+      supabase.from('app_settings').select('value').eq('key', 'nav_visibility').maybeSingle(),
+      supabase.from('users').select('*').eq('id', req.user.id).maybeSingle(),
+    ]);
+    const map = mergeMap(settings?.data?.value || null);
+    if (canSee('task-deliverables', { ...req.user, ...(me?.data || {}) }, map)) return next();
+  } catch (err) {
+    console.error('Task deliverables access check failed:', err.message);
+  }
+  return res.status(403).json({
+    error: 'You do not have access to Task Deliverables. Ask MIS to enable it in "Who sees what".',
+  });
+}
+
+router.get('/task-deliverables', requireTaskDeliverablesAccess, async (req, res) => {
   try {
     let period = null;
     const rawMonth = String(req.query.month || '').trim();

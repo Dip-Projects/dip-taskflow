@@ -6,7 +6,7 @@ const router = express.Router();
 router.use(requireAuth, requireAdmin);
 
 const SELECT = `
-  id, title, details, project_id, task_type_id, department_id, assigned_to,
+  id, details, project_id, task_type_id, department_id, assigned_to,
   priority, rescheduling_possible, times_delegated, last_delegated_at, created_at,
   project:projects ( id, name )
 `;
@@ -14,7 +14,6 @@ const SELECT = `
 function cleanRow(b, userId) {
   return {
     created_by: userId,
-    title: String(b.title || '').trim(),
     details: String(b.details || '').trim() || null,
     project_id: b.project_id || null,
     task_type_id: b.task_type_id || null,
@@ -39,7 +38,7 @@ router.get('/', async (req, res) => {
 // Save one task
 router.post('/', async (req, res) => {
   const row = cleanRow(req.body || {}, req.user.id);
-  if (!row.title) return res.status(400).json({ error: 'Task name is required' });
+  if (!row.details) return res.status(400).json({ error: 'Task description is required' });
   const { data, error } = await supabase.from('task_bank').insert(row).select(SELECT).single();
   if (error) return res.status(500).json({ error: error.message });
   res.status(201).json(data);
@@ -48,7 +47,7 @@ router.post('/', async (req, res) => {
 // Save many (Excel upload)
 router.post('/bulk', async (req, res) => {
   const items = Array.isArray(req.body?.items) ? req.body.items : [];
-  const rows = items.map((b) => cleanRow(b, req.user.id)).filter((r) => r.title);
+  const rows = items.map((b) => cleanRow(b, req.user.id)).filter((r) => r.details);
   if (!rows.length) return res.status(400).json({ error: 'No valid tasks found' });
   if (rows.length > 300) return res.status(400).json({ error: 'Max 300 tasks per upload' });
   const { error } = await supabase.from('task_bank').insert(rows);

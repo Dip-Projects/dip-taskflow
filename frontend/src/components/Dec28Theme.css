@@ -70,8 +70,8 @@
   display: block;
 }
 
-/* ── All table headers: dark blue bg + realistic slow-bursting yellow/golden fireworks (excludes FMS) ── */
-.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table) thead th {
+/* ── All table headers: dark blue bg + realistic slow-bursting yellow/golden fireworks (excludes FMS & Task Deliverables) ── */
+.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table):not(#view-task-deliverables table):not(.task-deliverables-table):not(.task-deliverables-excel-preview) thead th {
   position: relative;
   overflow: hidden;
   color: #ffffff !important;
@@ -80,14 +80,51 @@
 }
 
 .dec28-theme #thTable thead th,
-.dec28-theme #appScreen .tf-hist-table:not(.fms-table):not(#view-fms table) thead th,
-.dec28-theme #appScreen .data-table:not(.fms-table):not(#view-fms table) thead th,
-.dec28-theme .data-table:not(.fms-table):not(#view-fms table) thead th {
+.dec28-theme #appScreen .tf-hist-table:not(.fms-table):not(#view-fms table):not(#view-task-deliverables table) thead th,
+.dec28-theme #appScreen .data-table:not(.fms-table):not(#view-fms table):not(#view-task-deliverables table):not(.task-deliverables-table) thead th,
+.dec28-theme .data-table:not(.fms-table):not(#view-fms table):not(#view-task-deliverables table):not(.task-deliverables-table) thead th {
   position: sticky;
   top: 0;
 }
 
-.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table) thead th::after {
+/* ── Who sees what: search bar + sticky scrollable header ── */
+.visibility-search-bar {
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #fff;
+}
+
+.visibility-search-input {
+  width: 100%;
+  max-width: 340px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  color: #0f172a;
+  background: #fff;
+}
+
+.visibility-search-input:focus {
+  outline: none;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.visibility-table-scroll {
+  max-height: min(62vh, 560px);
+  overflow-y: auto;
+  overflow-x: auto;
+}
+
+#visibilityTable thead th {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 3 !important;
+}
+
+.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table):not(#view-task-deliverables table):not(.task-deliverables-table):not(.task-deliverables-excel-preview) thead th::after {
   content: "";
   position: absolute;
   top: 50%;
@@ -104,12 +141,12 @@
   animation: dec28-th-burst 6.4s cubic-bezier(0.16, 0.84, 0.36, 1) infinite;
 }
 
-.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table) thead th:nth-child(2n)::after {
+.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table):not(#view-task-deliverables table):not(.task-deliverables-table):not(.task-deliverables-excel-preview) thead th:nth-child(2n)::after {
   animation-delay: -2.2s;
   animation-duration: 7.0s;
 }
 
-.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table) thead th:nth-child(3n)::after {
+.dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table):not(#view-task-deliverables table):not(.task-deliverables-table):not(.task-deliverables-excel-preview) thead th:nth-child(3n)::after {
   animation-delay: -4.4s;
   animation-duration: 7.6s;
 }
@@ -138,7 +175,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table) thead th::after {
+  .dec28-theme table:not(.fms-table):not(#view-fms table):not(.fms-sheet table):not(.wvd-table-wrap table):not(#view-task-deliverables table):not(.task-deliverables-table):not(.task-deliverables-excel-preview) thead th::after {
     animation: none !important;
     opacity: 0.65 !important;
     transform: translateY(-50%) scale(0.9) !important;

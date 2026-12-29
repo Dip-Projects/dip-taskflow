@@ -7,7 +7,6 @@ export function isDec28Theme(date = new Date()) {
     && date.getMonth() === 11
     && date.getDate() >= 28;
 }
-
 export function useDec28Theme() {
   const [active, setActive] = useState(() => isDec28Theme());
 
