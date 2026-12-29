@@ -13,7 +13,7 @@ import SiteReport from "../site/Sitereport";
 import MyReports from "../site/MyReports";
 import WprReport from "./WprReport";
 import { reportDateToISO } from "../../lib/wprDates";
-import { buildSiteDprRows } from "./dprSiteStatus";
+import { buildEngineerDprRows, buildSiteDprRows } from "./dprSiteStatus";
 import SvrReport from "../site/SvrReport";
 import {
   resolveApprovalChain,
@@ -2735,7 +2735,7 @@ function dprDateKey(value) {
   return "";
 }
 
-async function resolveDprFallbackRoster(sites) {
+async function resolveDprFallbackRoster(sites, includeAllEngineers = false) {
   const results = await Promise.all([
     fromMaybe("site_user_details", (q) =>
       q.select("username, name, role, department, site_name, site_names, status")
@@ -2793,7 +2793,7 @@ async function resolveDprFallbackRoster(sites) {
     addPerson(
       row.user_name,
       row.full_name || existing?.name || row.user_name,
-      existing?.roles.size ? "" : "Site Engineer",
+      includeAllEngineers || !existing?.roles.size ? "Site Engineer" : "",
       "",
       { site_name: row.site_name }
     );
@@ -2813,11 +2813,13 @@ async function resolveDprFallbackRoster(sites) {
       if (!roster) return;
       const hasCoordinatorRole = [...person.roles].some((role) => /co-?ordinator|in-?charge/i.test(role));
       const hasInchargeRole = [...person.roles].some((role) => /in-?charge/i.test(role));
+      const hasTeamLeaderRole = [...person.roles].some((role) => /team[\s_-]*leader/i.test(role));
       const isHeadRole = [...person.roles].some((role) => /\bhead\b/i.test(role));
       const isSiteEngineer =
         !hasCoordinatorRole && !isHeadRole && [...person.roles].some((role) => normKey(role).includes("site engineer"));
+      const isEngineer = isSiteEngineer || hasCoordinatorRole || hasInchargeRole || hasTeamLeaderRole;
       const roleRank = isSiteEngineer ? 1 : hasCoordinatorRole && !hasInchargeRole ? 2 : hasInchargeRole ? 3 : 4;
-      roster.push({ key: personKey, name: person.name, roleRank, isHeadRole });
+      roster.push({ key: personKey, name: person.name, roleRank, isHeadRole, isEngineer });
     });
   });
   rosterBySite.forEach((roster, key) => {
@@ -2831,13 +2833,67 @@ async function resolveDprFallbackRoster(sites) {
         isHeadRole: person.isHeadRole || previous?.isHeadRole || false,
       });
     });
-    const selected = [...unique.values()]
+    const candidates = [...unique.values()]
       .filter((person) => !person.isHeadRole)
-      .sort((a, b) => a.roleRank - b.roleRank || a.name.localeCompare(b.name))
-      .slice(0, 1);
+      .sort((a, b) => a.roleRank - b.roleRank || a.name.localeCompare(b.name));
+    const selected = includeAllEngineers
+      ? candidates.filter((person) => person.isEngineer)
+      : candidates.slice(0, 1);
     rosterBySite.set(key, selected);
   });
   return { rosterBySite, clientKeys };
+}
+
+async function resolveDprEmployeeRoster(sites) {
+  const [fallback, projects] = await Promise.all([
+    resolveDprFallbackRoster(sites, true),
+    api("/sites"),
+  ]);
+  const rosterBySite = new Map(sites.map((site) => [normKey(site), new Map()]));
+  const addPerson = (site, name, aliases = []) => {
+    const siteRoster = rosterBySite.get(normKey(site));
+    const display = String(name || "").trim();
+    if (!siteRoster || !display) return;
+    const keys = new Set([display, ...aliases].map(normKey).filter(Boolean));
+    let person = [...siteRoster.values()].find((candidate) =>
+      [...keys].some((key) => candidate.aliases.has(key))
+    );
+    if (!person) {
+      person = { name: display, aliases: new Set() };
+      siteRoster.set(normKey(display), person);
+    } else {
+      person.name = preferDisplayName(person.name, display);
+    }
+    keys.forEach((key) => person.aliases.add(key));
+  };
+
+  fallback.rosterBySite.forEach((people, siteKey) => {
+    people.forEach((person) => addPerson(siteKey, person.name, [person.key]));
+  });
+  (Array.isArray(projects) ? projects : []).forEach((project) => {
+    const leaders = [
+      ...(Array.isArray(project.team_leaders) ? project.team_leaders : []),
+      project.team_leader,
+      project.site_engineer,
+    ].filter(Boolean);
+    leaders.forEach((leader) =>
+      addPerson(
+        project.name,
+        leader.full_name || leader.name || leader.username,
+        [leader.username, leader.id],
+      )
+    );
+  });
+
+  return new Map(
+    [...rosterBySite].map(([site, people]) => [
+      site,
+      [...people.values()].map((person) => ({
+        name: person.name,
+        aliases: [...person.aliases],
+      })),
+    ])
+  );
 }
 
 async function resolveDprManagerKeys() {
@@ -2870,9 +2926,9 @@ async function resolveDprManagerKeys() {
   return managerKeys;
 }
 
-// Site heads get engineer rows; the PC portal can aggregate status by site.
+// DPR sheets support engineer rows, all assigned engineers, or site-level status.
 // Each day carries { morning, evening } status: "DONE" | "PEND".
-async function fetchDprSheet(sites, from, to, siteWise = false) {
+async function fetchDprSheet(sites, from, to, siteWise = false, employeeWise = false) {
   if (!from || !to) return { rows: [], dates: [] };
 
   const activeSites = await collectAllSiteNames();
@@ -2890,7 +2946,10 @@ async function fetchDprSheet(sites, from, to, siteWise = false) {
   let fallbackRoster = new Map();
   let clientKeys = new Set();
   let leaveDays = new Set();
-  if (!siteWise) {
+  let employeeRosterBySite = new Map();
+  if (employeeWise) {
+    employeeRosterBySite = await resolveDprEmployeeRoster(uniqueSites);
+  } else if (!siteWise) {
     const [roster, approvedLeaveDays] = await Promise.all([
       resolveDprFallbackRoster(uniqueSites),
       fetchApprovedLeaveDays(from, to),
@@ -2918,6 +2977,12 @@ async function fetchDprSheet(sites, from, to, siteWise = false) {
 
   if (siteWise) {
     return { rows: buildSiteDprRows(uniqueSites, dates, data, dprDateKey), dates };
+  }
+  if (employeeWise) {
+    return {
+      rows: buildEngineerDprRows(uniqueSites, dates, employeeRosterBySite, data, dprDateKey),
+      dates,
+    };
   }
 
   // siteKey -> engineerKey -> { display, days: Map<ymd, { morning, evening }> }
@@ -4489,7 +4554,13 @@ function AllDrawings({ drawings, loading, onAddClick }) {
 // DPR SHEET SCREEN
 // \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
 
-export function DprSheetReport({ sites, scopeKeys = null, autoToday = false, siteWise = false }) {
+export function DprSheetReport({
+  sites,
+  scopeKeys = null,
+  autoToday = false,
+  siteWise = false,
+  employeeWise = false,
+}) {
   const istToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const normK = (v) => String(v || "").trim().toLowerCase();
   const [from, setFrom] = useState(() => (autoToday ? istToday() : ""));
@@ -4503,7 +4574,7 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false, sit
     setBusy(true);
     setErr("");
     try {
-      const data = await fetchDprSheet(sites, from, to, siteWise);
+      const data = await fetchDprSheet(sites, from, to, siteWise, employeeWise);
       if (!siteWise && scopeKeys && scopeKeys.size && Array.isArray(data?.rows)) {
         data.rows = data.rows.filter((r) => {
           if (r.noSubmission) {
@@ -4551,8 +4622,10 @@ export function DprSheetReport({ sites, scopeKeys = null, autoToday = false, sit
 
           {result.rows.length === 0 ? (
             <div className="empty-state">
-              <div className="empty-title">No sites found</div>
-              <div className="empty-sub">No sites are assigned to your account.</div>
+              <div className="empty-title">{employeeWise ? "No engineers found" : "No sites found"}</div>
+              <div className="empty-sub">
+                {employeeWise ? "No engineers are assigned to these sites." : "No sites are assigned to your account."}
+              </div>
             </div>
           ) : (
             <div style={{ overflowX: "auto" }}>
@@ -4835,6 +4908,7 @@ const BASE_NAV = [
   { key: "employee-percent", label: "Employee Percentage", icon: Ico.navPie },
   { key: "employee-overall", label: "Employee Overall Report", icon: Ico.navAward },
   { key: "dpr", label: "Daily Report (DPR)", icon: Ico.dpr },
+  { key: "employee-dpr", label: "Emp Wise DPR", icon: Ico.dpr, pcOnly: true },
   { key: "wpr-report", label: "WPR Report", icon: Ico.navBars, pcOnly: true },
   { key: "svr-report", label: "SVR Report", icon: Ico.navPin, pcOnly: true },
   { key: "site-report", label: "Site Visit Report", icon: Ico.navBuilding },
@@ -4880,6 +4954,7 @@ const NAV_COLORS = {
   "employee-percent": "#7c3aed",
   "employee-overall": "#be185d",
   dpr: "#16a34a",
+  "employee-dpr": "#15803d",
   "wpr-report": "#0d9488",
   "svr-report": "#ea580c",
   "site-report": "#b45309",
@@ -6452,6 +6527,8 @@ useEffect(() => {
               <EmployeeOverallReport />
             ) : activeTab === "dpr" ? (
               <DprSheetReport sites={sites} siteWise />
+            ) : activeTab === "employee-dpr" ? (
+              <DprSheetReport sites={sites} employeeWise />
             ) : activeTab === "site-report" ? (
               <SiteReport user={user} />
             ) : activeTab === "my-reports" ? (
