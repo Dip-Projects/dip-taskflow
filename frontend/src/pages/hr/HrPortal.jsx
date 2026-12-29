@@ -1622,8 +1622,11 @@ function AttendanceView() {
     let [shiftStart, shiftEnd] = SHIFTS[groups[r.user_name]] || SHIFTS.boy;
     // Saturday: everyone leaves at 6:30 pm
     if (shiftEnd && new Date(`${r.date}T00:00:00Z`).getUTCDay() === 6) shiftEnd = '18:30';
+    const worked = i && o ? Math.max(0, mins(o) - mins(i)) : 0;
+    // Sunday: all time worked is overtime, with no late or early going
+    if (new Date(`${r.date}T00:00:00Z`).getUTCDay() === 0) return { worked, late: 0, early: 0, ot: over10(worked) };
     return {
-      worked: i && o ? Math.max(0, mins(o) - mins(i)) : 0,
+      worked,
       late: i && shiftStart ? over10(mins(i) - mins(shiftStart)) : 0,
       early: o && shiftEnd && done ? over10(mins(shiftEnd) - mins(o)) : 0,
       ot: i && o && shiftStart && shiftEnd ? over10(mins(o) - mins(i) - (mins(shiftEnd) - mins(shiftStart))) : 0,
