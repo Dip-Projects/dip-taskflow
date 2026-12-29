@@ -1125,6 +1125,26 @@ router.put('/attendance-groups', requireAdminOrHr, async (req, res) => {
   }
 });
 
+// HR fills an Out time that the employee forgot to punch
+router.put('/attendance/:id/clock-out', requireAdminOrHr, async (req, res) => {
+  try {
+    const time = String(req.body.time || '');
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return res.status(400).json({ error: 'Enter time as HH:MM, for example 16:00' });
+    const { data: row, error } = await supabase.from('attendance')
+      .select('id, date, clock_in, clock_out').eq('id', req.params.id).maybeSingle();
+    if (error) throw error;
+    if (!row || !row.clock_in) return res.status(404).json({ error: 'No clock-in found for this day' });
+    if (row.clock_out) return res.status(409).json({ error: 'Out time is already filled' });
+    const out = new Date(`${row.date}T${time}:00+05:30`);
+    if (out <= new Date(row.clock_in)) return res.status(400).json({ error: 'Out time must be after In time' });
+    const { error: e2 } = await supabase.from('attendance').update({ clock_out: out.toISOString() }).eq('id', row.id);
+    if (e2) throw e2;
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/attendance', requireAdminOrHr, async (req, res) => {
   try {
     const from = String(req.query.from || '').trim() || null;

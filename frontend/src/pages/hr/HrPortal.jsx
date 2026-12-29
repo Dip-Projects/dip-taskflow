@@ -1674,6 +1674,17 @@ function AttendanceView() {
     ...Object.values(totals).map((t) => [t.name, t.days, hm(t.worked), t.lateDays, hm(t.late), t.earlyDays, hm(t.early), t.otDays, hm(t.ot)]),
   ];
 
+  const addOutTime = async (r) => {
+    const time = window.prompt(`Out time for ${r.name || r.user_name} on ${r.date} (24 hour, e.g. 16:00)`);
+    if (!time) return;
+    try {
+      await api(`/hr/attendance/${r.id}/clock-out`, { method: 'PUT', body: JSON.stringify({ time: time.trim().padStart(5, '0') }) });
+      load();
+    } catch (e) {
+      setError(e.message || 'Could not save Out time');
+    }
+  };
+
   const downloadExcel = async () => {
     try {
       const XLSX = await import('xlsx');
@@ -1810,7 +1821,9 @@ function AttendanceView() {
                     <td>{r.user_name || '—'}</td>
                     <td><span className={`hr-badge ${statusBadge(r.status)}`}>{r.status || '—'}</span></td>
                     <td>{r.clock_in ? new Date(r.clock_in).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
-                    <td>{r.clock_out ? new Date(r.clock_out).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
+                    <td>{r.clock_out ? new Date(r.clock_out).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : office && r.clock_in && r.date < todayISO()
+                      ? <button type="button" className="hr-btn ghost" onClick={() => addOutTime(r)}>Add out time</button>
+                      : '—'}</td>
                     {office && ['worked', 'late', 'early', 'ot'].map((k) => <td key={k}>{hm(calc(r)[k])}</td>)}
                   </tr>
                 ))
