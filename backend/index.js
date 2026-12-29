@@ -62,6 +62,7 @@ app.use('/api/recurring-tasks', require('./routes/recurring_tasks'));
 app.use('/api/task-bank',       require('./routes/task_bank'));
 app.use('/api/task-checklists', require('./routes/task_checklists'));
 app.use('/api/leaves',          require('./routes/leaves'));
+app.use('/api/hr/essl',         require('./routes/hr_essl'));
 app.use('/api/hr',              require('./routes/hr'));
 app.use('/api/tickets',         require('./routes/tickets'));
 app.use('/api/drawings',        require('./routes/drawings'));

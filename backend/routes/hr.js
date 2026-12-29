@@ -1102,6 +1102,29 @@ async function fetchAttendanceRows({ from, to, dateEq } = {}) {
 }
 
 /** HR/admin: list attendance from existing public.attendance (Site clock-in data). */
+router.get('/attendance-groups', requireAdminOrHr, async (req, res) => {
+  try {
+    res.json({ groups: await readJson('hr/_meta/office_groups.json', {}) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Saves one employee's timing group: girl, boy or blank
+router.put('/attendance-groups', requireAdminOrHr, async (req, res) => {
+  try {
+    const user = String(req.body.user_name || '').trim();
+    const group = ['girl', 'boy'].includes(req.body.group) ? req.body.group : '';
+    if (!user) return res.status(400).json({ error: 'user_name required' });
+    const groups = await readJson('hr/_meta/office_groups.json', {}, { strict: true });
+    groups[user] = group;
+    await writeJson('hr/_meta/office_groups.json', groups);
+    res.json({ groups });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/attendance', requireAdminOrHr, async (req, res) => {
   try {
     const from = String(req.query.from || '').trim() || null;
@@ -1131,8 +1154,23 @@ router.get('/attendance', requireAdminOrHr, async (req, res) => {
       });
     }
 
+    // App clock-ins carry a photo or location; rows without either came from the eSSL machine
+    const appIds = new Set();
+    for (let page = 0; page < 30; page++) {
+      let aq = supabase.from('attendance').select('id')
+        .or('clock_in_image.not.is.null,clock_in_location.not.is.null');
+      if (date) aq = aq.eq('date', date);
+      if (from) aq = aq.gte('date', from);
+      if (to) aq = aq.lte('date', to);
+      const { data, error } = await aq.order('id').range(page * 1000, page * 1000 + 999);
+      if (error) throw error;
+      (data || []).forEach((a) => appIds.add(a.id));
+      if (!data || data.length < 1000) break;
+    }
+
     const attendance = rows.map((r) => ({
       id: r.id,
+      source: appIds.has(r.id) ? 'site' : 'office',
       date: r.date,
       user_name: r.user_name,
       name: nameByUser[r.user_name] || r.user_name || null,

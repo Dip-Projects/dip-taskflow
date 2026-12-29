@@ -1570,6 +1570,10 @@ function AttendanceView() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
+  const [section, setSection] = useState('office');
+  const [timeFrom, setTimeFrom] = useState('');
+  const [timeTo, setTimeTo] = useState('');
+  const istTime = (v) => (v ? new Date(v).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata' }).slice(0, 5) : '');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1590,7 +1594,46 @@ function AttendanceView() {
     load();
   }, [load]);
 
+  const [groups, setGroups] = useState({});
+  const SHIFTS = { girl: ['09:30', '18:30'], boy: ['09:00', '19:00'] };
+
+  useEffect(() => {
+    api('/hr/attendance-groups').then((d) => setGroups(d.groups || {})).catch((e) => setError(e.message));
+  }, []);
+
+  const saveGroup = async (user_name, group) => {
+    try {
+      const d = await api('/hr/attendance-groups', { method: 'PUT', body: JSON.stringify({ user_name, group }) });
+      setGroups(d.groups);
+    } catch (e) {
+      setError(e.message || 'Could not save timing');
+    }
+  };
+  const office = section === 'office';
+  const mins = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const hm = (m) => (m ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : '—');
+  const over10 = (m) => (m > 10 ? m : 0); // 10 minutes or less is not counted
+
+  const calc = (r) => {
+    const i = istTime(r.clock_in);
+    const o = istTime(r.clock_out);
+    // Today's last punch may not be the final one, so early going waits until tomorrow
+    const done = r.date < todayISO();
+    let [shiftStart, shiftEnd] = SHIFTS[groups[r.user_name]] || SHIFTS.boy;
+    // Saturday: everyone leaves at 6:30 pm
+    if (shiftEnd && new Date(`${r.date}T00:00:00Z`).getUTCDay() === 6) shiftEnd = '18:30';
+    return {
+      worked: i && o ? Math.max(0, mins(o) - mins(i)) : 0,
+      late: i && shiftStart ? over10(mins(i) - mins(shiftStart)) : 0,
+      early: o && shiftEnd && done ? over10(mins(shiftEnd) - mins(o)) : 0,
+      ot: i && o && shiftStart && shiftEnd ? over10(mins(o) - mins(i) - (mins(shiftEnd) - mins(shiftStart))) : 0,
+    };
+  };
+
   const filtered = rows.filter((r) => {
+    if (r.source !== section) return false;
+    const t = istTime(r.clock_in);
+    if ((timeFrom && (!t || t < timeFrom)) || (timeTo && (!t || t > timeTo))) return false;
     const s = q.trim().toLowerCase();
     if (!s) return true;
     return (
@@ -1600,8 +1643,71 @@ function AttendanceView() {
     );
   });
 
+  const people = [...new Map(rows.filter((r) => r.source === section).map((r) => [r.user_name, r.name || r.user_name]))]
+    .sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+
+  const totals = {};
+  filtered.forEach((r) => {
+    const c = calc(r);
+    const t = (totals[r.user_name] ||= { name: r.name || r.user_name, days: 0, worked: 0, late: 0, lateDays: 0, early: 0, earlyDays: 0, ot: 0, otDays: 0 });
+    t.days += 1;
+    t.worked += c.worked;
+    ['late', 'early', 'ot'].forEach((k) => {
+      t[k] += c[k];
+      if (c[k]) t[`${k}Days`] += 1;
+    });
+  });
+
+  const clock = (v) => (v ? new Date(v).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : '—');
+  const detail = () => [
+    ['Date', 'Employee', 'Clock in', 'Clock out', 'Worked', 'Late by', 'Early by', 'Overtime'],
+    ...filtered.map((r) => {
+      const c = calc(r);
+      return [r.date, r.name || r.user_name, clock(r.clock_in), clock(r.clock_out), hm(c.worked), hm(c.late), hm(c.early), hm(c.ot)];
+    }),
+  ];
+  const summary = () => [
+    ['Employee', 'Days', 'Worked', 'Late days', 'Late time', 'Early days', 'Early time', 'Overtime days', 'Overtime'],
+    ...Object.values(totals).map((t) => [t.name, t.days, hm(t.worked), t.lateDays, hm(t.late), t.earlyDays, hm(t.early), t.otDays, hm(t.ot)]),
+  ];
+
+  const downloadExcel = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summary()), 'Summary');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(detail()), 'Daily');
+      XLSX.writeFile(wb, `office-attendance_${from}_to_${to}.xlsx`);
+    } catch (e) {
+      setError(e.message || 'Excel download failed');
+    }
+  };
+
+  const downloadPdf = async () => {
+    try {
+      const { jsPDF } = await import('jspdf');
+      const { default: autoTable } = await import('jspdf-autotable');
+      const doc = new jsPDF({ orientation: 'landscape' });
+      doc.text(`Dip Projects - Office Attendance (${from} to ${to})`, 14, 14);
+      const [sumHead, ...sumBody] = summary();
+      autoTable(doc, { startY: 20, head: [sumHead], body: sumBody.map((row) => row.map((c) => (c === '—' ? '-' : c))), styles: { fontSize: 8 } });
+      const [head, ...body] = detail().map((row) => row.map((c) => (c === '—' ? '-' : c)));
+      autoTable(doc, { startY: doc.lastAutoTable.finalY + 8, head: [head], body, styles: { fontSize: 8 } });
+      doc.save(`office-attendance_${from}_to_${to}.pdf`);
+    } catch (e) {
+      setError(e.message || 'PDF download failed');
+    }
+  };
+
   return (
     <div className="hr-panel">
+      <div className="hr-toolbar">
+        {[['office', 'Office (eSSL)'], ['site', 'Site (App)']].map(([id, label]) => (
+          <button key={id} type="button" className={section === id ? 'hr-btn' : 'hr-btn ghost'} onClick={() => setSection(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="hr-toolbar hr-date-row">
         <label className="hr-field">
           <span className="hr-field-label">From</span>
@@ -1611,18 +1717,68 @@ function AttendanceView() {
           <span className="hr-field-label">To</span>
           <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
         </label>
+        <label className="hr-field">
+          <span className="hr-field-label">In time from</span>
+          <input type="time" value={timeFrom} onChange={(e) => setTimeFrom(e.target.value)} />
+        </label>
+        <label className="hr-field">
+          <span className="hr-field-label">In time to</span>
+          <input type="time" value={timeTo} onChange={(e) => setTimeTo(e.target.value)} />
+        </label>
         <label className="hr-field hr-field--grow">
-          <span className="hr-field-label">Search</span>
+          <span className="hr-field-label">Employee name</span>
           <input
             type="search"
+            list="att-names"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search name / site…"
+            placeholder="Type or choose a name…"
             autoComplete="off"
           />
+          <datalist id="att-names">
+            {people.map(([user, name]) => <option key={user} value={name} />)}
+          </datalist>
         </label>
         <button type="button" className="hr-btn ghost" onClick={load}>Refresh</button>
       </div>
+      {office && people.length > 0 && (
+        <details style={{ marginBottom: 12 }}>
+          <summary>Girls list (tick once)</summary>
+          {people.map(([user, name]) => (
+            <label key={user} style={{ display: 'inline-block', margin: '6px 16px 0 0' }}>
+              <input type="checkbox" checked={groups[user] === 'girl'} onChange={(e) => saveGroup(user, e.target.checked ? 'girl' : 'boy')} /> {name}
+            </label>
+          ))}
+        </details>
+      )}
+      {office && !loading && filtered.length > 0 && (
+        <div className="hr-table-wrap" style={{ marginBottom: 16 }}>
+          <table className="hr-table">
+            <thead>
+              <tr><th>Employee</th><th>Timing</th><th>Days</th><th>Worked</th><th>Late</th><th>Early going</th><th>Overtime</th></tr>
+            </thead>
+            <tbody>
+              {Object.entries(totals).map(([user, t]) => (
+                <tr key={user}>
+                  <td>{t.name}</td>
+                  <td>{groups[user] === 'girl' ? '9:30 – 6:30' : '9:00 – 7:00'}</td>
+                  <td>{t.days}</td>
+                  <td>{hm(t.worked)}</td>
+                  <td>{t.lateDays ? `${t.lateDays} days · ${hm(t.late)}` : '—'}</td>
+                  <td>{t.earlyDays ? `${t.earlyDays} days · ${hm(t.early)}` : '—'}</td>
+                  <td>{t.otDays ? `${t.otDays} days · ${hm(t.ot)}` : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {office && (
+        <div className="hr-toolbar">
+          <button type="button" className="hr-btn" onClick={downloadExcel} disabled={loading || !filtered.length}>Download Excel</button>
+          <button type="button" className="hr-btn ghost" onClick={downloadPdf} disabled={loading || !filtered.length}>Download PDF</button>
+        </div>
+      )}
       {error && <div className="hr-error">{error}</div>}
       {loading ? (
         <div className="hr-empty">Loading attendance…</div>
@@ -1637,11 +1793,12 @@ function AttendanceView() {
                 <th>Status</th>
                 <th>Clock in</th>
                 <th>Clock out</th>
+                {office && <><th>Worked</th><th>Late by</th><th>Early by</th><th>Overtime</th></>}
               </tr>
             </thead>
             <tbody>
               {!filtered.length ? (
-                <tr><td colSpan={6} className="hr-empty">No attendance in this range.</td></tr>
+                <tr><td colSpan={office ? 10 : 6} className="hr-empty">No attendance in this range.</td></tr>
               ) : (
                 filtered.map((r) => (
                   <tr key={r.id || `${r.date}-${r.user_name}`}>
@@ -1649,8 +1806,9 @@ function AttendanceView() {
                     <td>{r.name || r.user_name || '—'}</td>
                     <td>{r.user_name || '—'}</td>
                     <td><span className={`hr-badge ${statusBadge(r.status)}`}>{r.status || '—'}</span></td>
-                    <td>{r.clock_in ? String(r.clock_in).slice(11, 19) : '—'}</td>
-                    <td>{r.clock_out ? String(r.clock_out).slice(11, 19) : '—'}</td>
+                    <td>{r.clock_in ? new Date(r.clock_in).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
+                    <td>{r.clock_out ? new Date(r.clock_out).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
+                    {office && ['worked', 'late', 'early', 'ot'].map((k) => <td key={k}>{hm(calc(r)[k])}</td>)}
                   </tr>
                 ))
               )}
